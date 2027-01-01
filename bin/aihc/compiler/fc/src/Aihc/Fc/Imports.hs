@@ -36,7 +36,9 @@ import Aihc.Fc.TypeOf
     evidenceConstructorWith,
     familyAxioms,
     isDictionaryType,
+    isFamilyName,
     typeEnvFromProgram,
+    typeArguments,
     typeHead,
     unionTypeEnv,
   )
@@ -62,6 +64,7 @@ emptyImports = Imports Map.empty Map.empty Map.empty Map.empty Map.empty MonoidM
 -- | One equation of an open type family of another module.
 data OpenEquation = OpenEquation
   { openEquationName :: !Name,
+    openEquationFamily :: !Name,
     -- | The names that each application has if the equation matches it.
     openEquationNeeds :: [Name],
     openEquationFacts :: Either String TypeEnv
@@ -80,7 +83,7 @@ importsForProgramLookup primPackage lookupFact lookupEquations program = do
             <> referencesFromImports (programImports program)
         )
           `Set.difference` localNames
-  (available, selectedNames) <- closeLookup lookupFact lookupEquations localNames primPackage roots
+  (available, selectedNames) <- closeLookup lookupFact lookupEquations (programDecls program) localNames primPackage roots
   let selectedImports = importsForNames available selectedNames
   pure (mergeImports selectedImports (programImports program))
 
@@ -273,25 +276,32 @@ closeReferences available declared = go Set.empty
 --
 -- A closed family brings all its equations, because an equation that does
 -- not match can block a later one. The equations of an open family do not
--- block each other. Thus an equation of an open family comes in only when
--- the walk reached all the names that it needs: before that, the program has
--- no application that the equation can match. Without this condition, a
--- module that uses @Rep@ imports each visible type that has a @Generic@
--- instance, and the work for a package is quadratic.
+-- block each other. Without a condition, a module that uses @Rep@ imports
+-- each visible type that has a @Generic@ instance, and the work for a package
+-- is quadratic. Thus an equation of an open family comes in only in these
+-- conditions:
+--
+-- * The walk reached all the names that the equation needs. Before that, the
+--   program has no application that the equation can match.
+-- * A declaration applies the family to a type that is not known, and the
+--   equation can match when that type is known. An example is @PrimState m@.
+--   Another module can copy the declaration and use it at the type @IO@. That
+--   module possibly does not name the family, so it cannot find the equation.
 closeLookup ::
   (Name -> Either String (Maybe TypeEnv)) ->
   (Name -> [OpenEquation]) ->
+  [Decl] ->
   Set Name ->
   PackageId ->
   Set Name ->
   Either String (TypeEnv, Set Name)
-closeLookup lookupFact lookupEquations localNames primPackage = go Set.empty Set.empty Map.empty (emptyTypeEnv primPackage)
+closeLookup lookupFact lookupEquations decls localNames primPackage = go Set.empty Set.empty Map.empty (emptyTypeEnv primPackage)
   where
     -- The waiting equations have as a key the first name that they need and
     -- that the walk did not reach.
     go visited selected waiting env pending =
       case Set.minView pending of
-        Nothing -> Right (env, selected)
+        Nothing -> finish visited selected waiting env
         Just (name, rest)
           | Set.member name visited || Set.member name localNames -> go visited selected waiting env rest
           | nameInTypeEnv env name -> reach env name rest
@@ -321,6 +331,36 @@ closeLookup lookupFact lookupEquations localNames primPackage = go Set.empty Set
                   pure (waiting', unionTypeEnv current facts, Set.insert (openEquationName equation) ready)
                 needs@(next : _) -> Right (Map.insertWith (<>) next [equation {openEquationNeeds = needs}] waiting', current, ready)
             isReached needed = Set.member needed visited' || Set.member needed localNames
+    -- The walk is at its end. Add the waiting equations that a use of their
+    -- family can match later, and go on with the names of these equations.
+    finish visited selected waiting env = do
+      let equations = concat (Map.elems waiting)
+          uses
+            | null equations = Map.empty
+            | otherwise = openFamilyUses env (Set.fromList (map openEquationFamily equations)) selected decls
+          matches facts equation =
+            or
+              [ and (zipWith compatible use (argumentHeads env (typeArguments (axiomLeft axiom))))
+              | use <- maybe [] Set.toList (Map.lookup (openEquationFamily equation) uses),
+                Just axiom <- [Map.lookup (openEquationName equation) (teAxioms facts)]
+              ]
+          release (kept, added) equation
+            | Map.notMember (openEquationFamily equation) uses = Right (equation : kept, added)
+            | otherwise = do
+                facts <- openEquationFacts equation
+                Right (if matches facts equation then (kept, (openEquationName equation, facts) : added) else (equation : kept, added))
+      (kept, added) <- foldM release ([], []) equations
+      if null added
+        then Right (env, selected)
+        else
+          go
+            visited
+            selected
+            (Map.fromListWith (<>) [(needed, [equation]) | equation <- kept, needed : _ <- [openEquationNeeds equation]])
+            (foldl' unionTypeEnv env (map snd added))
+            (Set.fromList (map fst added))
+    compatible (Just left) (Just right) = left == right
+    compatible _ _ = True
     -- 'evidenceConstructor' needs the constructor of a dictionary type, and
     -- the types at the heads of the fields.
     loadDictionary seen env name
@@ -334,6 +374,43 @@ closeLookup lookupFact lookupEquations localNames primPackage = go Set.empty Set
     load env name
       | Set.member name localNames || nameInTypeEnv env name = Right env
       | otherwise = maybe env (unionTypeEnv env) <$> lookupFact name
+
+-- | The applications of the given families to types that are not fully known,
+-- in the declarations and in the bodies of the selected synonyms. Each
+-- application gives the heads of its arguments.
+openFamilyUses :: TypeEnv -> Set Name -> Set Name -> [Decl] -> Map Name (Set [Maybe Name])
+openFamilyUses env families selected decls =
+  foldl' (walkType walks) (foldl' (declRefs walks) Map.empty decls) (Map.elems (Map.restrictKeys (teSynonyms env) selected))
+  where
+    walks = walksWith (const id) id addUse
+    addUse ty uses
+      | Just family <- typeHead ty,
+        Set.member family families,
+        Just arity <- Map.lookup family (teFamilies env),
+        arguments <- take arity (typeArguments ty),
+        length arguments == arity,
+        any isOpen arguments =
+          Map.insertWith Set.union family (Set.singleton (argumentHeads env arguments)) uses
+      | otherwise = uses
+    isOpen ty =
+      case ty of
+        TyVar _ -> True
+        TyCon name -> isFamilyName env name
+        TyApp function argument -> isOpen function || isOpen argument
+        TyFun _ _ argument result -> isOpen argument || isOpen result
+        TyForAll _ body -> isOpen body
+        TyExists _ body -> isOpen body
+        TyEq left right -> isOpen left || isOpen right
+        TyLit _ _ -> False
+
+-- | The type constructor at the head of each argument. An argument has no
+-- such head when a later substitution or reduction can change it.
+argumentHeads :: TypeEnv -> [Type] -> [Maybe Name]
+argumentHeads env = map (\argument -> typeHead argument >>= known)
+  where
+    known name
+      | nameSort name == SortSynonym || isFamilyName env name = Nothing
+      | otherwise = Just name
 
 nameInTypeEnv :: TypeEnv -> Name -> Bool
 nameInTypeEnv env name =
@@ -479,7 +556,7 @@ declReferences = declRefs allWalks Set.empty
 declTopReferences :: Decl -> References
 declTopReferences = declRefs topWalks Set.empty
 
-declRefs :: Walks -> References -> Decl -> References
+declRefs :: Walks refs -> refs -> Decl -> refs
 declRefs walks refs decl =
   case decl of
     DeclType declaration ->
@@ -507,19 +584,19 @@ exprReferences = walkExpr allWalks Set.empty
 -- the set one time, without a set for each part of the term.
 
 -- | The walks over the parts of a program, with the function that adds
--- one name to the set.
-data Walks = Walks
-  { walkAxiom :: References -> AxiomDecl -> References,
-    walkBinder :: References -> Binder -> References,
-    walkType :: References -> Type -> References,
-    walkExpr :: References -> Expr -> References
+-- one name to the set. A walk can also collect other facts.
+data Walks refs = Walks
+  { walkAxiom :: refs -> AxiomDecl -> refs,
+    walkBinder :: refs -> Binder -> refs,
+    walkType :: refs -> Type -> refs,
+    walkExpr :: refs -> Expr -> refs
   }
 
 -- Each use of 'walksWith' gets its own copy of the walks, with the
--- function inlined.
+-- function inlined. The last function gets each type application.
 {-# INLINE walksWith #-}
-walksWith :: (References -> References) -> (Name -> References -> References) -> Walks
-walksWith equality insert = Walks axiomRefs binderRefs typeRefs exprRefs
+walksWith :: (Name -> refs -> refs) -> (refs -> refs) -> (Type -> refs -> refs) -> Walks refs
+walksWith insert equality application = Walks axiomRefs binderRefs typeRefs exprRefs
   where
     axiomRefs refs declaration =
       typeRefs (typeRefs (foldl' binderRefs refs (axiomBinders declaration)) (axiomLeft declaration)) (axiomRight declaration)
@@ -530,7 +607,7 @@ walksWith equality insert = Walks axiomRefs binderRefs typeRefs exprRefs
       case ty of
         TyVar name -> insert name refs
         TyCon name -> insert name refs
-        TyApp function argument -> typeRefs (typeRefs refs function) argument
+        TyApp function argument -> application ty (typeRefs (typeRefs refs function) argument)
         TyFun r1 r2 argument result -> typeRefs (typeRefs (typeRefs (typeRefs refs r1) r2) argument) result
         TyForAll binder body -> typeRefs (binderRefs refs binder) body
         TyExists binder body -> typeRefs (binderRefs refs binder) body
@@ -608,8 +685,8 @@ walksWith equality insert = Walks axiomRefs binderRefs typeRefs exprRefs
         CoAxiom name arguments -> foldl' typeRefs (insert name refs) arguments
 
 -- | Every name: the top-level names and the local ones.
-allWalks :: Walks
-allWalks = walksWith id insertNew
+allWalks :: Walks References
+allWalks = walksWith insertNew id (const id)
 
 -- | The names of 'equalityRep'.
 --
@@ -642,12 +719,12 @@ insertNew name refs
 
 -- | The top-level names only. A local name is never an import, so a walk
 -- that looks for imports does not put the local names in its set.
-topWalks :: Walks
-topWalks = walksWith id insertTop
+topWalks :: Walks References
+topWalks = walksWith insertTop id (const id)
 
 -- | 'topWalks', and each equality type also adds the given names.
-topWalksWithEquality :: Set Name -> Walks
-topWalksWithEquality names = walksWith (Set.union names) insertTop
+topWalksWithEquality :: Set Name -> Walks References
+topWalksWithEquality names = walksWith insertTop (Set.union names) (const id)
 
 insertTop :: Name -> References -> References
 insertTop name refs =
@@ -682,7 +759,7 @@ addTupleImports program
       if null candidates
         then []
         else newUnboxedDecls [name | name <- candidates, Set.notMember name declared]
-    tupleWalks = walksWith id insertTuple
+    tupleWalks = walksWith insertTuple id (const id)
     insertTuple name refs =
       case nameSort name of
         SortTypeConstructor | isTuple name -> Set.insert name refs

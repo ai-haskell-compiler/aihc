@@ -623,6 +623,7 @@ lookupOpenEquations convertEnv bindings facts name =
     Just (HeaderFamily family _) ->
       [ OpenEquation
           { openEquationName = lookupAxiomName (typeFamilyAxiomKey info),
+            openEquationFamily = name,
             openEquationNeeds = filter (/= name) (matchedTypeNames convertEnv (tfiiLeft info)),
             openEquationFacts = tidyTypeEnv <$> convertHeader convertEnv bindings (HeaderFamilyEquation info)
           }

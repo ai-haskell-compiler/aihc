@@ -12,6 +12,7 @@ module Aihc.Fc.TypeOf
     withUnboxedTuples,
     typeHead,
     typeArguments,
+    isFamilyName,
     exprType,
     exprTypeWith,
     exprTypeUnreduced,
