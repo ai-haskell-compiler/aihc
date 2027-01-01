@@ -27,6 +27,7 @@ module Aihc.Th.Flatten
     spliceResultTypes,
     signSpliceResults,
     plainStars,
+    bindGroupNames,
     exactNames,
     HiddenName (..),
     hiddenNames,
@@ -48,8 +49,9 @@ import Aihc.Tc.Types (TcType (..))
 import Aihc.Th.Convert (typeResultFromTree)
 import Aihc.Th.Quote (moduleHasQuote, qualifiedImport, quoteImports)
 import Aihc.Th.Reify (typeTree)
-import Aihc.Th.Scope (ScopeWalk (..), bindOccurrences, declBinders, valueBinders, walkScope)
+import Aihc.Th.Scope (ScopeWalk (..), bindOccurrences, declBinders, uniqueOccurrence, valueBinders, walkScope)
 import Aihc.Th.Walk (gmapQ, gmapT)
+import Control.Applicative ((<|>))
 import Control.Monad.Trans.State.Strict (State, execState, get, put)
 import Data.Char (isDigit)
 import Data.Data (Data)
@@ -432,6 +434,65 @@ plainStars prim modu
         Just Refl | TStar _ <- value -> TCon (mkName Nothing NameConId (exactNameText kindType)) Unpromoted
         _ -> gmapT nameStars value
     kindType = GlobalName {globalNameText = "Type", globalNamePackage = prim, globalNameModule = "GHC.Types", globalNameNamespace = ResolutionNamespaceType}
+
+-- | Bind the names that the declaration groups of a module keep apart. A
+-- top-level splice divides the declarations into groups, and a declaration
+-- does not see the groups below it. The flat text has no splices, thus it
+-- has only one group. There, a declaration of a lower group can make an
+-- imported name ambiguous, or can hide a constructor in a type. Such a name
+-- gets its definition, and 'flattenModule' then writes it with its module.
+--
+-- The first argument has the number of declarations of each group, and the
+-- top-level entity of a name in the scope of the group. The last group has
+-- the scope of the module. See 'Aihc.Resolve.moduleGroupNames'.
+bindGroupNames :: [(Int, ResolutionNamespace -> Name -> Maybe GlobalName)] -> Module -> Module
+bindGroupNames [] modu = modu
+bindGroupNames groups modu = modu {moduleDecls = bindGroups groups (moduleDecls modu)}
+  where
+    whole = snd (last groups)
+    bindGroups ((size, own) : rest@(_ : _)) decls =
+      let (group, below) = splitAt size decls
+       in map (runIdentity . walk own Set.empty) group <> bindGroups rest below
+    bindGroups _ decls = decls
+
+    walk :: forall value. (Data value) => (ResolutionNamespace -> Name -> Maybe GlobalName) -> Set Text -> value -> Identity value
+    walk own = walkScope ScopeWalk {walkBind = bind, walkNode = change own}
+    -- A unique binder also captures its occurrence name.
+    bind names scope = foldr Set.insert scope (names <> mapMaybe uniqueOccurrence names)
+
+    change :: forall value. (Data value) => (ResolutionNamespace -> Name -> Maybe GlobalName) -> Set Text -> value -> Maybe (Identity value)
+    change own scope value
+      | Just Refl <- eqT @value @Name = Just (pure (if nameText value `Set.member` scope then value else term value))
+      | Just Refl <- eqT @value @Type =
+          case value of
+            TCon name promotion -> Just (pure (TCon (typeName promotion name) promotion))
+            TInfix left name promotion right -> Just ((\left' -> TInfix left' (typeName promotion name) promotion) <$> walk own scope left <*> walk own scope right)
+            _ -> Nothing
+      | Just Refl <- eqT @value @DerivingClause,
+        Left name <- derivingClasses value =
+          Just (pure value {derivingClasses = Left (typeName Unpromoted name)})
+      | Just Refl <- eqT @value @(RecordField Expr) = Just (field value)
+      | Just Refl <- eqT @value @(RecordField Pattern) = Just (field value)
+      -- The name of a field after a dot has no qualifier.
+      | Just Refl <- eqT @value @Expr =
+          case value of
+            EGetField record name -> Just ((`EGetField` name) <$> walk own scope record)
+            EGetFieldProjection _ -> Just (pure value)
+            _ -> Nothing
+      | otherwise = Nothing
+      where
+        term = bound (\lookupName -> lookupName ResolutionNamespaceTerm)
+        typeName promotion = bound (\lookupName name -> (if promotion == Promoted then Nothing else lookupName ResolutionNamespaceType name) <|> lookupName ResolutionNamespaceTerm name)
+        bound resolve name
+          | isJust (nameQualifier name) || isJust (decodeExactText (nameText name)) = name
+          | Just global <- resolve own name, resolve whole name /= Just global = name {nameText = exactNameText global}
+          | otherwise = name
+        -- A local variable does not hide the name of a field.
+        field :: forall item. (Data item) => RecordField item -> Identity (RecordField item)
+        field item = do
+          item' <- walk own scope (recordFieldValue item)
+          let name = term (recordFieldName item)
+          pure item {recordFieldName = name, recordFieldValue = item', recordFieldPun = recordFieldPun item && nameText name == nameText (recordFieldName item)}
 
 -- | True when a type or the head of a declaration has the operator @*@
 -- without a qualifier. An expression can always have this operator.

@@ -128,6 +128,7 @@ import Aihc.Resolve
     moduleExportsFromList,
     modulesExporting,
     moduleExportsWithOrigins,
+    moduleGroupNames,
     moduleTopLevelName,
     prepareUnitWithAliases,
     prepareUnitWithBoots,
@@ -786,7 +787,8 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
           createDirectoryIfMissing True (takeDirectory foreignTarget)
           BS.writeFile foreignTarget foreignBytes
           forM_ (compileFlatRoot config) $ \root -> do
-            let flat = Flatten.plainStars (taskPrimIdentity context) (fst expanded)
+            let groupNames = moduleGroupNames (builtinFunctionScope resolvePackage availableExports) availableExports moduleUnit {moduleUnitAst = fst expanded, moduleUnitGroupStarts = snd expanded}
+                flat = Flatten.plainStars (taskPrimIdentity context) (Flatten.bindGroupNames groupNames (fst expanded))
                 write = writeFlatModule root config (taskModuleProvider context) ownPackage availableExports belowExports source flat
             -- The type check gives the types of the typed splices.
             if Flatten.hasTypedSpliceResult flat
