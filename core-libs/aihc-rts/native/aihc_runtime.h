@@ -573,6 +573,12 @@ struct AihcCapability {
   /* Not zero when a weak object of the second list got a finalizer in the
      nursery. The next collection of the nursery then reads that list. */
   uint64_t weak_gen1_changed;
+  /* The private spark pool: a ring of thunks, or null before the first
+     spark. Only this capability uses it, so a new spark needs no atomic
+     operation. The ring is outside the heap, and its elements are weak
+     references. See "Sparks" in docs/multi-threaded-rts-design.md. The
+     pointer is beside another pointer, so a 32-bit host needs no padding. */
+  AihcValue **sparks;
   /* The dead weak objects whose finalizers did not run yet. The array is
      outside the heap, and its elements are roots. Only this capability and
      a collection with a stop use it. */
@@ -582,13 +588,8 @@ struct AihcCapability {
   /* The number of the finalizer thread, or zero. The thread takes the
      objects of the queue of this capability, so it stays here. */
   uint64_t weak_thread;
-  /* The private spark pool: a ring of thunks, or null before the first
-     spark. Only this capability uses it, so a new spark needs no atomic
-     operation. The ring is outside the heap, and its elements are weak
-     references. See "Sparks" in docs/multi-threaded-rts-design.md. */
-  AihcValue **sparks;
-  /* The index of the oldest spark, and the number of sparks. Another
-     capability reads the number only as a hint. */
+  /* The index of the oldest spark of the private pool, and the number of
+     sparks. Another capability reads the number only as a hint. */
   uint64_t spark_first;
   uint64_t spark_count;
   /* Not zero while this capability runs a spark thread. Another capability
@@ -838,10 +839,10 @@ struct AihcMachine {
      lock. The ring is outside the heap, and its elements are weak
      references. See "Sparks" in docs/multi-threaded-rts-design.md. */
   AihcValue **shared_sparks;
+  void *spark_lock;
   uint64_t shared_spark_capacity;
   uint64_t shared_spark_first;
   uint64_t shared_spark_count;
-  void *spark_lock;
   /* The number of capabilities that run a shared spark and have no private
      spark. Each of them soon needs the next shared spark. */
   uint64_t spark_hungry_count;
@@ -850,8 +851,9 @@ struct AihcMachine {
   /* The bytes that the gen2 cycle marked, and the mark work that the
      promotions since the last slice ask for. The marker changes the count for
      each object while the other capabilities read the fields above. Thus
-     these two fields have their own cache line. */
-  _Alignas(64) uint64_t gen2_marked_bytes;
+     these two fields are on a different cache line. */
+  uint8_t mark_line[64];
+  uint64_t gen2_marked_bytes;
   uint64_t mark_debt;
 };
 

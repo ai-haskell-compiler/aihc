@@ -3101,9 +3101,9 @@ static uint64_t aihc_surplus_threads(const AihcCapability *capability,
    the thread that waited for an earlier spark wakes. Its move usually needs a
    collection of this local heap, and the program can have thousands of sparks.
    Thus these collections get only a part of the time of the capability. When
-   a spark thread can move, it goes behind the other threads. Otherwise it stays
-   here and the thread that made the sparks moves, and that thread usually
-   reaches much more of the local heap. */
+   the spark threads can move, put them behind the other threads, because the
+   last thread of the queue moves first. The thread that made the sparks
+   usually reaches much more of the local heap, so it stays here. */
 static void aihc_spark_threads_check(AihcCapability *capability) {
   uint64_t sparks = 0;
   uint64_t others = 0;
