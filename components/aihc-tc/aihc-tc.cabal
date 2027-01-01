@@ -102,6 +102,13 @@ library
     Aihc.Tc.Generate.Record
     Aihc.Tc.Instantiate
     Aihc.Tc.KindGeneralize
+    Aihc.Tc.Monad.Declaration
+    Aihc.Tc.Monad.Diagnostics
+    Aihc.Tc.Monad.Meta
+    Aihc.Tc.Monad.Solver
+    Aihc.Tc.Monad.State
+    Aihc.Tc.Monad.Term
+    Aihc.Tc.Monad.Wired
     Aihc.Tc.QuickLook
     Aihc.Tc.Solve
     Aihc.Tc.Solve.Canonicalize
