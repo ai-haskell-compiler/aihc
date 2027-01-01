@@ -11,6 +11,7 @@
 module Aihc.Cli.OptimizationPlan
   ( OptimizationPlan (..),
     optimizationPlan,
+    unoptimizedPasses,
     ObjectModel (..),
     parseObjectModel,
     renderObjectModel,
@@ -137,7 +138,7 @@ data OptimizationPlan = OptimizationPlan
 optimizationPlan :: Bool -> OptimizationLevel -> OptimizationPlan
 optimizationPlan lto level =
   case level of
-    O0 -> plan {planWholeProgram = lto, planPasses = [Fc.PassInline Fc.quickPolicy 1 0]}
+    O0 -> plan {planWholeProgram = lto, planPasses = unoptimizedPasses}
     O1 -> withInterfaces plan {planWholeProgram = lto, planPasses = shrink <> specialise <> split <> grow}
     O2 -> withInterfaces plan {planWholeProgram = True, planPasses = superSpecialisation (shrink <> evaluate <> specialise <> reduce <> split <> grow), planGrinPointsTo = True, planGrinNodeResults = True}
     Os -> withInterfaces plan {planWholeProgram = True, planPasses = shrink <> evaluate <> specialiseSmall <> finish, planGrinPointsTo = True}
@@ -235,6 +236,11 @@ optimizationPlan lto level =
     rounds = case level of
       O1 -> 2
       _ -> 4
+
+-- | The System FC passes of @-O0@. A per-module plan also gives them to a
+-- module that has @-O0@ in its options.
+unoptimizedPasses :: [Fc.Pass]
+unoptimizedPasses = [Fc.PassInline Fc.quickPolicy 1 0]
 
 -- | The super-specialisation of @-O2@. It runs after the first shrinking
 -- inliner and before the first demand analysis. The passes at the end

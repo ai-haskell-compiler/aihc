@@ -341,6 +341,25 @@ To use a different program for the markup, put `-pgmL PROGRAM` in the `ghc-optio
 
 Clang receives the same level for C sources.
 
+### Modules without optimization
+
+At `-O1`, a module with the GHC option `-O0` gets the passes of `-O0`, as in GHC.
+Use this option for a module with a large quantity of code that runs one time, for example a test module.
+Such a module compiles faster, and its code is slower.
+
+Give the option in the `ghc-options` field of a component, or in an `OPTIONS_GHC` pragma of a module:
+
+```haskell
+{-# OPTIONS_GHC -O0 #-}
+```
+
+The pragma of a module replaces the option of its component.
+If one place has more than one level, the last level has the effect.
+
+The option can only turn the optimization off.
+The options `-O1` and `-O2` of a module do not give it more passes than the level of the build.
+At `-O2` and `-Os`, the compiler optimizes the whole program at once, so the option has no effect on the passes.
+
 ### Object model
 
 The object model tells a program how to evaluate a thunk and how to apply a closure.

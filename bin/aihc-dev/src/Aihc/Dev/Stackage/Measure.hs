@@ -491,6 +491,7 @@ loadModule clock context modu = do
               sourceModuleExtensions = corpusModuleExtensions modu,
               sourceModuleIgnoreAsserts = Nothing,
               sourceModuleUnboxStrictFields = False,
+              sourceModuleUnoptimized = False,
               sourceModuleWarningOptions = [],
               sourceModuleDocs = \_ _ -> emptyModuleDocs,
               sourceModuleSpliceRequest = Nothing
