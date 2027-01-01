@@ -73,6 +73,7 @@ import Aihc.Fc.Name
 import Aihc.Fc.Offers (Offers, isDictionaryApplication, isDictionaryFunction, unitOffers)
 import Aihc.Fc.Rules (ruleHeadName)
 import Aihc.Fc.Simplify (isDictionaryType, isDictionaryValueBody, isInlinable, isTrivial)
+import Aihc.Fc.Simplify.Alternatives (mergeProgramAlternatives)
 import Aihc.Fc.Size (exprSize)
 import Aihc.Fc.Syntax
 import Aihc.Fc.TypeOf (TypeEnv (..), exprType, typeEnvFromProgram, typeEnvFromPrograms)
@@ -296,13 +297,20 @@ requestsCopy declaration =
 -- and a dictionary of a newtype that derives the method then has the
 -- function as its field. An alias of a public method is a static thunk.
 --
+-- The step first merges the equal alternatives of each case. A function
+-- that names each constructor of a type often gives the same result for
+-- most of them. Its body is small, but the program of the desugarer has
+-- one alternative for each constructor, and the body limit would refuse
+-- it. The passes do the same merge, so they have less work.
+--
 -- Run this step on the program of the desugarer, before 'moduleInterface'
 -- and before the passes of the module. The passes then keep each such
 -- value as a root, and the object of the module defines its symbol.
 exposeInterfaceHelpers :: PackageId -> InterfacePolicy -> Program -> Program
-exposeInterfaceHelpers primPackage policy program =
+exposeInterfaceHelpers primPackage policy source =
   program {programDecls = concatMap expose (programDecls program)}
   where
+    program = mergeProgramAlternatives primPackage source
     env = typeEnvFromProgram primPackage split
     -- Each value takes its messages out of its body. Only a value that a
     -- consumer copies keeps this form. See 'nameMessages'.
