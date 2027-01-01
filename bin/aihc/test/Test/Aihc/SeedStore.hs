@@ -20,8 +20,6 @@ module Test.Aihc.SeedStore
   ( SeedStore,
     Sandbox (..),
     acquireHostPrimStore,
-    acquireOptimizedPrimStore,
-    acquireOptimizedStore,
     acquirePrimStore,
     acquireCoreStore,
     acquireTemplateHaskellStore,
@@ -79,23 +77,14 @@ prebuiltStoreVariable :: String
 prebuiltStoreVariable = "AIHC_PREBUILT_STORE"
 
 -- | The subdirectory of the prebuilt store holding aihc-prim only. This
--- store and the core store are built at the default level, which compiles
--- each module to its own object; @-O2@ compiles the whole program at once
--- and has the @lto@ store.
+-- store, the core store, and the Template Haskell store are at @-O1@. This
+-- is the level of the dependencies of a build at @-O0@ and at @-O1@. @-O2@
+-- compiles the whole program at once and has the @lto@ store.
 primStoreDirectory :: FilePath
 primStoreDirectory = "prim"
 
--- | The subdirectory of the prebuilt store holding aihc-prim at @-O1@ for
--- the target of @build@.
-optimizedPrimStoreDirectory :: FilePath
-optimizedPrimStoreDirectory = "prim-O1"
-
--- | The subdirectory of the prebuilt store holding aihc-prim, aihc-base,
--- and aihc-internal at @-O1@ for the target of @build@.
-optimizedStoreDirectory :: FilePath
-optimizedStoreDirectory = "O1"
-
--- | The subdirectory of the prebuilt store holding aihc-prim and aihc-base.
+-- | The subdirectory of the prebuilt store holding aihc-prim,
+-- aihc-internal, and aihc-base.
 coreStoreDirectory :: FilePath
 coreStoreDirectory = "core"
 
@@ -104,8 +93,8 @@ coreStoreDirectory = "core"
 templateHaskellStoreDirectory :: FilePath
 templateHaskellStoreDirectory = "th"
 
--- | The subdirectory of the prebuilt store holding aihc-prim and aihc-base
--- for @wasm32-wasip3@.
+-- | The subdirectory of the prebuilt store holding the packages of the
+-- WebAssembly engine for @wasm32-wasip3@.
 engineStoreDirectory :: FilePath
 engineStoreDirectory = "engine"
 
@@ -184,33 +173,6 @@ acquireHostPrimStore =
     primRoot <- findCoreLibraryRoot "aihc-prim"
     installCoreLibrary primRoot root buildHostTarget
 
--- | Seed aihc-prim at @-O1@ for the target of @build@. The level is a part
--- of the key of a store package. Thus, the entries of the default level do
--- not serve an install at @-O1@. The install fixtures at @-O1@ that need
--- only aihc-prim use this store. The store of 'acquireOptimizedStore'
--- starts from it.
-acquireOptimizedPrimStore :: IO SeedStore
-acquireOptimizedPrimStore =
-  withPreparedStore optimizedPrimStoreDirectory $ \root -> do
-    primRoot <- findCoreLibraryRoot "aihc-prim"
-    installCoreLibraryWith O1 primRoot root buildHostTarget
-
--- | Seed aihc-prim, aihc-base, and aihc-internal at @-O1@ for the target
--- of @build@. Without this store, each build test at @-O1@ compiles
--- aihc-base at @-O1@, which is the most costly compile of the suite.
---
--- Some tests need a store package that their own build compiles. At @-O1@
--- the modules of a local package read the optimizer interfaces of such a
--- package in the staging directory. These tests use aihc-heap, which is
--- small. It needs aihc-internal, so this store holds aihc-internal.
-acquireOptimizedStore :: IO SeedStore -> IO SeedStore
-acquireOptimizedStore getOptimizedPrimStore =
-  withPreparedStore optimizedStoreDirectory $ \root -> do
-    optimizedPrimStore <- getOptimizedPrimStore
-    copyWritable (seedStoreRoot optimizedPrimStore) root
-    internalRoot <- findCoreLibraryRoot "aihc-internal"
-    installCoreLibraryWith O1 internalRoot root buildHostTarget
-
 -- | A seed store that is populated when the first test asks for it. tasty
 -- acquires a resource when a selected test is below it, also when the test
 -- does not use it. The prim store is around all tests, so as a usual
@@ -251,9 +213,10 @@ acquirePrimStore getHostPrimStore =
     targets <- primSeedTargets
     forM_ (filter (/= buildHostTarget) targets) (installCoreLibrary primRoot root)
 
--- | Seed aihc-prim and aihc-base. Only @build@ and the @install@ tests of
--- packages that depend on base need aihc-base, so this is a separate
--- resource: tasty initialises it only when one of those tests runs.
+-- | Seed aihc-prim, aihc-internal, and aihc-base. Only @build@ and the
+-- @install@ tests of packages that depend on base need aihc-base, so this is
+-- a separate resource: tasty initialises it only when one of those tests
+-- runs.
 acquireCoreStore :: IO SeedStore -> IO SeedStore
 acquireCoreStore getHostPrimStore =
   withPreparedStore coreStoreDirectory $ \root -> do
@@ -264,10 +227,9 @@ acquireCoreStore getHostPrimStore =
     baseRoot <- findCoreLibraryRoot "aihc-base"
     installCoreLibrary baseRoot root buildHostTarget
 
--- | Seed aihc-template-haskell over the core store. The install also puts
--- aihc-internal into the store. The build tests that use Template Haskell
--- share this store. Without it, each of these tests compiles the two
--- packages again, and the tests run at the same time.
+-- | Seed aihc-template-haskell over the core store. The build tests that use Template Haskell
+-- share this store. Without it, each of these tests compiles the package
+-- again, and the tests run at the same time.
 --
 -- The splice mode of a build is a part of the key of each package that can
 -- run splices. A plain install runs no splices, and a build with the
@@ -282,18 +244,19 @@ acquireTemplateHaskellStore getCoreStore =
     copyWritable (seedStoreRoot coreStore) root
     templateHaskellRoot <- findCoreLibraryRoot "aihc-template-haskell"
     installCoreLibrary templateHaskellRoot root buildHostTarget
-    installCoreLibraryWithConfig withSandboxedSplices O0 templateHaskellRoot root buildHostTarget
+    installCoreLibraryWithConfig withSandboxedSplices O1 templateHaskellRoot root buildHostTarget
 
 -- | Seed aihc-prim, aihc-base, aihc-internal, and aihc-template-haskell
 -- for @wasm32-wasip3@. An image of the WebAssembly engine contains aihc-prim
 -- and aihc-base. The engine tests that run splices also need aihc-internal
 -- and aihc-template-haskell for this target. Without them in the store,
 -- each of these tests compiles the two packages again. The engine tests
--- and a build test whose splices run in the engine use this store. There
+-- and a build test whose splices run in the engine use this store. The
+-- engine has all packages at @-O0@, and the prim store does not serve it. There
 -- is no store when the toolchain of the target, the linker, or Node.js is
 -- not installed, and the engine tests then do nothing.
-acquireEngineStore :: IO SeedStore -> IO (Maybe SeedStore)
-acquireEngineStore getPrimStore = do
+acquireEngineStore :: IO (Maybe SeedStore)
+acquireEngineStore = do
   targets <- installTestTargets
   tools <- mapM (\tool -> (,) tool <$> findExecutable tool) ["wasm-ld", "node"]
   required <- lookupEnv requireEngineVariable
@@ -306,10 +269,8 @@ acquireEngineStore getPrimStore = do
         <$> withPreparedStore
           engineStoreDirectory
           ( \root -> do
-              primStore <- getPrimStore
-              copyWritable (seedStoreRoot primStore) root
               templateHaskellRoot <- findCoreLibraryRoot "aihc-template-haskell"
-              installCoreLibrary templateHaskellRoot root Wasm32Wasip3
+              installCoreLibraryWith O0 templateHaskellRoot root Wasm32Wasip3
           )
     _
       | maybe False (not . null) required ->
@@ -360,9 +321,9 @@ releaseSeedStore store =
     BorrowedStore _ -> pure ()
 
 installCoreLibrary :: FilePath -> FilePath -> NativeTarget -> IO ()
-installCoreLibrary = installCoreLibraryWith O0
+installCoreLibrary = installCoreLibraryWith O1
 
--- | Install a core library into the store at a level.
+-- | Install a core library and its dependencies into the store at a level.
 installCoreLibraryWith :: OptimizationLevel -> FilePath -> FilePath -> NativeTarget -> IO ()
 installCoreLibraryWith = installCoreLibraryWithConfig id
 
@@ -375,7 +336,7 @@ installCoreLibraryWithConfig adjust level source storeRoot target =
 -- | The options of the install of a core library into the store.
 coreLibraryOptions :: OptimizationLevel -> FilePath -> FilePath -> NativeTarget -> InstallOptions
 coreLibraryOptions level source storeRoot target =
-  (defaultInstallOptions target source) {installStoreRoot = Just storeRoot, installImmutable = True, installOptimization = level}
+  (defaultInstallOptions target source) {installStoreRoot = Just storeRoot, installImmutable = True, installOptimization = level, installDependencyOptimization = Just level}
 
 -- | Give a test a scratch directory and copies of the seeded store.
 withSandbox :: IO SeedStore -> String -> (Sandbox -> IO a) -> IO a

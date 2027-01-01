@@ -334,7 +334,7 @@ To use a different program for the markup, put `-pgmL PROGRAM` in the `ghc-optio
 
 | Level | Meaning |
 | --- | --- |
-| `-O0` | Run no System FC pass. |
+| `-O0` | Run one short inliner pass. |
 | `-Os` | Run the shrinking inliner. Compile the whole program at once. |
 | `-O1` | Run the shrinking inliner and the growing inliner. |
 | `-O2` | Run the standard optimization passes. Compile the whole program at once. |
@@ -343,26 +343,27 @@ Clang receives the same level for C sources.
 
 ### The level of the dependencies
 
-By default, all packages of a build have the level of `-O`.
-The option `--dependency-optimization LEVEL` gives a different level to the dependencies.
 The dependencies are the Hackage packages, the core libraries, and the build tools.
-The local packages and the executables keep the level of `-O`.
-
-This command compiles the local packages at `-O0` and the dependencies at `-O1`:
-
-```sh
-aihc build my-program -O0 --dependency-optimization 1
-```
+At `-O0`, the dependencies have the level 1, and the local packages and the executables have the level 0.
+At the other levels, and with `--lto`, all packages have the level of `-O`.
 
 The dependencies compile one time for each store.
-Thus the first build takes more time, and the later builds take the same time as before.
+Thus only the first build takes more time.
 The program is faster, because programs often use most of their time in the dependencies.
-A build with all packages at `-O1` uses the same packages of the store.
+A build at `-O1` uses the same packages of the store.
+
+The option `--dependency-optimization LEVEL` gives a different level to the dependencies.
+This command compiles all packages at `-O0`, and the first build is as fast as possible:
+
+```sh
+aihc build my-program -O0 --dependency-optimization 0
+```
 
 If the two levels are different, use only the levels 0 and 1, and do not use `--lto`.
 The levels 2 and s optimize the program and its dependencies together, thus such a build has one level.
 The commands `build`, `install`, `run`, and `test` accept the option.
 `aihc install` always compiles the named package at the level of `-O`.
+To put a package into the store for the builds with the default levels, use `aihc install NAME -O1`.
 
 ### Object model
 
@@ -389,7 +390,9 @@ Thus a change of the option compiles only the program again.
 
 At `-Os`, `-O1`, and `-O2`, the compiler removes each use of `assert`, as GHC does with `-O`.
 A use `assert condition value` then gives `value`, and the program does not examine `condition`.
-At `-O0`, the compiler keeps each assertion.
+At `-O0`, the compiler keeps each assertion of the local packages.
+By default, the dependencies have the level 1, thus they have no assertions.
+With `--lto` or `--dependency-optimization 0`, the dependencies have the level 0, and they keep their assertions.
 
 These GHC options change this choice:
 

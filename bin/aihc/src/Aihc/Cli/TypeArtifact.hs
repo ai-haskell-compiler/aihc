@@ -26,8 +26,6 @@ module Aihc.Cli.TypeArtifact
 where
 
 import Aihc.Cli.InterfaceBytes
-import Aihc.Cli.InterfaceParts (InterfacePart (..), PartIndex (..), interfaceParts)
-import Aihc.Cli.InterfaceTyCons (interfaceTyCons)
 import Aihc.Parser.Syntax (FixityAssoc (..))
 import Aihc.Resolve (GlobalName (..), LocalId (..), OperatorFixity (..), PackageId (..), ResolutionNamespace (..))
 import Aihc.Tc
@@ -74,14 +72,19 @@ import Aihc.Tc
 import Aihc.Tc.Annotations (TcForeignAbiType (..), TcForeignCApi (..), TcForeignCApiKind (..), TcForeignEffect (..), TcForeignImportAnnotation (..), TcForeignImportInfo (..), TcForeignMarshal (..), TcForeignSafety (..), TcForeignTarget (..))
 import Aihc.Tc.Env (CType (..), PatSynDirection (..), PatSynInfo (..), Role (..), TypeSynonymInfo (..))
 import Aihc.Tc.Types (Exact (..), TcAxiomKey (..), TyLit (..), schemePredDepths, withPredDepths, tyConKey, mkTyConWithNamespace, mkTyVarId, setTyConDeclaredFacts, setTyVarRequiredSlot, tvRequiredSlot, setTyConKeepsKindArguments, tyConIsGenerative, tyConIsMonokinded, tyConKeepsKindArguments, tyConModuleName, tyConNamespace, tyConPackageId)
+import Control.Monad.ST (ST)
 import Data.Array.Byte (ByteArray)
 import Data.Bits (shiftL, shiftR, testBit)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
+import Data.IntMap.Strict (IntMap)
+import Data.IntMap.Strict qualified as IntMap
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.List.NonEmpty qualified as NonEmpty
+import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (listToMaybe, maybeToList)
+import Data.STRef (STRef, newSTRef, readSTRef, writeSTRef)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -119,6 +122,14 @@ data TypeArtifact = TypeArtifact
     typeArtifactInterface :: TcInterface
   }
   deriving (Show)
+
+-- | One entry of the table of parts. A fact refers to a type variable, a
+-- type, a predicate or a type scheme by its number in this table.
+data InterfacePart
+  = PartTyVar !TyVarId
+  | PartType !TcType
+  | PartPred !Pred
+  | PartScheme !TypeScheme
 
 -- | What a decoder resolves a reference against: the type constructors and
 -- the parts of the artifact. The decoder makes an entry of these tables when
@@ -209,24 +220,23 @@ decodeTypeArtifact bytes
 -- as its difference from the given number.
 encodeTypeInterface :: Int -> TcInterface -> BS.ByteString
 encodeTypeInterface base interface =
-  encodeSection
-    [ [putInt (tcInterfaceUniqueBound interface - base)],
-      map putTyConDefinition tyCons,
-      map (putPart base index) parts,
-      map (putTerm index) (tcInterfaceTerms interface),
-      map (putTyConInfo index) (tcInterfaceTyCons interface),
-      map (putDataTypeInfo index) (tcInterfaceDataTypes interface),
-      map (putClassInfo index) (tcInterfaceClasses interface),
-      map (putInstanceInfo index) (tcInterfaceInstances interface),
-      map (putDataFamilyInstanceInfo index) (tcInterfaceDataFamilyInstances interface),
-      map (\info -> putAxiomKey (typeFamilyAxiomKey info) <> putTypeFamilyInstanceInfo index info) (tcInterfaceTypeFamilyInstances interface),
-      map (\info -> putTermKey (patSynKey info) <> putPatSynInfo index info) (tcInterfacePatSyns interface),
-      map (putForeignImport index) (tcInterfaceForeignImports interface),
-      map putCompleteSet (Set.toList (tcInterfaceCompleteSets interface))
-    ]
-  where
-    tyCons = Set.toAscList (interfaceTyCons interface)
-    (parts, index) = interfaceParts (Map.fromList (zip tyCons [0 ..])) interface
+  encodeSectionWith $ \entries -> do
+    writer <- newPartWriter base entries
+    pure
+      [ TableOf [putInt (tcInterfaceUniqueBound interface - base)],
+        TableAfter (map putTyConDefinition <$> writtenTyCons writer),
+        TableAppended,
+        TableOf (map (putTerm writer) (tcInterfaceTerms interface)),
+        TableOf (map (putTyConInfo writer) (tcInterfaceTyCons interface)),
+        TableOf (map (putDataTypeInfo writer) (tcInterfaceDataTypes interface)),
+        TableOf (map (putClassInfo writer) (tcInterfaceClasses interface)),
+        TableOf (map (putInstanceInfo writer) (tcInterfaceInstances interface)),
+        TableOf (map (putDataFamilyInstanceInfo writer) (tcInterfaceDataFamilyInstances interface)),
+        TableOf (map (\info -> putAxiomKey (typeFamilyAxiomKey info) <> putTypeFamilyInstanceInfo writer info) (tcInterfaceTypeFamilyInstances interface)),
+        TableOf (map (\info -> putTermKey (patSynKey info) <> putPatSynInfo writer info) (tcInterfacePatSyns interface)),
+        TableOf (map (putForeignImport writer) (tcInterfaceForeignImports interface)),
+        TableOf (map putCompleteSet (Set.toList (tcInterfaceCompleteSets interface)))
+      ]
 
 -- | The inverse of 'encodeTypeInterface'. The function finds bytes that are
 -- not complete. It does not read the facts.
@@ -260,7 +270,7 @@ readInterface base section =
     -- The key of the fact is the global name of its type constructor.
     byTyCon getInfo = keyedEntry (getTyCon table) getInfo >>= \(tyCon, info) -> pure (tyConKey tyCon, info)
 
-putCompleteSet :: CompleteSet -> Put
+putCompleteSet :: CompleteSet -> Put s
 putCompleteSet set =
   putOrigin (completeSetOrigin set)
     <> putList putTermKey (completeSetMembers set)
@@ -275,10 +285,10 @@ getCompleteSet = CompleteSet <$> getOrigin <*> getList getTermKey <*> getMaybe g
         EntityGlobal global -> pure global
         _ -> corrupt "the type of a COMPLETE pragma is not global"
 
-putForeignImport :: PartIndex -> (Entity, TcForeignImportInfo) -> Put
+putForeignImport :: PartWriter s -> (Entity, TcForeignImportInfo) -> Put s
 putForeignImport table (key, info) = putTermKey key <> putForeignImportInfo table info
 
-putForeignImportInfo :: PartIndex -> TcForeignImportInfo -> Put
+putForeignImportInfo :: PartWriter s -> TcForeignImportInfo -> Put s
 putForeignImportInfo table info =
   case info of
     TcForeignPrimImport Nothing -> putWord 0
@@ -294,7 +304,7 @@ getForeignImportInfo table = do
     2 -> TcForeignCCallImport <$> getForeignSafety <*> getForeignPlan table
     _ -> corrupt "unsupported foreign import info"
 
-putForeignSafety :: TcForeignSafety -> Put
+putForeignSafety :: TcForeignSafety -> Put s
 putForeignSafety safety =
   putWord $
     case safety of
@@ -305,7 +315,7 @@ putForeignSafety safety =
 getForeignSafety :: Reader TcForeignSafety
 getForeignSafety = getTagged "foreign safety" [(0, TcForeignSafe), (1, TcForeignUnsafe), (2, TcForeignInterruptible)]
 
-putForeignPlan :: PartIndex -> TcForeignImportAnnotation -> Put
+putForeignPlan :: PartWriter s -> TcForeignImportAnnotation -> Put s
 putForeignPlan table plan =
   putList (putForeignMarshal table) (tcForeignArguments plan)
     <> putForeignMarshal table (tcForeignResult plan)
@@ -326,7 +336,7 @@ getForeignPlan table = do
 
 -- | How a @capi@ import reaches its entity.  The header is encoded as a list
 -- so that an absent header needs no separate tag.
-putForeignCApi :: TcForeignCApi -> Put
+putForeignCApi :: TcForeignCApi -> Put s
 putForeignCApi capi =
   putList putText (maybeToList (tcForeignCApiHeader capi))
     <> putWord (case tcForeignCApiKind capi of TcForeignCApiFunction -> 0; TcForeignCApiValue -> 1)
@@ -337,7 +347,7 @@ getForeignCApi = do
   tcForeignCApiKind <- getTagged "capi foreign import kind" [(0, TcForeignCApiFunction), (1, TcForeignCApiValue)]
   pure TcForeignCApi {tcForeignCApiHeader, tcForeignCApiKind}
 
-putForeignMarshal :: PartIndex -> TcForeignMarshal -> Put
+putForeignMarshal :: PartWriter s -> TcForeignMarshal -> Put s
 putForeignMarshal table marshal =
   putType table (tcForeignSourceType marshal)
     <> putType table (tcForeignPrimitiveType marshal)
@@ -354,13 +364,13 @@ getForeignMarshal table = do
   tcForeignCType <- getMaybe getCType
   pure TcForeignMarshal {tcForeignSourceType, tcForeignPrimitiveType, tcForeignConstructors, tcForeignAbiType, tcForeignCType}
 
-putCType :: CType -> Put
+putCType :: CType -> Put s
 putCType cType = putMaybe putText (cTypeHeader cType) <> putText (cTypeName cType)
 
 getCType :: Reader CType
 getCType = CType <$> getMaybe getText <*> getText
 
-putForeignEffect :: TcForeignEffect -> Put
+putForeignEffect :: TcForeignEffect -> Put s
 putForeignEffect effect =
   putWord $
     case effect of
@@ -370,7 +380,7 @@ putForeignEffect effect =
 getForeignEffect :: Reader TcForeignEffect
 getForeignEffect = getTagged "foreign effect" [(0, TcForeignPure), (1, TcForeignRealWorld)]
 
-putForeignTarget :: PartIndex -> TcForeignTarget -> Put
+putForeignTarget :: PartWriter s -> TcForeignTarget -> Put s
 putForeignTarget table target = case target of
   TcForeignCall -> putWord 0
   TcForeignAddress -> putWord 1
@@ -389,7 +399,7 @@ getForeignTarget table = do
     4 -> TcForeignFunctionAddress <$> getForeignMarshal table
     _ -> corrupt "unsupported foreign target"
 
-putForeignAbiType :: TcForeignAbiType -> Put
+putForeignAbiType :: TcForeignAbiType -> Put s
 putForeignAbiType abiType =
   putWord $
     case abiType of
@@ -430,7 +440,7 @@ getForeignAbiType =
       (14, TcForeignHeapObject)
     ]
 
-putPatSynInfo :: PartIndex -> PatSynInfo -> Put
+putPatSynInfo :: PartWriter s -> PatSynInfo -> Put s
 putPatSynInfo table info =
   putText (psiName info)
     <> putOrigin (psiOrigin info)
@@ -455,7 +465,7 @@ getPatSynInfo table = do
   psiCompleteAt <- getList (getMaybe getTermKey)
   pure PatSynInfo {psiName, psiOrigin, psiArity, psiFields, psiDirection, psiScheme, psiReqTheta, psiProvTheta, psiCompleteAt}
 
-putPatSynDirection :: PatSynDirection -> Put
+putPatSynDirection :: PatSynDirection -> Put s
 putPatSynDirection direction =
   putWord $
     case direction of
@@ -472,10 +482,10 @@ getPatSynDirection =
       (2, PatSynExplicitBidirectionalInfo)
     ]
 
-putTerm :: PartIndex -> (Entity, TypeScheme) -> Put
+putTerm :: PartWriter s -> (Entity, TypeScheme) -> Put s
 putTerm table (key, scheme) = putTermKey key <> putTypeScheme table scheme
 
-putTermKey :: Entity -> Put
+putTermKey :: Entity -> Put s
 putTermKey key = case key of
   EntityLocal (LocalId unique) -> putWord 0 <> putInt unique
   EntityGlobal (GlobalName identifier (PackageId packageId) moduleName namespace) ->
@@ -495,8 +505,8 @@ getTermKey = do
     2 -> pure EntitySyntax
     _ -> corrupt "unsupported term key"
 
-putTypeScheme :: PartIndex -> TypeScheme -> Put
-putTypeScheme index scheme = putNumber "type scheme" (Map.lookup (Exact scheme) (partIndexSchemes index))
+putTypeScheme :: PartWriter s -> TypeScheme -> Put s
+putTypeScheme writer = putNumberOf . schemeNumber writer
 
 getTypeScheme :: PartTable -> Reader TypeScheme
 getTypeScheme table = do
@@ -505,8 +515,8 @@ getTypeScheme table = do
     PartScheme scheme -> pure scheme
     _ -> corrupt "invalid interface type scheme reference"
 
-putTyVar :: PartIndex -> TyVarId -> Put
-putTyVar index variable = putNumber "type variable" (Map.lookup (Exact variable) (partIndexTyVars index))
+putTyVar :: PartWriter s -> TyVarId -> Put s
+putTyVar writer = putNumberOf . tyVarNumber writer
 
 getTyVar :: PartTable -> Reader TyVarId
 getTyVar table = do
@@ -515,13 +525,13 @@ getTyVar table = do
     PartTyVar variable -> pure variable
     _ -> corrupt "invalid interface type variable reference"
 
-putUnique :: Int -> Unique -> Put
+putUnique :: Int -> Unique -> Put s
 putUnique base (Unique value) = putInt (value - base)
 
 getUnique :: Int -> Reader Unique
 getUnique base = Unique . (base +) <$> getInt
 
-putTyConDefinition :: TyCon -> Put
+putTyConDefinition :: TyCon -> Put s
 putTyConDefinition tyCon =
   putPackageId (tyConPackageId tyCon)
     <> putText (tyConModuleName tyCon)
@@ -538,13 +548,13 @@ getTyConDefinition = do
   tyCon <- mkTyConWithNamespace namespace packageId moduleName <$> getText <*> getInt
   (\flags -> setTyConDeclaredFacts (testBit flags 1) (testBit flags 2) (setTyConKeepsKindArguments (testBit flags 0) tyCon)) <$> getWord
 
-putTyCon :: PartIndex -> TyCon -> Put
-putTyCon index tyCon = putNumber "type constructor" (Map.lookup tyCon (partIndexTyCons index))
+putTyCon :: PartWriter s -> TyCon -> Put s
+putTyCon writer = putNumberOf . tyConNumber writer
 
 getTyCon :: PartTable -> Reader TyCon
 getTyCon table = arrayEntry (tableTyCons table) <$> getWord
 
-putResolutionNamespace :: ResolutionNamespace -> Put
+putResolutionNamespace :: ResolutionNamespace -> Put s
 putResolutionNamespace namespace =
   putWord $
     case namespace of
@@ -561,14 +571,14 @@ getResolutionNamespace = do
     2 -> pure ResolutionNamespaceModule
     _ -> corrupt "unsupported resolution namespace"
 
-putPackageId :: PackageId -> Put
+putPackageId :: PackageId -> Put s
 putPackageId (PackageId identity) = putRepeatedText identity
 
 getPackageId :: Reader PackageId
 getPackageId = PackageId <$> getText
 
-putType :: PartIndex -> TcType -> Put
-putType index ty = putNumber "type" (Map.lookup (Exact ty) (partIndexTypes index))
+putType :: PartWriter s -> TcType -> Put s
+putType writer = putNumberOf . typeNumber writer
 
 getType :: PartTable -> Reader TcType
 getType table = do
@@ -577,8 +587,8 @@ getType table = do
     PartType ty -> pure ty
     _ -> corrupt "invalid interface type reference"
 
-putPred :: PartIndex -> Pred -> Put
-putPred index predicate = putNumber "predicate" (Map.lookup (Exact predicate) (partIndexPreds index))
+putPred :: PartWriter s -> Pred -> Put s
+putPred writer = putNumberOf . predNumber writer
 
 getPred :: PartTable -> Reader Pred
 getPred table = do
@@ -591,58 +601,146 @@ getPred table = do
 getPartReference :: PartTable -> Reader InterfacePart
 getPartReference table = arrayEntry (tableParts table) <$> getWord
 
--- | The number of a part, as the encoder writes it in place of the part.
--- Every part an interface holds is numbered before the body is written,
--- so a missing number means the numbering pass in
--- "Aihc.Cli.InterfaceParts" no longer reaches a field that this module
--- writes.
-putNumber :: String -> Maybe Word64 -> Put
-putNumber what = maybe (error ("missing interface " <> what <> " number")) putWord
+-- | The parts that the encoder wrote, with their numbers. The encoder writes
+-- the facts, and when it first meets a part, it writes the entry of the part.
+-- Thus one walk of the facts is sufficient.
+data PartWriter s = PartWriter
+  { -- | See 'typeArtifactUniqueBase'.
+    writerUniqueBase :: !Int,
+    writerEntries :: !(Entries s),
+    -- | The key of a type variable is its unique. Most uniques have one
+    -- variable.
+    writerTyVars :: !(STRef s (IntMap [(TyVarId, Int)])),
+    writerTypes :: !(STRef s (Map (Exact TcType) Int)),
+    writerPreds :: !(STRef s (Map (Exact Pred) Int)),
+    writerSchemes :: !(STRef s (Map (Exact TypeScheme) Int)),
+    writerTyCons :: !(STRef s (Map TyCon (Int, TyCon)))
+  }
 
--- | The table of parts: each is built from the parts before it, so one
--- pass over the table is enough to read it.
-putPart :: Int -> PartIndex -> InterfacePart -> Put
-putPart base index part = case part of
-  -- The binder of a visible @forall@ has a form of its own. The last
-  -- field is the slot of the binder.
-  PartTyVar variable ->
-    putWord (maybe 0 (const 16) slot) <> putText (tvName variable) <> putUnique base (tvUnique variable) <> putType index (tvKind variable) <> maybe mempty putInt slot
-    where
-      slot = tvRequiredSlot variable
-  PartType ty -> case ty of
-    TcTyVar variable -> sum1 1 (putTyVar index variable)
-    TcMetaTv unique -> sum1 2 (putUnique base unique)
-    -- An application that keeps its kind arguments has a form of its own.
-    TcTyConApp tyCon [] arguments -> sum2 3 (putTyCon index tyCon) (putList (putType index) arguments)
-    TcTyConApp tyCon kindArguments arguments ->
-      putWord 17 <> putTyCon index tyCon <> putList (putType index) kindArguments <> putList (putType index) arguments
-    TcFunTy argument result -> sum2 4 (putType index argument) (putType index result)
-    TcForAllTy variable body -> sum2 5 (putTyVar index variable) (putType index body)
-    TcQualTy predicates body -> sum2 6 (putList (putPred index) predicates) (putType index body)
-    TcAppTy function argument -> sum2 7 (putType index function) (putType index argument)
-    TcArrowTy -> putWord 8
-    -- A literal is written as its sort and its value in text. A natural
-    -- has no bound, so decimal text carries it where a CBOR integer
-    -- could not.
-    TcTyLit literal -> sum2 15 (putWord (tyLitSortTag literal)) (putText (tyLitPayload literal))
-  PartPred predicate -> case predicate of
-    -- A class constraint without kind arguments keeps the form of earlier
-    -- interfaces. One with kind arguments has a form of its own.
-    ClassPredApp tyCon [] arguments -> sum2 9 (putTyCon index tyCon) (putList (putType index) arguments)
-    ClassPredApp tyCon kindArguments arguments ->
-      putWord 18 <> putTyCon index tyCon <> putList (putType index) kindArguments <> putList (putType index) arguments
-    EqPred left right -> sum2 10 (putType index left) (putType index right)
-    QuantifiedPred variables antecedents consequent ->
-      putWord 11 <> putList (putTyVar index) variables <> putList (putPred index) antecedents <> putPred index consequent
-    IParamPred name payload -> sum2 12 (putText name) (putType index payload)
-    IrredPred constraint -> sum1 14 (putType index constraint)
-  -- Most schemes have only predicates of depth zero. A scheme with a
-  -- different depth has a form of its own.
-  PartScheme scheme@(Scheme inferred specified predicates body)
-    | all (== 0) (schemePredDepths scheme) -> putWord 13 <> parts
-    | otherwise -> putWord 19 <> putList putInt (schemePredDepths scheme) <> parts
-    where
-      parts = putList (putTyVar index) inferred <> putList (putTyVar index) specified <> putList (putPred index) predicates <> putType index body
+newPartWriter :: Int -> Entries s -> ST s (PartWriter s)
+newPartWriter base entries = PartWriter base entries <$> newSTRef IntMap.empty <*> newSTRef Map.empty <*> newSTRef Map.empty <*> newSTRef Map.empty <*> newSTRef Map.empty
+
+-- | The type constructors that the facts refer to, in the order of their
+-- numbers.
+writtenTyCons :: PartWriter s -> ST s [TyCon]
+writtenTyCons writer = IntMap.elems . IntMap.fromList . Map.elems <$> readSTRef (writerTyCons writer)
+
+-- | The number of a type constructor. A constructor whose applications keep
+-- their kind arguments replaces the same constructor without the flag, and
+-- the flag is not lost: 'TyCon' equality does not read it.
+tyConNumber :: PartWriter s -> TyCon -> ST s Int
+tyConNumber writer tyCon = do
+  known <- readSTRef (writerTyCons writer)
+  let store number = number <$ (writeSTRef (writerTyCons writer) $! Map.insert tyCon (number, tyCon) known)
+  case Map.lookup tyCon known of
+    Nothing -> store (Map.size known)
+    Just (number, before)
+      | tyConKeepsKindArguments tyCon && not (tyConKeepsKindArguments before) -> store number
+      | otherwise -> pure number
+
+-- | The number of a part. A new part gets its number after the parts that it
+-- refers to. The last argument gets the numbers of these parts and gives the
+-- entry.
+partNumber :: (Ord part) => STRef s (Map part Int) -> PartWriter s -> part -> ST s (Put s) -> ST s Int
+partNumber table writer part makeEntry = do
+  known <- Map.lookup part <$> readSTRef table
+  case known of
+    Just number -> pure number
+    Nothing -> do
+      number <- makeEntry >>= appendEntry (writerEntries writer)
+      before <- readSTRef table
+      writeSTRef table $! Map.insert part number before
+      pure number
+{-# INLINE partNumber #-}
+
+-- | The binder of a visible @forall@ has a form of its own. The last field is
+-- the slot of the binder.
+tyVarNumber :: PartWriter s -> TyVarId -> ST s Int
+tyVarNumber writer variable = do
+  sameUnique <- IntMap.findWithDefault [] key <$> readSTRef table
+  case [number | (known, number) <- sameUnique, Exact known == Exact variable] of
+    number : _ -> pure number
+    [] -> do
+      kind <- typeNumber writer (tvKind variable)
+      number <-
+        appendEntry (writerEntries writer) $
+          putWord (maybe 0 (const 16) slot) <> putText (tvName variable) <> putUnique (writerUniqueBase writer) (tvUnique variable) <> putReference kind <> maybe mempty putInt slot
+      before <- readSTRef table
+      writeSTRef table $! IntMap.insertWith (<>) key [(variable, number)] before
+      pure number
+  where
+    table = writerTyVars writer
+    slot = tvRequiredSlot variable
+    Unique key = tvUnique variable
+
+typeNumber :: PartWriter s -> TcType -> ST s Int
+typeNumber writer ty = partNumber (writerTypes writer) writer (Exact ty) $ case ty of
+  TcTyVar variable -> part1 1 <$> tyVarNumber writer variable
+  TcMetaTv unique -> pure (putWord 2 <> putUnique (writerUniqueBase writer) unique)
+  -- An application that keeps its kind arguments has a form of its own.
+  TcTyConApp tyCon [] arguments -> partList 3 <$> tyConNumber writer tyCon <*> types arguments
+  TcTyConApp tyCon kindArguments arguments -> partLists 17 <$> tyConNumber writer tyCon <*> types kindArguments <*> types arguments
+  TcFunTy argument result -> part2 4 <$> typeNumber writer argument <*> typeNumber writer result
+  TcForAllTy variable body -> part2 5 <$> tyVarNumber writer variable <*> typeNumber writer body
+  TcQualTy predicates body -> (\context result -> putWord 6 <> putReferences context <> putReference result) <$> mapM (predNumber writer) predicates <*> typeNumber writer body
+  TcAppTy function argument -> part2 7 <$> typeNumber writer function <*> typeNumber writer argument
+  TcArrowTy -> pure (putWord 8)
+  -- A literal is written as its sort and its value in text. A natural has no
+  -- bound, so decimal text carries it where a number could not.
+  TcTyLit literal -> pure (putWord 15 <> putWord (tyLitSortTag literal) <> putText (tyLitPayload literal))
+  where
+    types = mapM (typeNumber writer)
+
+predNumber :: PartWriter s -> Pred -> ST s Int
+predNumber writer predicate = partNumber (writerPreds writer) writer (Exact predicate) $ case predicate of
+  -- A class constraint without kind arguments keeps the form of earlier
+  -- interfaces. One with kind arguments has a form of its own.
+  ClassPredApp tyCon [] arguments -> partList 9 <$> tyConNumber writer tyCon <*> types arguments
+  ClassPredApp tyCon kindArguments arguments -> partLists 18 <$> tyConNumber writer tyCon <*> types kindArguments <*> types arguments
+  EqPred left right -> part2 10 <$> typeNumber writer left <*> typeNumber writer right
+  QuantifiedPred variables antecedents consequent ->
+    (\binders context result -> putWord 11 <> putReferences binders <> putReferences context <> putReference result)
+      <$> mapM (tyVarNumber writer) variables
+      <*> mapM (predNumber writer) antecedents
+      <*> predNumber writer consequent
+  IParamPred name payload -> (\number -> putWord 12 <> putText name <> putReference number) <$> typeNumber writer payload
+  IrredPred constraint -> part1 14 <$> typeNumber writer constraint
+  where
+    types = mapM (typeNumber writer)
+
+-- | Most schemes have only predicates of depth zero. A scheme with a
+-- different depth has a form of its own.
+schemeNumber :: PartWriter s -> TypeScheme -> ST s Int
+schemeNumber writer scheme@(Scheme inferred specified predicates body) =
+  partNumber (writerSchemes writer) writer (Exact scheme) $
+    (\inferredNumbers specifiedNumbers context result -> form <> putReferences inferredNumbers <> putReferences specifiedNumbers <> putReferences context <> putReference result)
+      <$> mapM (tyVarNumber writer) inferred
+      <*> mapM (tyVarNumber writer) specified
+      <*> mapM (predNumber writer) predicates
+      <*> typeNumber writer body
+  where
+    form
+      | all (== 0) (schemePredDepths scheme) = putWord 13
+      | otherwise = putWord 19 <> putList putInt (schemePredDepths scheme)
+
+-- | The number of a part or of a type constructor.
+putReference :: Int -> Put s
+putReference = putWord . fromIntegral
+
+putReferences :: [Int] -> Put s
+putReferences = putList putReference
+
+part1 :: Word64 -> Int -> Put s
+part1 tag number = putWord tag <> putReference number
+
+part2 :: Word64 -> Int -> Int -> Put s
+part2 tag left right = putWord tag <> putReference left <> putReference right
+
+partList :: Word64 -> Int -> [Int] -> Put s
+partList tag first rest = putWord tag <> putReference first <> putReferences rest
+
+partLists :: Word64 -> Int -> [Int] -> [Int] -> Put s
+partLists tag first middle rest = putWord tag <> putReference first <> putReferences middle <> putReferences rest
 
 -- | Which sort of literal, and its value as text. A natural is decimal.
 tyLitSortTag :: TyLit -> Word64
@@ -708,7 +806,7 @@ getPart base table = do
     tyVarFields = mkTyVarId <$> getText <*> getUnique base <*> getType table
     schemeFields = Scheme <$> getList (getTyVar table) <*> getList (getTyVar table) <*> getList (getPred table) <*> getType table
 
-putTyConInfo :: PartIndex -> TyConInfo -> Put
+putTyConInfo :: PartWriter s -> TyConInfo -> Put s
 putTyConInfo table info = putTyCon table (tciTyCon info) <> putText (tciName info) <> putInt (tciArity info) <> putTypeScheme table (tciKindScheme info) <> putTyConFlavor (tciFlavor info) <> putMaybe (putTypeSynonymInfo table) (tciTypeSynonym info) <> putMaybe (putList putInt) (tciInjectivity info)
 
 getTyConInfo :: PartTable -> TyCon -> Reader TyConInfo
@@ -721,13 +819,13 @@ getTyConInfo table tciTyCon = do
   tciInjectivity <- getMaybe (getList getInt)
   pure TyConInfo {tciName, tciArity, tciTyCon, tciKindScheme, tciFlavor, tciTypeSynonym, tciInjectivity}
 
-putTypeSynonymInfo :: PartIndex -> TypeSynonymInfo -> Put
+putTypeSynonymInfo :: PartWriter s -> TypeSynonymInfo -> Put s
 putTypeSynonymInfo table info = putList (putTyVar table) (tsiParams info) <> putMaybe (putType table) (tsiBody info)
 
 getTypeSynonymInfo :: PartTable -> Reader TypeSynonymInfo
 getTypeSynonymInfo table = TypeSynonymInfo <$> getList (getTyVar table) <*> getMaybe (getType table)
 
-putDataTypeInfo :: PartIndex -> DataTypeInfo -> Put
+putDataTypeInfo :: PartWriter s -> DataTypeInfo -> Put s
 putDataTypeInfo table info = putTyCon table (dtiTyCon info) <> putText (dtiName info) <> putList (putTyVar table) (dtiTyVars info) <> putType table (dtiResultKind info) <> putTyConFlavor (dtiFlavor info) <> putList (putDataConInfo table) (dtiConstructors info) <> putList (putMaybe putRole) (dtiAnnotatedRoles info) <> putMaybe putCType (dtiCType info) <> putBool (dtiTypeData info)
 
 getDataTypeInfo :: PartTable -> TyCon -> Reader DataTypeInfo
@@ -742,7 +840,7 @@ getDataTypeInfo table dtiTyCon = do
   dtiTypeData <- getBool
   pure DataTypeInfo {dtiName, dtiTyCon, dtiTyVars, dtiResultKind, dtiFlavor, dtiConstructors, dtiAnnotatedRoles, dtiCType, dtiTypeData}
 
-putDataConInfo :: PartIndex -> DataConInfo -> Put
+putDataConInfo :: PartWriter s -> DataConInfo -> Put s
 putDataConInfo table info =
   putText (dciName info)
     <> putOrigin (dciOrigin info)
@@ -769,7 +867,7 @@ getDataConInfo table = do
   dciGadtSyntax <- getBool
   pure DataConInfo {dciName, dciOrigin, dciUnivTyVars, dciExTyVars, dciVisibleTyVars, dciTheta, dciFields, dciResTy, dciSourceForm, dciGadtSyntax}
 
-putDataConFieldInfo :: PartIndex -> DataConFieldInfo -> Put
+putDataConFieldInfo :: PartWriter s -> DataConFieldInfo -> Put s
 putDataConFieldInfo table info =
   putMaybe putText (dcfiLabel info)
     <> putType table (dcfiType info)
@@ -792,7 +890,7 @@ getDataConFieldInfo table = do
 
 -- | One field layout. The tag selects the node.
 -- A stored field is tag 0. An unpacked product is tag 1. A newtype cast is tag 2.
-putFieldRep :: PartIndex -> FieldRep -> Put
+putFieldRep :: PartWriter s -> FieldRep -> Put s
 putFieldRep table rep =
   case rep of
     RepStored ty strict ->
@@ -811,7 +909,7 @@ getFieldRep table = do
     2 -> RepCast <$> getTyCon table <*> getList (getType table) <*> getFieldRep table
     _ -> corrupt "unsupported field representation"
 
-putClassInfo :: PartIndex -> ClassInfo -> Put
+putClassInfo :: PartWriter s -> ClassInfo -> Put s
 putClassInfo table info =
   putTyCon table (ciTyCon info)
     <> putText (ciName info)
@@ -826,7 +924,7 @@ putClassInfo table info =
     <> putList putFunDep (ciFunDeps info)
     <> putList putBool (ciRepresentationalRoles info)
 
-putFunDep :: FunDep -> Put
+putFunDep :: FunDep -> Put s
 putFunDep dependency =
   putList putInt (fdDeterminers dependency)
     <> putList putInt (fdDetermined dependency)
@@ -837,7 +935,7 @@ getFunDep = do
   fdDetermined <- getList getInt
   pure FunDep {fdDeterminers, fdDetermined}
 
-putAssociatedTypeInfo :: PartIndex -> AssociatedTypeInfo -> Put
+putAssociatedTypeInfo :: PartWriter s -> AssociatedTypeInfo -> Put s
 putAssociatedTypeInfo table info =
   putTyCon table (atiTyCon info)
     <> putList (putMaybe putInt) (atiClassParams info)
@@ -868,7 +966,7 @@ getClassInfo table ciTyCon = do
 -- | The entry starts with the fields that the group of the instances by
 -- class needs. The reader makes the other fields on request, because an
 -- instance search uses few of the visible instances.
-putInstanceInfo :: PartIndex -> InstanceInfo -> Put
+putInstanceInfo :: PartWriter s -> InstanceInfo -> Put s
 putInstanceInfo table info =
   putOrigin (iiDictOrigin info)
     <> putText (iiDictName info)
@@ -889,7 +987,7 @@ getInstanceInfo table (iiDictOrigin, iiDictName) = do
   let (iiDictType, iiTyVars, iiContext, iiHead) = types
   pure InstanceInfo {iiClass, iiDictName, iiDictOrigin, iiDictType, iiTyVars, iiContext, iiHead, iiHeadSynonyms, iiIncoherent}
 
-putDataFamilyInstanceInfo :: PartIndex -> DataFamilyInstanceInfo -> Put
+putDataFamilyInstanceInfo :: PartWriter s -> DataFamilyInstanceInfo -> Put s
 putDataFamilyInstanceInfo table info =
   putAxiomKey (dataFamilyAxiomKey info)
     <> putText (dfiiFamilyName info)
@@ -913,7 +1011,7 @@ getDataFamilyInstanceInfo table = do
   dfiiIsNewtype <- getBool
   pure DataFamilyInstanceInfo {dfiiFamilyName, dfiiFamilyType, dfiiTyVars, dfiiRepresentationTyCon, dfiiAxiomName, dfiiConstructorNames, dfiiConstructors, dfiiIsNewtype}
 
-putTypeFamilyInstanceInfo :: PartIndex -> TypeFamilyInstanceInfo -> Put
+putTypeFamilyInstanceInfo :: PartWriter s -> TypeFamilyInstanceInfo -> Put s
 putTypeFamilyInstanceInfo table info =
   putText (tfiiFamilyName info)
     <> putText (tfiiAxiomName info)
@@ -934,13 +1032,13 @@ getTypeFamilyInstanceInfo table = do
   tfiiClosed <- getBool
   pure TypeFamilyInstanceInfo {tfiiFamilyName, tfiiAxiomName, tfiiOrigin, tfiiTyVars, tfiiLeft, tfiiRight, tfiiClosed}
 
-putAxiomKey :: TcAxiomKey -> Put
+putAxiomKey :: TcAxiomKey -> Put s
 putAxiomKey (TcAxiomKey package moduleName name) = putPackageId package <> putText moduleName <> putText name
 
 getAxiomKey :: Reader TcAxiomKey
 getAxiomKey = TcAxiomKey <$> getPackageId <*> getText <*> getText
 
-putOrigin :: TcModuleIdentity -> Put
+putOrigin :: TcModuleIdentity -> Put s
 putOrigin (TcModuleIdentity packageId moduleName) = putPackageId packageId <> putText moduleName
 
 getOrigin :: Reader TcModuleIdentity
@@ -949,7 +1047,7 @@ getOrigin = TcModuleIdentity <$> getPackageId <*> getText
 -- | A list of modules, with one text for the names of adjacent modules of
 -- one package. One text for each name costs more than the names. A module
 -- name has no line end.
-putOriginGroups :: [TcModuleIdentity] -> Put
+putOriginGroups :: [TcModuleIdentity] -> Put s
 putOriginGroups origins = putList putGroup (NonEmpty.groupWith moduleIdentityPackage origins)
   where
     putGroup group@(origin :| _) = putPackageId (moduleIdentityPackage origin) <> putText (T.intercalate "\n" (map moduleIdentityName (NonEmpty.toList group)))
@@ -957,13 +1055,13 @@ putOriginGroups origins = putList putGroup (NonEmpty.groupWith moduleIdentityPac
 getOriginGroups :: Reader [TcModuleIdentity]
 getOriginGroups = concatMap (\(TcModuleIdentity packageId names) -> map (TcModuleIdentity packageId) (T.splitOn "\n" names)) <$> getList getOrigin
 
-putNamedScheme :: PartIndex -> (Text, TypeScheme) -> Put
+putNamedScheme :: PartWriter s -> (Text, TypeScheme) -> Put s
 putNamedScheme table (name, scheme) = putText name <> putTypeScheme table scheme
 
 getNamedScheme :: PartTable -> Reader (Text, TypeScheme)
 getNamedScheme table = (,) <$> getText <*> getTypeScheme table
 
-putTyConFlavor :: TyConFlavor -> Put
+putTyConFlavor :: TyConFlavor -> Put s
 putTyConFlavor flavor = putWord $ case flavor of
   ClassTyCon -> 0
   DataTyCon -> 1
@@ -972,7 +1070,7 @@ putTyConFlavor flavor = putWord $ case flavor of
   SynonymTyCon -> 4
   TypeFamilyTyCon -> 5
 
-putRole :: Role -> Put
+putRole :: Role -> Put s
 putRole role = putWord $ case role of
   NominalRole -> 0
   RepresentationalRole -> 1
@@ -984,7 +1082,7 @@ getRole = getTagged "role" [(0, NominalRole), (1, RepresentationalRole), (2, Pha
 getTyConFlavor :: Reader TyConFlavor
 getTyConFlavor = getTagged "type constructor flavor" [(0, ClassTyCon), (1, DataTyCon), (2, DataFamilyTyCon), (3, NewtypeTyCon), (4, SynonymTyCon), (5, TypeFamilyTyCon)]
 
-putDataConSourceForm :: DataConSourceForm -> Put
+putDataConSourceForm :: DataConSourceForm -> Put s
 putDataConSourceForm sourceForm = case sourceForm of
   PrefixDataCon -> putWord 0
   InfixDataCon (OperatorFixity assoc precedence) -> putWord 1 <> putFixityAssoc assoc <> putInt precedence
@@ -1005,7 +1103,7 @@ getDataConSourceForm = do
     5 -> UnboxedSumDataCon <$> getInt <*> getInt
     _ -> corrupt "unsupported constructor source form"
 
-putFixityAssoc :: FixityAssoc -> Put
+putFixityAssoc :: FixityAssoc -> Put s
 putFixityAssoc assoc = putWord $ case assoc of
   Infix -> 0
   InfixL -> 1
@@ -1014,7 +1112,7 @@ putFixityAssoc assoc = putWord $ case assoc of
 getFixityAssoc :: Reader FixityAssoc
 getFixityAssoc = getTagged "fixity associativity" [(0, Infix), (1, InfixL), (2, InfixR)]
 
-putDataConFieldUnpack :: DataConFieldUnpack -> Put
+putDataConFieldUnpack :: DataConFieldUnpack -> Put s
 putDataConFieldUnpack unpack = putWord $ case unpack of
   NoFieldUnpack -> 0
   UnpackField -> 1
@@ -1030,8 +1128,3 @@ getTagged label values = do
     Just value -> pure value
     Nothing -> corrupt ("unsupported " <> label)
 
-sum1 :: Word64 -> Put -> Put
-sum1 tag first = putWord tag <> first
-
-sum2 :: Word64 -> Put -> Put -> Put
-sum2 tag first second = putWord tag <> first <> second

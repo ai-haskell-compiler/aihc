@@ -95,6 +95,9 @@ library
     Aihc.Tc.Generate.Decl.KindScheme
     Aihc.Tc.Generate.Decl.PatSyn
     Aihc.Tc.Generate.Expr
+    Aihc.Tc.Generate.Expr.Name
+    Aihc.Tc.Generate.Expr.Spine
+    Aihc.Tc.Generate.Expr.Subsume
     Aihc.Tc.Generate.PatternBranch
     Aihc.Tc.Generate.Record
     Aihc.Tc.Instantiate

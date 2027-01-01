@@ -801,6 +801,7 @@ buildImage caches reporter settings withTools request = do
           buildStoreRoot = Just (spliceRequestStoreRoot request),
           buildBuildRoot = Just (spliceRequestBuildRoot request </> "image"),
           buildObjectModel = settingsObjectModel settings,
+          buildDependencyOptimization = Just O0,
           buildEngineImage = True,
           buildOutput = Just (spliceRequestBuildRoot request </> "image.wasm"),
           buildPlanOptions = splicePlanOptions settings request
@@ -837,7 +838,9 @@ nativeProgramOptions settings target request directory =
 -- | The options that install the splice package: for a shared module of
 -- the WebAssembly engine, or for the executable of a native engine. The
 -- install for a native engine has the level of 'settingsNativeLevel'. The
--- WebAssembly engine has its own target, and its install has level 0.
+-- WebAssembly engine has its own target, and its install has level 0 for
+-- all packages, as its image has. The code of a splice runs for a short
+-- time only.
 packageOptions :: SpliceSettings -> SpliceEngine -> SpliceRequest -> FilePath -> InstallOptions
 packageOptions settings engine request directory =
   (defaultInstallOptions (engineTarget engine) directory)
@@ -846,7 +849,7 @@ packageOptions settings engine request directory =
       installLto = snd level,
       installOptimization = fst level,
       installDependencyOptimization = case engine of
-        WasmEngine -> Nothing
+        WasmEngine -> Just O0
         NativeEngine _ -> Just (settingsDependencyLevel settings),
       installPositionIndependent = case engine of
         WasmEngine -> True

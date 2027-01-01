@@ -1,12 +1,11 @@
--- | Collect all type constructors that an interface stores or references.
+-- | Collect the type constructors that the parts of an interface refer to.
 --
 -- Every collector adds to a set the caller passes in rather than building
 -- one of its own for the caller to union. An interface holds tens of
 -- thousands of types, and a set per type node -- merged again at each node
 -- above it -- was most of what this cost.
 module Aihc.Cli.InterfaceTyCons
-  ( interfaceTyCons,
-    interfaceTermTyCons,
+  ( interfaceTermTyCons,
     interfaceNonTermRootTyCons,
     tyConInfoTyCons,
     dataTypeInfoTyCons,
@@ -40,10 +39,6 @@ insertTyCon tyCon acc
 
 each :: Collect a -> Collect [a]
 each collect values acc = foldr collect acc values
-
-interfaceTyCons :: TcInterface -> Set.Set TyCon
-interfaceTyCons interface =
-  interfaceTyConsWith tyConInfoTyConsInto dataTypeInfoTyConsInto classInfoTyConsInto interface (interfaceTermTyCons interface)
 
 -- | Collect the type constructors of all terms into one set.
 interfaceTermTyCons :: TcInterface -> Set.Set TyCon
