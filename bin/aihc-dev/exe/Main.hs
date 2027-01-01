@@ -11,9 +11,9 @@ import Aihc.Dev.Fuzz qualified as Fuzz
 import Aihc.Dev.Fuzz.CLI qualified as FuzzCLI
 import Aihc.Dev.PipelineExamples (PipelineExamplesOptions (..), runPipelineExamples)
 import Aihc.Dev.Remarks qualified as Remarks
-import Aihc.Dev.Stackage.Prepare (compilerCommand)
 import Aihc.Dev.Stackage (StackageAction (..), StackageOptions (..), runStackage, runStackageWorker)
 import Aihc.Dev.Stackage.Corpus (Phase (..), parsePhase)
+import Aihc.Dev.Stackage.Prepare (compilerCommand)
 import Aihc.Dev.Ticky qualified as Ticky
 import Aihc.Fc qualified as Fc
 import Aihc.Native (NativeTarget, OptimizationLevel (..), hostNativeTarget, parseNativeTarget, parseOptimizationLevel, renderOptimizationLevel)
@@ -176,7 +176,7 @@ stackageParser =
         <*> preparing Nothing (optional (option auto (long "flatten-jobs" <> metavar "N" <> help "The number of packages to flatten at once. Each one can use 8 GB of memory (default: one half of the cores)")))
         <*> many (T.pack <$> strOption (long "package" <> metavar "NAME" <> help "Use only the package NAME and the packages below it. Use the option again to add a package"))
         <*> option auto (long "slowest" <> metavar "N" <> value 0 <> help "Print the N slowest module groups")
-        <*> optional (option (eitherReader parseNativeTarget) (long "target" <> metavar "TARGET" <> help "The target of the preprocessors (default: the host)"))
+        <*> optional (option (eitherReader parseNativeTarget) (long "target" <> metavar "TARGET" <> help "The target of the corpus (default: linux-amd64)"))
       where
         -- A measured run does not prepare the corpus.
         preparing unused parser = if selected == StackagePrepare then parser else pure unused

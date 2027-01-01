@@ -1,3 +1,5 @@
+{-# LANGUAGE ViewPatterns #-}
+
 -- | The monad, the state and the environment of the simplifier, and the
 -- candidates that the inliner gives it.
 module Aihc.Fc.Simplify.Env

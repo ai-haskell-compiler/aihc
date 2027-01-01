@@ -111,7 +111,8 @@ def is_core(package):
 
 def make_core(release, prepare, corpus):
     """Preprocess the core libraries of a release. The checkout does this for all releases."""
-    root = WORK / release / "core"
+    # The packages of the corpus are for AMD64 Linux, on each host.
+    root = WORK / release / "core-linux-amd64"
     directory = root / corpus.name
     # A release does not change, but the checkout can change.
     if release != CHECKOUT and (directory / "corpus.tsv").exists():
@@ -134,7 +135,7 @@ def make_core(release, prepare, corpus):
         kept.append(line)
     (directory / "snapshot.yaml").write_text("".join(kept), encoding="utf-8")
     source = source_of(release)
-    run(prepare, "stackage", "prepare", "--no-flatten", "--snapshot", corpus.name, "--state", root, cwd=source, env={"AIHC_CORE_LIBS_ROOT": str(source)}, log=WORK / release / "core.log")
+    run(prepare, "stackage", "prepare", "--no-flatten", "--target", "linux-amd64", "--snapshot", corpus.name, "--state", root, cwd=source, env={"AIHC_CORE_LIBS_ROOT": str(source)}, log=WORK / release / "core.log")
     return directory
 
 
