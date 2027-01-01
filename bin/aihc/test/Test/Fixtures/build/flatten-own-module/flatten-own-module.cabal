@@ -3,9 +3,13 @@ name: flatten-own-module
 version: 0.1.0.0
 build-type: Simple
 
--- The splice of User names Hidden, which User does not import.
+-- The splice of User names Hidden, which User does not import. Only the
+-- body of the first splice of Typed gives the type of its result.
 library
-  exposed-modules: User
+  exposed-modules:
+    Typed
+    User
+
   other-modules:
     Hidden
     Maker

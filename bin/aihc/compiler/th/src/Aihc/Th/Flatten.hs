@@ -23,6 +23,9 @@
 module Aihc.Th.Flatten
   ( FlatScope (..),
     flattenModule,
+    hasTypedSpliceResult,
+    spliceResultTypes,
+    signSpliceResults,
     plainStars,
     exactNames,
     HiddenName (..),
@@ -38,7 +41,13 @@ import Aihc.Parser.Instances.Data ()
 import Aihc.Parser.Pretty ()
 import Aihc.Parser.Syntax
 import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace (..), decodeExactText, exactNameText)
+import Aihc.Tc.Annotations (TcOccurrence (..))
+import Aihc.Tc.Syntax qualified as Tc
+import Aihc.Tc.Syntax.Traverse qualified as TcWalk
+import Aihc.Tc.Types (TcType (..))
+import Aihc.Th.Convert (typeResultFromTree)
 import Aihc.Th.Quote (moduleHasQuote, qualifiedImport, quoteImports)
+import Aihc.Th.Reify (typeTree)
 import Aihc.Th.Scope (ScopeWalk (..), bindOccurrences, declBinders, valueBinders, walkScope)
 import Aihc.Th.Walk (gmapQ, gmapT)
 import Control.Monad.Trans.State.Strict (State, execState, get, put)
@@ -132,23 +141,97 @@ flattenModule scope modu =
 -- puts the result of a typed splice @$$e@ in this expression, so that the
 -- result gets the type of @e@ (see 'Aihc.Th.Splices.typedSpliceResult').
 -- The function is in the quote library of aihc, and plain Haskell does not
--- have it. Without it, the type of @r@ comes only from its position.
+-- have it. Without it, the type of @r@ comes only from its position, or
+-- from the signature of 'signSpliceResults'.
 removeTypedSpliceResults :: (Data syntax) => syntax -> syntax
-removeTypedSpliceResults = go
+removeTypedSpliceResults = changeTypedSpliceResults (const id)
+
+-- | Replace each expression @typedSpliceResult e r@ with the result of the
+-- function for @e@ and @r@.
+changeTypedSpliceResults :: (Data syntax) => (Expr -> Expr -> Expr) -> syntax -> syntax
+changeTypedSpliceResults change = go
   where
     go :: forall value. (Data value) => value -> value
     go value =
       case eqT @value @Expr of
-        Just Refl ->
-          case peelExprSourceSpan value of
-            EApp applied result
-              | EApp function _ <- peelExprSourceSpan applied,
-                EVar name <- peelExprSourceSpan function,
-                nameQualifier name `elem` [Just alias | Just alias <- map importDeclAs quoteImports],
-                nameText name == "typedSpliceResult" ->
-                  go result
-            _ -> gmapT go value
-        Nothing -> gmapT go value
+        Just Refl | Just (body, result) <- typedSpliceParts value -> change body (go result)
+        _ -> gmapT go value
+
+-- | The body and the result of an expression @typedSpliceResult e r@.
+typedSpliceParts :: Expr -> Maybe (Expr, Expr)
+typedSpliceParts expr =
+  case peelExprSourceSpan expr of
+    EApp applied result
+      | EApp function body <- peelExprSourceSpan applied,
+        EVar name <- peelExprSourceSpan function,
+        isTypedSpliceName (nameQualifier name) (nameText name) ->
+          Just (body, result)
+    _ -> Nothing
+
+isTypedSpliceName :: Maybe Text -> Text -> Bool
+isTypedSpliceName qualifier text =
+  text == "typedSpliceResult" && qualifier `elem` [Just alias | Just alias <- map importDeclAs quoteImports]
+
+-- | True when a module after its splices has the result of a typed splice.
+hasTypedSpliceResult :: (Data syntax) => syntax -> Bool
+hasTypedSpliceResult = go
+  where
+    go :: forall value. (Data value) => value -> Bool
+    go value =
+      case eqT @value @Expr of
+        Just Refl | isJust (typedSpliceParts value) -> True
+        _ -> or (gmapQ go value)
+
+-- | The types of the results of the typed splices of a checked module. The
+-- key is the source span of the body of the splice. The type checker gives
+-- the type as the type argument of @typedSpliceResult@.
+--
+-- A type with a type variable is not in the result: the source text does
+-- not always have a name for the variable.
+spliceResultTypes :: Tc.Module -> Map SourceSpan Type
+spliceResultTypes = Map.fromList . TcWalk.runCollect (TcWalk.walk TcWalk.idWalk {TcWalk.walkExpr = expression})
+  where
+    expression children expr = TcWalk.collected (resultType expr) *> children expr
+    resultType expr =
+      [ (key, signature)
+      | Tc.EApp function body <- [expr],
+        Tc.EVar name <- [Tc.peelExprSourceSpan function],
+        isTypedSpliceName (Tc.nameQualifier name) (Tc.nameText name),
+        Just key <- [bodySpan body],
+        Just [ty] <- [tcOccTypeArgs <$> Tc.nameTc name],
+        closed ty,
+        Right signature <- [typeTree (const Nothing) ty >>= typeResultFromTree]
+      ]
+    bodySpan expr =
+      case expr of
+        Tc.ESourceSpan key _ -> Just key
+        Tc.EParen inner -> bodySpan inner
+        Tc.ETc _ inner -> bodySpan inner
+        _ -> Nothing
+    closed ty =
+      case ty of
+        TcTyConApp _ kindArguments arguments -> all closed (kindArguments <> arguments)
+        TcArrowTy -> True
+        TcFunTy argument result -> closed argument && closed result
+        TcAppTy function argument -> closed function && closed argument
+        TcTyLit _ -> True
+        TcTyVar _ -> False
+        TcMetaTv _ -> False
+        TcForAllTy _ _ -> False
+        TcQualTy _ _ -> False
+
+-- | Give the result of each typed splice a signature with its type of
+-- 'spliceResultTypes'. In @fromIntegral $$e@, only the body @e@ gives the
+-- type of the splice, and the flat text does not have the body.
+signSpliceResults :: Map SourceSpan Type -> Module -> Module
+signSpliceResults types = changeTypedSpliceResults sign
+  where
+    sign body result = maybe result (EParen . ETypeSig result) (bodySpan body >>= (`Map.lookup` types))
+    bodySpan expr =
+      case expr of
+        ESourceSpan key _ -> Just key
+        EParen inner -> bodySpan inner
+        _ -> Nothing
 
 -- | The qualifier of a name that is bound to its package and its module.
 -- 'Nothing' is a name of built-in syntax, which has no qualifier. A name
@@ -175,9 +258,9 @@ qualifierOf scope global
   where
     alias home = flatImportPrefix <> "." <> home
 
--- | The names of a module after its splices that no module exports. The
+-- | The names of a syntax tree after its splices that no module exports. The
 -- flat module has these names only when the scope permits them.
-hiddenNames :: FlatScope -> Module -> [GlobalName]
+hiddenNames :: (Data syntax) => FlatScope -> syntax -> [GlobalName]
 hiddenNames scope modu =
   [ global
   | global <- nub (sort (exactNames (removeTypedSpliceResults modu))),

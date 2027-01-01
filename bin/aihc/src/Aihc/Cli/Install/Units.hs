@@ -764,8 +764,13 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
           foreignBytes <- if hasForeign then BS.readFile (spliceForeignPath request) else pure (encodeTree (foreignFilesTree []))
           createDirectoryIfMissing True (takeDirectory foreignTarget)
           BS.writeFile foreignTarget foreignBytes
-          forM_ (compileFlatRoot config) $ \root ->
-            writeFlatModule root config (taskModuleProvider context) ownPackage availableExports belowExports source (Flatten.plainStars (taskPrimIdentity context) (fst expanded))
+          forM_ (compileFlatRoot config) $ \root -> do
+            let flat = Flatten.plainStars (taskPrimIdentity context) (fst expanded)
+                write = writeFlatModule root config (taskModuleProvider context) ownPackage availableExports belowExports source flat
+            -- The type check gives the types of the typed splices.
+            if Flatten.hasTypedSpliceResult flat
+              then modifyIORef' (runtimeFlatModules (lookupRuntime runtimes (sourceUnitId unit))) (Map.insert (sourceName source) write)
+              else write Map.empty
           pure moduleUnit {moduleUnitAst = fst expanded, moduleUnitSpliceUses = preparedUses prepared, moduleUnitGroupStarts = snd expanded}
     -- True when the declarations can declare an instance: with an
     -- instance declaration, a standalone deriving declaration, or a
@@ -813,11 +818,16 @@ unitTcConfig primIdentity sources = (primTcConfig primIdentity) {tcConfigUnboxSt
 -- package can import. For a name of the package itself, it reads the
 -- exports of the modules below, which the module can import with no import
 -- cycle.
-writeFlatModule :: FilePath -> ModuleCompileConfig -> ModuleProvider -> PackageId -> ModuleExports -> IO ModuleExports -> SourceModule -> Syntax.Module -> IO ()
-writeFlatModule root config provider ownPackage importedExports belowExports source modu = do
-  let missing exports =
+--
+-- The last argument gives the types of the results of the typed splices.
+-- A result gets a signature with its type only when a module exports each
+-- name of the type.
+writeFlatModule :: FilePath -> ModuleCompileConfig -> ModuleProvider -> PackageId -> ModuleExports -> IO ModuleExports -> SourceModule -> Syntax.Module -> Map.Map Syntax.SourceSpan Syntax.Type -> IO ()
+writeFlatModule root config provider ownPackage importedExports belowExports source expanded spliceTypes = do
+  let signed = Flatten.signSpliceResults spliceTypes expanded
+      missing exports =
         [ global
-        | global <- nub (Flatten.exactNames modu),
+        | global <- nub (Flatten.exactNames signed),
           not (Flatten.isBuiltinSyntax (globalNameText global)),
           null (modulesExporting exports global)
         ]
@@ -845,12 +855,14 @@ writeFlatModule root config provider ownPackage importedExports belowExports sou
       -- comes the module that defines the name, then the other modules.
       -- The imports of the quote library are not in the source.
       quoteModules = map Syntax.importDeclModule quoteImports
-      sourceImports = nub ([Syntax.importDeclModule importDecl | importDecl <- Syntax.moduleImports modu, Syntax.importDeclModule importDecl `notElem` quoteModules] <> ["Prelude"])
+      sourceImports = nub ([Syntax.importDeclModule importDecl | importDecl <- Syntax.moduleImports expanded, Syntax.importDeclModule importDecl `notElem` quoteModules] <> ["Prelude"])
       preferred global =
         let names = nub (map moduleKeyName (modulesExporting allExports global))
             imported = filter (`elem` names) sourceImports
             home = filter (== globalNameModule global) names
          in nub (imported <> home <> names)
+      nameable ty = null (Flatten.hiddenNames scope ty)
+      modu = Flatten.signSpliceResults (Map.filter nameable spliceTypes) expanded
   case flattenModule scope modu of
     Left problems ->
       ioError (userError ("Cannot write the flat text of " <> T.unpack (sourceModuleName source) <> ":\n" <> unlines (map (("  " <>) . T.unpack) problems)))
@@ -1310,8 +1322,15 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
       isFirst = case check of
         UnitCheckFirst _ -> True
         UnitCheckAgain _ _ -> False
+      -- Write the flat text of the modules that wait for this check.
+      writeFlatModules types = do
+        waiting <- atomicModifyIORef' (runtimeFlatModules runtime) (Map.empty,)
+        forM_ (Map.toList waiting) $ \(name, write) -> write (Map.findWithDefault Map.empty name types)
+  -- A reused unit has no checked tree, and the tree gives the types for the
+  -- flat text.
+  flatWaits <- not . Map.null <$> readIORef (runtimeFlatModules runtime)
   reused <-
-    if isFirst && resolveSuccess && dependencySuccess
+    if isFirst && resolveSuccess && dependencySuccess && not flatWaits
       then reuseInPlace `orFromCache` restoreFromCache
       else pure Nothing
   let -- The facts of what the unit imports, read now. With the stamp of a
@@ -1448,6 +1467,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                   }
           Nothing
             | not resolveSuccess -> do
+            writeFlatModules Map.empty
             verbose ("Skip type check after failed name resolution: " <> T.unpack (unitLabel unit))
             atomically $
               putTMVar
@@ -1476,6 +1496,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
             pure Nothing
             | otherwise -> do
             ((checkedModules, checkedInterface), diagnostics, (checkWarnings, checkSourceImports), unitBootFacts) <- checkUnit
+            writeFlatModules (Map.fromList (zip unitNames (map Flatten.spliceResultTypes checkedModules)))
             let -- The desugarer finds an imported fact in the tables of the
                 -- module that declares it. The extra tables hold the facts that
                 -- a unit below registered for a type constructor of a different

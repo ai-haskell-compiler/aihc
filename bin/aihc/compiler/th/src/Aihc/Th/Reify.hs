@@ -36,6 +36,7 @@ module Aihc.Th.Reify
     reifyType,
     exportedFixity,
     fixityTree,
+    typeTree,
   )
 where
 

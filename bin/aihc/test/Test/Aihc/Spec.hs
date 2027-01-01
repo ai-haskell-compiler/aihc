@@ -240,7 +240,7 @@ tests =
                          [ testCase "runs the splices of a program as native code without the sandbox" (test_buildNativeSplices templateHaskellStore),
                            testCase "runs a native splice when the image does not find its own symbols" (test_buildSpliceHiddenSymbols templateHaskellStore),
                            testCase "gives the messages of a splice to the progress reporter" (test_buildSpliceMessages templateHaskellStore),
-                           testCase "flattens a splice that names a module that its module does not import" (test_flattenOwnModule templateHaskellStore),
+                           testCase "flattens splices with a name or a type that the source of the module does not give" (test_flattenOwnModule templateHaskellStore),
                            testCase "compiles and links the foreign source files that a splice adds" (test_buildSpliceForeignSource templateHaskellStore),
                            testCase "builds against two packages that define one C symbol" (test_buildSharedCSymbol templateHaskellStore),
                            testCase "adds the declarations of addTopDecls to the top level of a module" (test_buildTopLevelDeclarations templateHaskellStore),
@@ -1103,6 +1103,12 @@ test_testSuiteSplices getStore getEngineStore = do
 -- module. Before, the flatten command failed for such a name. The package
 -- generics-sop showed this. The splices run as native code, so the test
 -- needs no WebAssembly tools.
+--
+-- The body of a typed splice can be the only source of the type of its
+-- result. Then the flat module has a signature with this type. Before, the
+-- type was lost, and the flat module was ambiguous. The package
+-- text-builder-linear showed this. A type with a type variable gets no
+-- signature, because the variable has no name in the module.
 test_flattenOwnModule :: IO SeedStore -> Assertion
 test_flattenOwnModule getStore =
   withSandbox getStore "aihc-flatten-own-module" $ \sandbox -> do
@@ -1112,6 +1118,9 @@ test_flattenOwnModule getStore =
     output <- flattenWith (quietProgress SystemIO.stdout) (withNativeSplices [(mkPackageName "flatten-own-module", Nothing)]) (FlattenOptions (sandboxRoot sandbox </> "flat") False options)
     flat <- TIO.readFile (output </> "User.hs")
     assertBool ("the flat module imports Hidden:\n" <> T.unpack flat) ("import qualified Hidden as Flat.Hidden" `T.isInfixOf` flat)
+    typed <- TIO.readFile (output </> "Typed.hs")
+    assertBool ("the result of the splice has its type:\n" <> T.unpack typed) ("minBound) :: Flat.Prelude.Char)" `T.isInfixOf` typed)
+    assertEqual "the signatures of the results" 1 (T.count " :: Flat." typed)
 
 -- | With @--unsafe-disable-th-sandbox=program@, a build runs the splices
 -- of the executable @program@ in a native program for the host, not in the

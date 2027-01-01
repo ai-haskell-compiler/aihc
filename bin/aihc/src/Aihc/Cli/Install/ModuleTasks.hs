@@ -438,6 +438,7 @@ partitionParsedModules graph shared build dependencies parsed = do
         <*> newEmptyTMVarIO
         <*> newEmptyTMVarIO
         <*> newIORef False
+        <*> newIORef Map.empty
         <*> newUnitClock
   -- The parse tasks of the modules ran before the units existed.
   forM_ runtimes $ \runtime ->
