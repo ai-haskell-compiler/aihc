@@ -45,7 +45,6 @@ module Aihc.Arm64.Lir
     compileLirObjectWith,
     writeLirObjectWith,
     writeGrinObjectWith,
-    writeGrinObjectPartsWith,
     compileLirStatements,
     elideSlotReloads,
     NativePlatform (..),
@@ -64,7 +63,6 @@ import Aihc.Native.Emit qualified as Emit
 import Aihc.Native.Lir
 import Aihc.Native.Lir qualified as Native
 import Aihc.Native.MachO (writeArm64MachO)
-import Aihc.Native.Template (TemplateCache)
 import Control.Applicative ((<|>))
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
@@ -101,14 +99,9 @@ compileLirObjectWith = Emit.compileLirObjectWith . objectBackend
 writeLirObjectWith :: NativePlatform -> Bool -> Module -> FilePath -> IO ()
 writeLirObjectWith = Emit.writeLirObjectWith . objectBackend
 
--- | Consume each LIR item as GC-GRIN conversion completes it.
-writeGrinObjectWith :: NativePlatform -> Maybe TemplateCache -> Maybe Emit.NativeSteps -> Bool -> ModuleSettings -> Maybe FilePath -> GcGrinProgram -> FilePath -> IO ()
+-- | Write the object of a GC-GRIN program. See 'Emit.writeGrinObjectWith'.
+writeGrinObjectWith :: NativePlatform -> Maybe Emit.ModuleParts -> Maybe Emit.NativeSteps -> Bool -> ModuleSettings -> Maybe FilePath -> GcGrinProgram -> FilePath -> IO ()
 writeGrinObjectWith = Emit.writeGrinObjectWith . objectBackend
-
--- | 'writeGrinObjectWith' for a large module in parts. See
--- 'Emit.writeGrinObjectPartsWith'.
-writeGrinObjectPartsWith :: NativePlatform -> Maybe Emit.NativeSteps -> Bool -> ModuleSettings -> Emit.ModuleParts -> Maybe FilePath -> GcGrinProgram -> FilePath -> Maybe (IO ())
-writeGrinObjectPartsWith = Emit.writeGrinObjectPartsWith . objectBackend
 
 objectBackend :: NativePlatform -> Emit.ObjectBackend Arm64Statement Arm64Register Arm64LirError
 objectBackend platform =
