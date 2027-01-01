@@ -62,6 +62,8 @@ module Aihc.Tc.Kind
     zonkKinds,
     kindNeedsZonkIn,
     anyKindNeedsZonkIn,
+    kindIsUnsettledIn,
+    anyKindIsUnsettledIn,
     expandTcTypeSynonyms,
     kindMentionsMeta,
     predicateKindsMentionMeta,
@@ -118,6 +120,7 @@ import Aihc.Tc.Kind.Syntax
   )
 import Aihc.Tc.Kind.Unify
   ( annotatedFamilyKinds,
+    anyKindIsUnsettledIn,
     anyKindNeedsZonkIn,
     bindKindMeta,
     defaultKindMetas,
@@ -128,6 +131,7 @@ import Aihc.Tc.Kind.Unify
     instantiateForallKind,
     instantiateTyConKind,
     kindApplicationSpine,
+    kindIsUnsettledIn,
     kindMentionsMeta,
     kindNeedsZonkIn,
     kindedTyConUse,
