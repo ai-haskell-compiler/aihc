@@ -32,11 +32,11 @@ compile again the packages that failed with aihc, give the option
 ## Summary
 
 - Packages that compile with GHC: 515
-- Packages that compile with aihc: 493
+- Packages that compile with aihc: 492
 - Packages that do not compile with GHC: 411
 - Packages whose test suites pass with aihc: 256
 - Packages whose test suites fail with aihc: 9
-- Packages whose test suites fail with GHC: 68
+- Packages whose test suites fail with GHC: 67
 
 ## Packages that compile with GHC
 
@@ -275,7 +275,7 @@ compile again the packages that failed with aihc, give the option
 | hpack | 0.39.6 | pass | pass |  |
 | hpke | 0.4.0 | pass | pass |  |
 | hsc2hs | 0.68.10 | pass | pass |  |
-| hsexif | 0.6.1.10 | pass | ghc fail |  |
+| hsexif | 0.6.1.10 | fail | - | In bytestring-0.11.5.4: Amd64LirLintErrors [LintError {lintErrorSymbol = Just (Symbol {unSymbol = "bytestring__m0__d11__d5__d4_Data__dByteString__dBuilder__dASC |
 | hslogger | 1.3.2.0 | pass | pass |  |
 | hslua | 2.5.0 | pass | pass |  |
 | hspec | 2.11.18 | pass | none |  |
