@@ -53,8 +53,12 @@ struct AihcThread {
      header, and both are eight bytes on every target. Thus compiled code can
      read it at one offset. Refer to docs/native-runtime-objects.md. */
   uint64_t id;
-  /* An AihcResumeKind. Its four bytes leave room for saved_errno. */
-  uint32_t resume_kind;
+  /* An AihcResumeKind. The two fields of two bytes leave room for
+     saved_errno. */
+  uint16_t resume_kind;
+  /* Not zero for a spark thread. See "Sparks" in
+     docs/multi-threaded-rts-design.md. */
+  uint16_t spark;
   /* The errno of the thread while it does not run. errno belongs to the OS
      thread, and the runtime can switch to another Haskell thread or poll
      between a foreign call and the read of errno that follows it. The
@@ -995,8 +999,18 @@ void aihc_stack_note_top(AihcValue *continuation);
 void aihc_thread_pause(AihcCapability *capability, AihcValue *continuation);
 /* Claim a thunk for a thread when the thunk is in the state Thunk: field
    zero names the owner, and the header gets bit zero. The caller takes the
-   write barrier first when the thunk can be old and a mutator runs. */
-void aihc_thunk_claim(AihcValue *thunk, AihcThread *owner);
+   write barrier first when the thunk can be old and a mutator runs. The
+   result is not zero when this call claimed the thunk. */
+int aihc_thunk_claim(AihcValue *thunk, AihcThread *owner);
+/* Claim a thunk before its evaluation, and not at a later pause. The result
+   is zero when another evaluation has the thunk or finished it. When the
+   result is not zero, the free variables that the caller loaded before the
+   call are correct. */
+int aihc_thunk_claim_early(AihcCapability *capability, AihcValue *thunk,
+                           AihcThread *owner);
+/* Read a thunk of a weak pool of sparks. The marking of an active gen2
+   cycle then keeps the thunk. */
+void aihc_spark_shade(AihcCapability *capability, AihcValue *thunk);
 /* The C runtime reads the fields of a live frame it will pop: an exception
    walk or a continuation capture. The marking of the active gen2 cycle
    scans the frame and the frames below it in its chunk first. */
@@ -1044,6 +1058,11 @@ AihcSlot aihc_escape_in_operation(AihcCapability *capability,
    several capabilities, and the value is young. */
 int64_t aihc_stable_name_escapes(AihcCapability *capability,
                                  const AihcValue *value);
+/* The size of a private spark pool, which is the default of GHC. */
+#define AIHC_SPARK_POOL_SIZE UINT64_C(4096)
+/* The thunk of a spark when no thread claimed or evaluated it, or null. The
+   function follows the indirections of a promotion. */
+AihcValue *aihc_spark_thunk(AihcValue *value);
 /* Whether dead weak objects of the capability wait for a finalizer thread
    that did not start. The scheduler then starts the thread. */
 int aihc_weak_batch_waiting(const AihcCapability *capability);

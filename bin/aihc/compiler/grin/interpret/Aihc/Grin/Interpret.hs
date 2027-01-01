@@ -1539,6 +1539,8 @@ evalPrimitive "wordToWord64#" [value] = evalWordNarrow "wordToWord64#" Word64Rep
 evalPrimitive "word16ToWord#" [value] =
   (: []) . wordRuntimeValue <$> expectRuntimeRepPrimitiveArgument "word16ToWord#" Word16Rep value
 evalPrimitive "touch#" [_] = pure []
+-- The interpreter has one capability, so a spark has no effect.
+evalPrimitive "aihcSpark#" [_] = pure []
 -- The interpreter runs one thread at a time, so a memory barrier of the
 -- atomic-primops package has no effect.
 evalPrimitive name []

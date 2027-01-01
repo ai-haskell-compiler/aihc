@@ -308,6 +308,25 @@ _Static_assert(sizeof(AihcForeignFrame) <= 40,
 /* The number of places of the remembered_recent filter of a capability. */
 #define AIHC_REMEMBERED_RECENT_COUNT 16
 
+/* What happens to a spark, with the words of GHC. */
+typedef enum {
+  /* spark# put the thunk into the pool. */
+  AIHC_SPARK_CREATED,
+  /* The argument of spark# was a value, or a thread evaluated it. */
+  AIHC_SPARK_DUD,
+  /* The pool was full. */
+  AIHC_SPARK_OVERFLOWED,
+  /* A spark thread evaluated the thunk. */
+  AIHC_SPARK_CONVERTED,
+  /* A collection found no other reference to the thunk. */
+  AIHC_SPARK_COLLECTED,
+  /* Another thread evaluated the thunk first. */
+  AIHC_SPARK_FIZZLED,
+  /* The thunk went from a private pool to the shared pool. */
+  AIHC_SPARK_SHARED,
+  AIHC_SPARK_EVENT_COUNT
+} AihcSparkEvent;
+
 /* The execution state of one capability. */
 struct AihcCapability {
   AihcMachine *machine;
@@ -563,6 +582,31 @@ struct AihcCapability {
   /* The number of the finalizer thread, or zero. The thread takes the
      objects of the queue of this capability, so it stays here. */
   uint64_t weak_thread;
+  /* The private spark pool: a ring of thunks, or null before the first
+     spark. Only this capability uses it, so a new spark needs no atomic
+     operation. The ring is outside the heap, and its elements are weak
+     references. See "Sparks" in docs/multi-threaded-rts-design.md. */
+  AihcValue **sparks;
+  /* The index of the oldest spark, and the number of sparks. Another
+     capability reads the number only as a hint. */
+  uint64_t spark_first;
+  uint64_t spark_count;
+  /* Not zero while this capability runs a spark thread. Another capability
+     that wakes a thread of this one then asks for a switch. */
+  uint64_t spark_running;
+  /* Not zero while this capability counts in spark_hungry_count. */
+  uint64_t spark_hungry;
+  /* Not zero from a wake-up for a shared spark to the end of the idle
+     wait. */
+  uint64_t spark_wake;
+  /* Not zero when the next handoff of a spark must wait until
+     spark_collect_ns, because it needs a collection. */
+  uint64_t spark_deferred;
+  uint64_t spark_collect_ns;
+  /* Not zero when the spark threads of the run queue do not move. */
+  uint64_t spark_threads_stay;
+  /* The counts of the sparks. See AihcSparkEvent. */
+  uint64_t spark_events[AIHC_SPARK_EVENT_COUNT];
   /* The bytes of the gen2 slots that the promotions of this capability took
      and that the count of the machine does not include. See
      aihc_gen2_account_local. */
@@ -789,6 +833,20 @@ struct AihcMachine {
      collection served. */
   uint64_t gc_request_count;
   uint64_t gc_request_served;
+  /* The shared spark pool: a ring of global thunks for the capabilities
+     without work. The lock guards it. The count is also read without the
+     lock. The ring is outside the heap, and its elements are weak
+     references. See "Sparks" in docs/multi-threaded-rts-design.md. */
+  AihcValue **shared_sparks;
+  uint64_t shared_spark_capacity;
+  uint64_t shared_spark_first;
+  uint64_t shared_spark_count;
+  void *spark_lock;
+  /* The number of capabilities that run a shared spark and have no private
+     spark. Each of them soon needs the next shared spark. */
+  uint64_t spark_hungry_count;
+  /* Not zero after the start of the first spark thread. */
+  uint64_t spark_threads_used;
   /* The bytes that the gen2 cycle marked, and the mark work that the
      promotions since the last slice ask for. The marker changes the count for
      each object while the other capabilities read the fields above. Thus
@@ -827,6 +885,9 @@ void aihc_write_barrier_at(AihcCapability *capability, AihcValue *object,
                            uint64_t index);
 void aihc_write_barrier_range(AihcCapability *capability, AihcValue *object,
                               uint64_t offset, uint64_t count);
+/* spark#: put a thunk into the private spark pool of the capability. The call
+   allocates nothing and evaluates nothing. The result is zero. */
+uint64_t aihc_spark_new(AihcCapability *capability, AihcValue *value);
 /* A continue helper enters a frame in another stack chunk than the one the
    stack pointer was in. New frames go above that frame, so the chunk is
    young again. */

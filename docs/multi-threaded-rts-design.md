@@ -295,7 +295,6 @@ WASM keeps one capability until WASI supports the required thread operations.
   option.
 - A read barrier. Compiled code loads pointers without a test.
 - The bound main thread of GHC in the first version.
-- Sparks and `par#` in the first version.
 - Asynchronous exceptions. They are not in the current RTS. The design makes
   room for them, but a different document gives their design.
 
@@ -693,6 +692,70 @@ reports the deadlock and stops.
 Each capability has one worker at start. A `safe` foreign call releases the
 capability, and another worker takes it. Refer to the FFI section. The
 number of workers can therefore be above `n`.
+
+### Sparks
+
+A spark is a thunk that the program will probably need. `par` and `spark#`
+make a spark, and a capability without a runnable thread evaluates it. A
+program uses sparks for pure values. The runtime can drop a spark, because the
+thread that needs the value evaluates the thunk itself.
+
+GHC gives each capability a pool of 4096 sparks. The pool is a lock-free
+work-stealing queue, and an idle capability steals the oldest spark of another
+pool. This needs a shared heap. In this design, a spark usually names objects
+of the local heap of its capability, and no other capability can read them.
+
+**Options.** The first option promotes each spark when the program makes it.
+An idle capability can then steal as in GHC. But a program makes many more
+sparks than other capabilities take, and each promotion costs more than a
+small spark. The second option keeps the sparks private. An idle capability
+asks for a spark, and the owner promotes only the sparks that it gives away.
+Manticore uses the second option for its local heaps.
+
+Decision: the second option. `spark#` writes the thunk into a private ring of
+the capability, with no atomic operation and no promotion. The ring holds 4096
+sparks, and a full ring drops the new spark. With one capability, `spark#`
+returns at once.
+
+**Handoff.** A capability without a thread or a spark asks for sparks. It sets
+the heap limit of a capability that has private sparks to zero. That
+capability, the owner, then fails its next heap check. There it promotes its
+oldest sparks and puts them into the shared pool, which has a lock. The oldest
+spark usually has the most work. The owner gives one spark for each idle
+capability. A capability that evaluates a shared spark and has no private spark
+asks too, and the owner gives two sparks for it. Thus that capability does not
+wait between two small sparks. An owner that does not allocate does not fail a
+heap check, thus it does not give sparks away.
+
+**Spark threads.** A capability without a runnable thread starts a spark
+thread. That thread evaluates one spark after the other: first the newest
+private sparks, then the shared sparks. It stops when it finds no spark or
+when a thread is runnable. Thus a thread comes before a spark, as in GHC. A
+spark thread that is in the middle of a spark is a usual thread: it can block,
+and the ticker can preempt it. An exception of a spark ends only the evaluation
+of that spark. A thread that needs the value gets the exception too.
+
+**The pools are weak.** A collection drops a spark when only the pool names its
+thunk, because no thread can use the value. It also drops a spark whose thunk
+has a value. GHC has the same rules. Thus the program must keep a reference to
+the thunk, for example in the structure that it gives to the consumer.
+
+**Cost limits.** The promotion of a spark copies the thunk and the objects that
+it names. Two cases need a collection of the local heap instead: a spark that
+reaches a mutable object or a thunk under evaluation, and the move of a spark
+thread that stopped in the middle of a spark. A program can have thousands of
+sparks and a large local heap. Thus these collections use at most one fifth of
+the time of the capability. Before the next collection is permitted, the sparks
+and the spark thread stay on their capability.
+
+**The cost of a result.** A shared thunk is global, so its value must be global
+too. The update of the thunk promotes the value. When the value is a lazy
+list, its tail is a thunk, which is then also global. Thus each cell of the
+list has its own promotion. A spark that gives a small or a strict value does
+not have this cost.
+
+The runtime statistics count the sparks. See "Runtime statistics" in
+[native-runtime-objects.md](native-runtime-objects.md).
 
 ## Stop-the-world synchronisation
 
@@ -2381,7 +2444,7 @@ capability.
 | `safe` FFI | Releases the capability, `suspended_ccalls` list for each capability. | Same, the suspended list of the capability. |
 | Callbacks | New bound thread, nested scheduler, can block. | On the caller stack, cannot block. |
 | Bound threads | `forkOS`, bound main thread. | `forkOS`. The main thread is not bound. |
-| Sparks | Spark pool deque for each capability. | Later. |
+| Sparks | A work-stealing spark pool for each capability. An idle capability steals. | A private spark pool for each capability and a shared pool. The owner promotes a spark when another capability asks. |
 | Thread movement | Push to idle capabilities. | Push to idle capabilities. A woken thread goes back to its own capability. |
 | Deadlock | `BlockedIndefinitelyOnMVar` after a collection. | `BlockedIndefinitelyOnMVar` or `BlockedIndefinitelyOnSTM` in the newest blocked thread when every capability is idle and no foreign call is in flight. |
 | Memory model | Release and acquire barriers since GHC 9.2. | Atomic accesses with explicit orders at every shared location, dependency loads. |
@@ -2446,8 +2509,8 @@ end state removes.
 8. **FFI.** Add `safe` calls that release the capability, the suspended
    frame lists, the worker pool, the deadlock rule, and callbacks from
    foreign OS threads.
-9. **Later.** A bound main thread, blocking callbacks, sparks, a second marker
-   worker, and the bounded evacuation of sparse gen2 segments.
+9. **Later.** A bound main thread, blocking callbacks, a second marker worker,
+   and the bounded evacuation of sparse gen2 segments.
 
 Each step leaves the compiler shippable and is its own PR series. Steps 2
 to 5 do not expose parallel execution, so no intermediate version runs

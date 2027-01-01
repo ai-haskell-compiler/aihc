@@ -2206,16 +2206,16 @@ void aihc_gc_frame_read(AihcCapability *capability, AihcValue *frame) {
   aihc_shade_finish(capability);
 }
 
-void aihc_thunk_claim(AihcValue *thunk, AihcThread *owner) {
+int aihc_thunk_claim(AihcValue *thunk, AihcThread *owner) {
   AihcSlot header = __atomic_load_n(&thunk->header, __ATOMIC_ACQUIRE);
   if ((header & AIHC_HEADER_TAG_MASK) != 0) {
-    return;
+    return 0;
   }
   /* A thunk that another evaluation finished can be an indirection now,
      which also has no tag. Its field zero is the value, so a claim must
      not touch it. */
   if (aihc_header_info_table(header)->object_kind != AIHC_OBJECT_THUNK) {
-    return;
+    return 0;
   }
   /* The swap takes the state Claiming. A failed swap found another state,
      which a claim leaves as it is. The swap comes before the owner store,
@@ -2226,12 +2226,32 @@ void aihc_thunk_claim(AihcValue *thunk, AihcThread *owner) {
   if (!__atomic_compare_exchange_n(&thunk->header, &header,
                                    header | AIHC_HEADER_TAG_MASK, 0,
                                    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-    return;
+    return 0;
   }
   __atomic_store_n(&thunk->fields[0], (AihcSlot)(uintptr_t)owner,
                    __ATOMIC_RELEASE);
   __atomic_store_n(&thunk->header, header | AIHC_HEADER_EVALUATING,
                    __ATOMIC_RELEASE);
+  return 1;
+}
+
+/* A spark thread claims its thunk before the evaluation. Otherwise each
+   thread that needs the thunk before the next pause would do the same
+   work. The swap in the claim expects a header without a tag, and the header
+   never returns to that state. Thus, when the swap succeeds, no claim and no
+   update came before it. */
+int aihc_thunk_claim_early(AihcCapability *capability, AihcValue *thunk,
+                           AihcThread *owner) {
+  int young = aihc_value_is_young(capability->machine, thunk);
+  if (!young) {
+    aihc_object_lock(capability->machine);
+  }
+  aihc_write_barrier(capability, thunk);
+  int claimed = aihc_thunk_claim(thunk, owner);
+  if (!young) {
+    aihc_object_unlock(capability->machine);
+  }
+  return claimed;
 }
 
 /* The pause of the running thread: claim the thunk of each update frame
@@ -4416,6 +4436,49 @@ static void aihc_update_stable_names(AihcGcContext *context) {
   }
 }
 
+/* Sparks. See "Sparks" in docs/multi-threaded-rts-design.md. A spark pool
+   has weak references, as in GHC: a spark whose thunk no thread can reach is
+   work that no thread needs. A pool also drops the thunks that a thread
+   evaluated. */
+static void aihc_sparks_prune_pool(AihcGcContext *context, AihcValue **sparks,
+                                   uint64_t capacity, uint64_t first,
+                                   uint64_t *count) {
+  AihcCapability *capability = context->capability;
+  uint64_t kept = 0;
+  for (uint64_t index = 0; index < *count; ++index) {
+    AihcValue *live =
+        aihc_live_value(context, sparks[(first + index) % capacity]);
+    AihcValue *thunk = live == NULL ? NULL : aihc_spark_thunk(live);
+    if (thunk == NULL) {
+      ++capability->spark_events[live == NULL ? AIHC_SPARK_COLLECTED
+                                              : AIHC_SPARK_FIZZLED];
+      continue;
+    }
+    sparks[(first + kept++) % capacity] = thunk;
+  }
+  __atomic_store_n(count, kept, __ATOMIC_RELAXED);
+}
+
+/* Prune the private pools of the local heaps of the collection. A thunk of
+   the shared pool is global, thus only a collection of gen2 changes that
+   pool. */
+static void aihc_sparks_prune(AihcGcContext *context) {
+  AihcMachine *machine = context->capability->machine;
+  for (uint64_t index = 0; index < machine->capability_count; ++index) {
+    AihcCapability *each = machine->capabilities[index];
+    if ((context->local == NULL || each == context->local) &&
+        each->spark_count != 0) {
+      aihc_sparks_prune_pool(context, each->sparks, AIHC_SPARK_POOL_SIZE,
+                             each->spark_first, &each->spark_count);
+    }
+  }
+  if (context->collected == 2 && machine->shared_spark_count != 0) {
+    aihc_sparks_prune_pool(
+        context, machine->shared_sparks, machine->shared_spark_capacity,
+        machine->shared_spark_first, &machine->shared_spark_count);
+  }
+}
+
 /* Weak pointers.
 
    A weak object does not keep its key alive. While the key is alive, the
@@ -6295,6 +6358,7 @@ static void aihc_cycle_finish(AihcCapability *capability) {
     aihc_remembered_purge(capability->machine->capabilities[index]);
   }
   aihc_weak_cycle_finish(capability);
+  aihc_sparks_prune(&context);
   aihc_update_stable_names(&context);
   aihc_sweep_stacks(&context);
   aihc_sweep_pinned_cycle(capability);
@@ -7589,6 +7653,7 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
   aihc_trace(&context);
   aihc_trace_kept_stacks(&context);
   aihc_weak_trace_young(&context);
+  aihc_sparks_prune(&context);
   aihc_gen2_account(machine,
                     context.gen2_slot_bytes + capability->gen2_pending_bytes);
   capability->gen2_pending_bytes = 0;
@@ -8076,6 +8141,15 @@ void *aihc_weak_read(AihcCapability *capability, void *opaque_weak,
     aihc_barrier_finish(capability);
   }
   return (void *)(uintptr_t)slot;
+}
+
+/* A spark pool has weak references, thus a read of a pool takes the barrier of
+   aihc_weak_read. */
+void aihc_spark_shade(AihcCapability *capability, AihcValue *thunk) {
+  if (capability->machine->gen2_cycle_active) {
+    aihc_shade_old(capability, thunk);
+    aihc_barrier_finish(capability);
+  }
 }
 
 int64_t aihc_weak_kill(AihcCapability *capability, void *opaque_weak,
@@ -9273,6 +9347,7 @@ void aihc_machine_set_capabilities(AihcCapability *capability, uint64_t count) {
                         0);
     }
     free(removed->weak_queue);
+    free(removed->sparks);
     free(removed->remembered);
     free(removed);
   }
@@ -9321,8 +9396,10 @@ void aihc_heap_reset(AihcCapability *capability, size_t nursery_bytes) {
     each->weak_young[0] = NULL;
     each->weak_young[1] = NULL;
     each->weak_queue_count = 0;
+    each->spark_count = 0;
     each->gen2_pending_bytes = 0;
   }
+  capability->machine->shared_spark_count = 0;
   capability->machine->weak_old = NULL;
   aihc_gen2_release(capability);
   for (uint64_t index = 0; index < AIHC_CAPABILITY_MAX; ++index) {

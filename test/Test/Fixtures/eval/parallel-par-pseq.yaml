@@ -37,4 +37,4 @@ output: |
   ()
 expression: main
 status: pass
-reason: The sequential stubs keep par and spark# lazy and force only the outer constructor with pseq.
+reason: par and spark# evaluate nothing themselves, and pseq forces only the outer constructor.
