@@ -956,18 +956,15 @@ removeClassPredicate className predicates =
 
 convertNewtype :: ConvertEnv -> DataTypeInfo -> Either String [Decl]
 convertNewtype env info = do
-  let tyCon = dtiTyCon info
-  tyVars <- telescopeTyVars env tyCon (dtiTyVars info)
-  let bindersEnv = withTyVars tyVars env
-  binders <- mapM (tyVarBinder bindersEnv) tyVars
-  result <- convertKind bindersEnv (dtiResultKind info)
+  (bindersEnv, binders, result) <- convertDataHead env info
   representation <-
     case dtiConstructors info of
       [constructor]
         | [field] <- dciFields constructor ->
             convertType bindersEnv (dcfiType field)
       _ -> Left ("newtype " <> T.unpack (dtiName info) <> " does not have exactly one checked field")
-  let typeName = tyConNameFc env tyCon
+  let tyCon = dtiTyCon info
+      typeName = tyConNameFc env tyCon
       lhs = foldl TyApp (TyCon typeName) (map (TyVar . binderName) binders)
       axiomName = Name ("$ax$" <> dtiName info) SortAxiom (OriginTop (tyConPackageId tyCon) (tyConModuleName tyCon))
   pure
@@ -1158,13 +1155,19 @@ convertTypeFamilyEquation env info = do
 lookupSynonym :: PackageId -> Text -> Text -> Map.Map GlobalName TyConInfo -> Either String TyConInfo
 lookupSynonym = lookupTyConFlavor SynonymTyCon
 
-convertDataType :: ConvertEnv -> DataTypeInfo -> Either String Decl
-convertDataType env info = do
-  let tyCon = dtiTyCon info
-  tyVars <- telescopeTyVars env tyCon (dtiTyVars info)
+-- | The type parameters and the result kind of a data type or a newtype,
+-- with the environment that has the type parameters.
+convertDataHead :: ConvertEnv -> DataTypeInfo -> Either String (ConvertEnv, [Binder], Type)
+convertDataHead env info = do
+  tyVars <- telescopeTyVars env (dtiTyCon info) (dtiTyVars info)
   let bindersEnv = withTyVars tyVars env
   binders <- mapM (tyVarBinder bindersEnv) tyVars
   result <- convertKind bindersEnv (dtiResultKind info)
+  pure (bindersEnv, binders, result)
+
+convertDataType :: ConvertEnv -> DataTypeInfo -> Either String Decl
+convertDataType env info = do
+  (_, binders, result) <- convertDataHead env info
   converted <- mapM (convertConstructor env) (dtiConstructors info)
   -- A strict field in another module can unpack this constructor, also
   -- when the export list hides it. That module then builds and matches the
@@ -1173,7 +1176,7 @@ convertDataType env info = do
         Just _ -> [constructor {conVis = Pub} | constructor <- converted]
         Nothing -> converted
   pure
-    ( dataTypeDecl (exportedVis env ResolutionNamespaceType (dtiName info)) (tyConNameFc env tyCon) binders result constructors
+    ( dataTypeDecl (exportedVis env ResolutionNamespaceType (dtiName info)) (tyConNameFc env (dtiTyCon info)) binders result constructors
     )
 
 convertConstructor :: ConvertEnv -> DataConInfo -> Either String ConDecl
