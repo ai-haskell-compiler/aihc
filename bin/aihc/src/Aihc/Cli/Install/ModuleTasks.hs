@@ -18,6 +18,7 @@ import Aihc.Cli.BuildStamp
     writeRecord,
   )
 import Aihc.Cli.Install.Backend (measureTime)
+import Aihc.Cli.Install.PackageStamp (packageStampKey, reuseUnchangedUnits, writePackageStamp)
 import Aihc.Cli.Install.Source
   ( byModuleLookupName,
     byModuleUnions,
@@ -126,7 +127,7 @@ import Control.DeepSeq (force)
 import Control.Exception (ErrorCall (..), Handler (..), catches, evaluate, throwIO)
 import Control.Monad (forM, forM_, unless)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)
-import Data.List (dropWhileEnd, intercalate, isPrefixOf, nub)
+import Data.List (dropWhileEnd, intercalate, isPrefixOf, nub, partition)
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing)
@@ -429,9 +430,9 @@ partitionParsedModules graph shared build dependencies parsed = do
           <> [(resolvePackage, Map.keys externalReexports, externalReexports, storePackage (moduleBuildOutputRoot build)) | not (Map.null externalReexports)]
       )
   unitBase <- allocateTaskIds graph (4 * length units)
-  runtimes <-
+  startedRuntimes <-
     forM (zip [0 ..] units) $ \(index, unit) ->
-      UnitRuntime unit (TaskId (unitBase + 4 * index)) (TaskId (unitBase + 4 * index + 1)) (TaskId (unitBase + 4 * index + 2)) (TaskId (unitBase + 4 * index + 3))
+      UnitRuntime unit False Nothing (TaskId (unitBase + 4 * index)) (TaskId (unitBase + 4 * index + 1)) (TaskId (unitBase + 4 * index + 2)) (TaskId (unitBase + 4 * index + 3))
         <$> newEmptyTMVarIO
         <*> newEmptyTMVarIO
         <*> newEmptyTMVarIO
@@ -441,12 +442,12 @@ partitionParsedModules graph shared build dependencies parsed = do
         <*> newIORef Map.empty
         <*> newUnitClock
   -- The parse tasks of the modules ran before the units existed.
-  forM_ runtimes $ \runtime ->
+  forM_ startedRuntimes $ \runtime ->
     addStageTime (runtimeClock runtime) StageParse (sum (map sourceModuleParseNs (sourceUnitSources (runtimeUnit runtime))))
   -- The report reads only the clock and these numbers, so it does not
   -- keep the sources of the unit.
   unitTimes <-
-    forM runtimes $ \runtime -> do
+    forM startedRuntimes $ \runtime -> do
       let sources = sourceUnitSources (runtimeUnit runtime)
       label <- evaluate (force (unitLabel (runtimeUnit runtime)))
       modules <- evaluate (length sources)
@@ -472,8 +473,7 @@ partitionParsedModules graph shared build dependencies parsed = do
       (moduleBuildPackageRoot build)
       (if temporary then sharedStagedDigests shared else sharedFileDigests shared)
   used <- usedPackages stampRoots (map snd (providerPackageRoots provider))
-  let runtimeMap = Map.fromList [(sourceUnitId (runtimeUnit runtime), runtime) | runtime <- runtimes]
-      context =
+  let context =
         PackageTaskContext
           { taskModuleCompileConfig = config,
             taskUsedPackages = used,
@@ -500,6 +500,19 @@ partitionParsedModules graph shared build dependencies parsed = do
             taskSpliceOnce = sharedSpliceOnce shared,
             taskModuleUnits = Map.fromList [(sourceName source, sourceUnitId unit) | unit <- units, source <- sourceUnitSources unit]
           }
+      moduleNames = T.pack (show [(packageIdText (packageId (dependencyPackage dependency)), Set.toAscList (dependencyExposed dependency), Map.toAscList (dependencyReexports dependency)) | dependency <- dependencies] <> show (Map.toAscList reexports))
+      stampKeyNow = packageStampKey context moduleNames startedRuntimes
+      -- A package below that compiles now can change what the units see. The
+      -- key names its state only after it ended.
+      dependenciesUnchanged = all (all runtimeUnchanged . Map.elems . dependencyUnits) dependencies
+  -- A store package has no earlier build in its directory.
+  runtimes <-
+    if temporary || not dependenciesUnchanged
+      then pure startedRuntimes
+      else stampKeyNow >>= \key -> reuseUnchangedUnits context key startedRuntimes
+  let runtimeMap = Map.fromList [(sourceUnitId (runtimeUnit runtime), runtime) | runtime <- runtimes]
+      (unchangedRuntimes, taskRuntimes) = partition runtimeUnchanged runtimes
+      recordPackage = unless temporary (stampKeyNow >>= \key -> writePackageStamp context key runtimes)
       localRuntimes unit = map (lookupRuntime runtimeMap) (sourceUnitDependencies unit)
       -- The units of all the dependencies. The map is shared: a union for
       -- each imported module of each unit was 5% of a --no-code install.
@@ -544,7 +557,7 @@ partitionParsedModules graph shared build dependencies parsed = do
             typeCost = 50 * size
             desugarCost = 30 * size
             backendCost = 850 * size
-            below = localRuntimes unit <> importedRuntimes unit
+            below = filter (not . runtimeUnchanged) (localRuntimes unit <> importedRuntimes unit)
             desugarUnit step = do
               pending <- inItem (runDesugarUnit runtime step)
               pure (Just (NextTask (runtimeBackendTask runtime) (compileUnit pending) (atomically (putTMVar (runtimeBackendInput runtime) pending))))
@@ -622,13 +635,17 @@ partitionParsedModules graph shared build dependencies parsed = do
           order
           (moduleBuildFinishTask build)
           (Set.fromList
-                ( concat [runtimeTypeTask runtime : concat [[runtimeDesugarTask runtime, runtimeBackendTask runtime] | not noCode] | runtime <- runtimes]
+                ( concat [runtimeTypeTask runtime : concat [[runtimeDesugarTask runtime, runtimeBackendTask runtime] | not noCode] | runtime <- taskRuntimes]
                     <> moduleBuildFinishAfter build
                 ))
-          (inItem (finishModules build runtimes parsed >>= moduleBuildFinished build))
+          (inItem (finishModules build recordPackage runtimes parsed >>= moduleBuildFinished build))
   -- To find the units that a unit imports is most of the work, and it does
   -- not depend on the other units.
-  tasks <- parallelMapIO (\runtime -> let own = unitTasks runtime in own <$ mapM_ evaluate own) runtimes
+  tasks <- parallelMapIO (\runtime -> let own = unitTasks runtime in own <$ mapM_ evaluate own) taskRuntimes
+  unless (null unchangedRuntimes) $ do
+    compileVerbose config ("Reuse " <> show (length unchangedRuntimes) <> " units, because the package stamp shows no change")
+    reportCompiling
+    progressReport (compileProgress config) (ProgressModules (moduleBuildItem build) (sum (map (length . sourceUnitSources . runtimeUnit) unchangedRuntimes)))
   addTasks graph (concat tasks <> [finishTask])
   moduleBuildPartitioned build (Map.fromList [(sourceName source, runtime) | runtime <- runtimes, source <- sourceUnitSources (runtimeUnit runtime)])
 
@@ -657,8 +674,8 @@ prefixIOError item failure
 
 -- | Collect the results of the units of a module build: report the
 -- diagnostics, and write the digests a consumer reads.
-finishModules :: ModuleBuild -> [UnitRuntime] -> [SourceModule] -> IO CompiledPackageModules
-finishModules build runtimes parsed = do
+finishModules :: ModuleBuild -> IO () -> [UnitRuntime] -> [SourceModule] -> IO CompiledPackageModules
+finishModules build recordPackage runtimes parsed = do
   let config = moduleBuildConfig build
       outputRoot = moduleBuildOutputRoot build
       packageRoot = moduleBuildPackageRoot build
@@ -700,33 +717,37 @@ finishModules build runtimes parsed = do
       failure = intercalate "\n\n" (filter (not . null) [dropWhileEnd (== '\n') frontendFailure, fatalWarnings])
   unless (null shownWarnings) (progressReport (compileProgress config) (ProgressLog shownWarnings))
   unless (null failure) (ioError (userError (failure <> "\n")))
-  let localScopeHashes = byModuleUnions (map resolveUnitScopeHashes resolveResults)
-      localTypeDigests =
-        byModuleUnions
-          [ ownModules resolvePackage (Map.fromList [(sourceName source, typeUnitDigests result) | source <- sourceUnitSources (runtimeUnit runtime)])
-          | (runtime, result) <- zip runtimes typeResults
-          ]
-      factsArtifacts =
-        Map.fromList
-          [ (sourceName source, T.pack (unitFactsPath (runtimeUnit runtime)))
-          | runtime <- runtimes,
-            source <- sourceUnitSources (runtimeUnit runtime)
-          ]
-  writeTypeImports outputRoot (map sourceName parsed)
-  -- A consumer takes the digests from here rather than encoding the
-  -- interfaces again, and finds the facts artifact of each module here.
-  writeRecord
-    (packageDigestsPath outputRoot)
-    PackageDigests
-      { packageDigestsModules =
-          Map.fromList
-            [ (sourceName source, ModuleDigests scopeDigest typeDigests factsArtifact)
-            | source <- parsed,
-              Just scopeDigest <- [lookup resolvePackage (byModuleLookupName (sourceName source) localScopeHashes)],
-              Just typeDigests <- [lookup resolvePackage (byModuleLookupName (sourceName source) localTypeDigests)],
-              Just factsArtifact <- [Map.lookup (sourceName source) factsArtifacts]
+  -- The digests of a package with no task are in the file already, and so
+  -- are the imports.
+  unless (all runtimeUnchanged runtimes) $ do
+    let localScopeHashes = byModuleUnions (map resolveUnitScopeHashes resolveResults)
+        localTypeDigests =
+          byModuleUnions
+            [ ownModules resolvePackage (Map.fromList [(sourceName source, typeUnitDigests result) | source <- sourceUnitSources (runtimeUnit runtime)])
+            | (runtime, result) <- zip runtimes typeResults
             ]
-      }
+        factsArtifacts =
+          Map.fromList
+            [ (sourceName source, T.pack (unitFactsPath (runtimeUnit runtime)))
+            | runtime <- runtimes,
+              source <- sourceUnitSources (runtimeUnit runtime)
+            ]
+    writeTypeImports outputRoot (Set.unions [typeUnitReused result | result <- typeResults, typeUnitFromStamp result]) (map sourceName parsed)
+    -- A consumer takes the digests from here rather than encoding the
+    -- interfaces again, and finds the facts artifact of each module here.
+    writeRecord
+      (packageDigestsPath outputRoot)
+      PackageDigests
+        { packageDigestsModules =
+            Map.fromList
+              [ (sourceName source, ModuleDigests scopeDigest typeDigests factsArtifact)
+              | source <- parsed,
+                Just scopeDigest <- [lookup resolvePackage (byModuleLookupName (sourceName source) localScopeHashes)],
+                Just typeDigests <- [lookup resolvePackage (byModuleLookupName (sourceName source) localTypeDigests)],
+                Just factsArtifact <- [Map.lookup (sourceName source) factsArtifacts]
+              ]
+        }
+    recordPackage
   pure
     CompiledPackageModules
       { compiledSources = parsed,

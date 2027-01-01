@@ -472,12 +472,16 @@ plainTuplePatterns = go
     special text fields
       | text == "()" && null fields = Just (PTuple Boxed [])
       | text == "[]" && null fields = Just (PList [])
-      | Just commas <- T.stripPrefix "(" text >>= T.stripSuffix ")",
-        not (T.null commas),
-        T.all (== ',') commas,
+      | Just commas <- tupleCommas text,
         length fields == T.length commas + 1 =
           Just (PTuple Boxed fields)
       | otherwise = Nothing
+
+-- | The commas in the name of a constructor of a tuple.
+tupleCommas :: Text -> Maybe Text
+tupleCommas text = do
+  commas <- T.stripPrefix "(" text >>= T.stripSuffix ")"
+  if not (T.null commas) && T.all (== ',') commas then Just commas else Nothing
 
 -- | Give a promotion tick to each data constructor in a type. A splice can
 -- name such a constructor with @ConT@, and its name then tells that it is
@@ -493,10 +497,17 @@ promoteConstructors = go
         Nothing -> gmapT go value
     change ty =
       case ty of
-        TCon name Unpromoted | isConstructor name -> TCon name Promoted
+        TCon name _ | isConstructor name -> fromMaybe (TCon name Promoted) (special . globalNameText =<< decodeExactText (nameText name))
         TInfix left name Unpromoted right | isConstructor name -> TInfix left name Promoted right
         _ -> ty
     isConstructor name = (globalNameNamespace <$> decodeExactText (nameText name)) == Just ResolutionNamespaceTerm
+    -- The source text @'([])@ is not legal: a tick cannot be before the name
+    -- of a list, a unit, or a tuple in parentheses.
+    special text
+      | text == "()" = Just (TTuple Boxed Promoted [])
+      | text == "[]" = Just (TList Promoted [])
+      | Just commas <- tupleCommas text = Just (TBuiltinCon (BuiltinTuple Boxed (T.length commas + 1)) Promoted)
+      | otherwise = Nothing
 
 -- | The names of a syntax tree that are bound to their package and their
 -- module, in the order of the tree. The binder of a method of an instance

@@ -15,7 +15,7 @@ module Aihc.Fc.Desugar.Value.Occurrence
   )
 where
 
-import Aihc.Fc.Desugar.Value.Monad (Dictionary (..), ValueM, ValueState (..), constructorInfo, convertCheckedType, convertTypeBinders, failValue, familyConstructorOf, freshBinder, lookupBindingType, nameTermKey, newtypeConstructorOf, patSynOf, peelConstraints, peelForAlls, requiredNameTermKey, resolvedTermName, tupleConstructorText, withTypeVariables)
+import Aihc.Fc.Desugar.Value.Monad (ValueM, ValueState (..), constructorInfo, convertCheckedType, convertTypeBinders, failValue, familyConstructorOf, freshBinder, lookupBindingType, nameTermKey, newtypeConstructorOf, patSynOf, peelConstraints, peelForAlls, requiredNameTermKey, resolvedTermName, tupleConstructorText, withTypeVariables)
 import Aihc.Fc.Desugar.Value.Evidence (castByName, desugarEvidence, freshDictionaryBinder, nameCastProof, withAlternativeScope, withCoercion)
 import Aihc.Fc.Desugar.Value.Reference (desugarResolvedOccurrence, desugarTermReference, seqTermArgumentTypes)
 import Aihc.Fc.Desugar.Value.Literal (syntaxResolved)
@@ -88,7 +88,7 @@ applyWrapper = go . steps
       evidenceBinders <- mapM freshDictionaryBinder evidencePredicates
       body <-
         withTypeVariables typeBinders $
-          withAlternativeScope (not (null typeBinders)) (zipWith Dictionary evidencePredicates evidenceBinders) $
+          withAlternativeScope typeBinders evidencePredicates evidenceBinders $
             go rest hole
       typeBinders' <- convertTypeBinders typeBinders
       pure (foldr ExTyLam (foldr ExLam body evidenceBinders) typeBinders')

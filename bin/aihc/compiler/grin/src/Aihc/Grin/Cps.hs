@@ -920,11 +920,7 @@ reifyContinuation parent bound resultRep outerContinuation resultVars evaluated 
       body
   continuationName <- freshContinuationName parent
   pointer <- freshVar "$cps_continuation" liftedGrinRep
-  parentContinuation <-
-    case outerContinuation of
-      GrinVarValue var -> pure var
-      GrinGlobalValue {} -> lift (Left (CpsGrinInvalidContinuationParent parent))
-      GrinLitValue {} -> lift (Left (CpsGrinInvalidContinuationParent parent))
+  parentContinuation <- continuationVariable parent outerContinuation
   (rematerializedBody, freeCaptures) <- rematerialize bound (Set.singleton parentContinuation) evaluated transformedBody
   let others = Set.toAscList (Set.delete parentContinuation freeCaptures)
       -- The frame keeps the parent continuation in field zero, as the
@@ -1097,13 +1093,17 @@ continueDirect runtimeRep continuation directExpression = do
         (GrinContinue continuation (map GrinVarValue resultVars))
     )
 
+-- | The variable of the continuation that a new frame has as its parent.
+continuationVariable :: FunctionName -> GrinValue -> CpsM GrinVar
+continuationVariable parent continuation =
+  case continuation of
+    GrinVarValue var -> pure var
+    GrinGlobalValue {} -> lift (Left (CpsGrinInvalidContinuationParent parent))
+    GrinLitValue {} -> lift (Left (CpsGrinInvalidContinuationParent parent))
+
 makeCatchContinuation :: FunctionName -> GrinRep -> GrinValue -> GrinValue -> CpsM (GrinVar, GrinNode)
 makeCatchContinuation parent resultRep outerContinuation handler = do
-  parentContinuation <-
-    case outerContinuation of
-      GrinVarValue var -> pure var
-      GrinGlobalValue {} -> lift (Left (CpsGrinInvalidContinuationParent parent))
-      GrinLitValue {} -> lift (Left (CpsGrinInvalidContinuationParent parent))
+  parentContinuation <- continuationVariable parent outerContinuation
   catchName <- freshContinuationName parent
   pointer <- freshVar "$cps_catch" liftedGrinRep
   capturedHandler <- freshVar "$cps_handler" (grinValueRuntimeRep handler)
@@ -1127,11 +1127,7 @@ makeCatchContinuation parent resultRep outerContinuation handler = do
 -- @control0#@ compares when it walks the chain.
 makePromptContinuation :: FunctionName -> GrinRep -> GrinValue -> GrinValue -> CpsM (GrinVar, GrinNode)
 makePromptContinuation parent resultRep outerContinuation tag = do
-  parentContinuation <-
-    case outerContinuation of
-      GrinVarValue var -> pure var
-      GrinGlobalValue {} -> lift (Left (CpsGrinInvalidContinuationParent parent))
-      GrinLitValue {} -> lift (Left (CpsGrinInvalidContinuationParent parent))
+  parentContinuation <- continuationVariable parent outerContinuation
   promptName <- freshContinuationName parent
   pointer <- freshVar "$cps_prompt" liftedGrinRep
   capturedTag <- freshVar "$cps_prompt_tag" (grinValueRuntimeRep tag)

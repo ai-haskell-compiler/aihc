@@ -56,6 +56,7 @@ import Aihc.Cli.Install
     planProgressItems,
     planRequestFor,
     sourceFileModuleName,
+    withDependencyLevel,
   )
 import Aihc.Cli.Link (linkCompiledExecutable)
 import Aihc.Cli.Options (BuildOptions (..), PlanOptions (..))
@@ -238,7 +239,7 @@ linkPrograms caches reporter options adjust targetsOf = do
       report = progressReport reporter
       verbose message = when (buildVerbose options) (report (ProgressLog message))
       printTimings = if buildPrintTimings options then Just (report . ProgressLog) else Nothing
-  levelConfig <- newModuleCompileConfig caches target (storeRoot </> targetDirectory) (buildLto options) (buildOptimization options)
+  levelConfig <- withDependencyLevel (buildDependencyOptimization options) =<< newModuleCompileConfig caches target (storeRoot </> targetDirectory) (buildLto options) (buildOptimization options)
   -- A whole-program build optimizes the modules of the named packages
   -- together with the modules of the dependencies. The passes could then
   -- copy a tick box into a module of a dependency.

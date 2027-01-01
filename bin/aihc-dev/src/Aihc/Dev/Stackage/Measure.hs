@@ -267,7 +267,7 @@ measurePackage clock phase paths events hidden FinishedPackages {finishedByName 
       let digests = Map.unions (map resultDigests (Map.elems (completedResults results)))
       charge clock resolvePackageCost $ writeRecord (packageDigestsPath directory) (PackageDigests digests)
       -- An install writes this file for the consumers of the package also.
-      when (phase == PhaseTypecheck) (charge clock typecheckCost (writeTypeImports directory (Map.keys digests)))
+      when (phase == PhaseTypecheck) (charge clock typecheckCost (writeTypeImports directory Set.empty (Map.keys digests)))
       pure (Map.keysSet digests)
   where
     reasonOf known modu

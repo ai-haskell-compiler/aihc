@@ -1199,13 +1199,7 @@ resolveForeignDecl termDefinition foreignDecl = do
 
 resolveClassDecl :: ClassDecl -> ResolveM R.ClassDecl
 resolveClassDecl classDecl = do
-  scope <- currentScope
-  declSpan <- currentSpan
-  let resolveHeadName name =
-        let rendered = unqualifiedNameOccurrence name
-            span' = declKeywordNameSpan "class " declSpan rendered
-         in resolveUnqualifiedNameTo span' ResolutionNamespaceType (lookupTypeDefinition rendered scope) name
-  head' <- resolveBinderHeadKinds resolveHeadName (classDeclHead classDecl)
+  head' <- resolveDeclarationHead "class " (classDeclHead classDecl)
   context' <- traverse (mapM resolveType) (classDeclContext classDecl)
   let headVariables = Set.fromList (map tyVarBinderName (binderHeadParams (classDeclHead classDecl)))
   items' <- withHeadTypeVariables headVariables (mapM resolveClassDeclItem (classDeclItems classDecl))
@@ -3453,12 +3447,7 @@ wildcardFieldNames conName fields wildcard = do
 resolveDataDecl :: Text -> DataDecl -> ResolveM R.DataDecl
 resolveDataDecl keyword dataDecl = do
   scope <- currentScope
-  declSpan <- currentSpan
-  let resolveHeadName name =
-        let rendered = unqualifiedNameOccurrence name
-            span' = declKeywordNameSpan keyword declSpan rendered
-         in resolveUnqualifiedNameTo span' ResolutionNamespaceType (lookupTypeDefinition rendered scope) name
-  head' <- resolveBinderHeadKinds resolveHeadName (dataDeclHead dataDecl)
+  head' <- resolveDeclarationHead keyword (dataDeclHead dataDecl)
   context' <- mapM resolveType (dataDeclContext dataDecl)
   kind' <- traverse resolveType (dataDeclKind dataDecl)
   constructors' <- mapM resolveDataConDecl (dataDeclConstructors dataDecl) >>= mapM (resolveDataConDefinitions scope (declarationFirstConstructor (dataDeclConstructors dataDecl)))
@@ -3514,11 +3503,17 @@ resolveTypeFamilyResultSig resultSig =
 -- type constructors -- @(s :: Type -> Type)@ names @Type@ -- and those
 -- have to be resolved like any other type, or the type checker is left to
 -- guess the constructor from its unqualified name.
-resolveBinderHeadKinds ::
-  (UnqualifiedName -> ResolveM R.UnqualifiedName) ->
-  BinderHead UnqualifiedName ->
-  ResolveM (R.BinderHead R.UnqualifiedName)
-resolveBinderHeadKinds resolveHeadName head' =
+--
+-- The keyword that starts the declaration locates the name in the span of
+-- the declaration.
+resolveDeclarationHead :: Text -> BinderHead UnqualifiedName -> ResolveM (R.BinderHead R.UnqualifiedName)
+resolveDeclarationHead keyword head' = do
+  scope <- currentScope
+  declSpan <- currentSpan
+  let resolveHeadName name =
+        let rendered = unqualifiedNameOccurrence name
+            span' = declKeywordNameSpan keyword declSpan rendered
+         in resolveUnqualifiedNameTo span' ResolutionNamespaceType (lookupTypeDefinition rendered scope) name
   case head' of
     PrefixBinderHead name params ->
       R.PrefixBinderHead <$> resolveHeadName name <*> mapM resolveTyVarBinderKind params
@@ -3591,13 +3586,7 @@ resolveTypeFamilyInstWithLhsScope lhsScope familyInst = do
 -- @data family@ at the top level and @data@ inside a class body.
 resolveDataFamilyDecl :: Text -> DataFamilyDecl -> ResolveM R.DataFamilyDecl
 resolveDataFamilyDecl keyword familyDecl = do
-  scope <- currentScope
-  declSpan <- currentSpan
-  let resolveHeadName name =
-        let rendered = unqualifiedNameOccurrence name
-            span' = declKeywordNameSpan keyword declSpan rendered
-         in resolveUnqualifiedNameTo span' ResolutionNamespaceType (lookupTypeDefinition rendered scope) name
-  head' <- resolveBinderHeadKinds resolveHeadName (dataFamilyDeclHead familyDecl)
+  head' <- resolveDeclarationHead keyword (dataFamilyDeclHead familyDecl)
   kind' <- traverse resolveType (dataFamilyDeclKind familyDecl)
   pure (R.DataFamilyDecl head' kind')
 
@@ -3634,25 +3623,14 @@ resolveDataFamilyInstWithHeadScope headScope familyInst = do
 
 resolveTypeSynDecl :: TypeSynDecl -> ResolveM R.TypeSynDecl
 resolveTypeSynDecl typeSynDecl = do
-  scope <- currentScope
-  declSpan <- currentSpan
-  let resolveHeadName name =
-        let rendered = unqualifiedNameOccurrence name
-            span' = declKeywordNameSpan "type " declSpan rendered
-         in resolveUnqualifiedNameTo span' ResolutionNamespaceType (lookupTypeDefinition rendered scope) name
-  head' <- resolveBinderHeadKinds resolveHeadName (typeSynHead typeSynDecl)
+  head' <- resolveDeclarationHead "type " (typeSynHead typeSynDecl)
   body' <- resolveType (typeSynBody typeSynDecl)
   pure (R.TypeSynDecl head' body')
 
 resolveNewtypeDecl :: NewtypeDecl -> ResolveM R.NewtypeDecl
 resolveNewtypeDecl newtypeDecl = do
   scope <- currentScope
-  declSpan <- currentSpan
-  let resolveHeadName name =
-        let rendered = unqualifiedNameOccurrence name
-            span' = declKeywordNameSpan "newtype " declSpan rendered
-         in resolveUnqualifiedNameTo span' ResolutionNamespaceType (lookupTypeDefinition rendered scope) name
-  head' <- resolveBinderHeadKinds resolveHeadName (newtypeDeclHead newtypeDecl)
+  head' <- resolveDeclarationHead "newtype " (newtypeDeclHead newtypeDecl)
   kind' <- traverse resolveType (newtypeDeclKind newtypeDecl)
   constructor' <- traverse resolveDataConDecl (newtypeDeclConstructor newtypeDecl) >>= traverse (resolveDataConDefinitions scope (declarationFirstConstructor (maybeToList (newtypeDeclConstructor newtypeDecl))))
   deriving' <- mapM resolveDerivingClause (newtypeDeclDeriving newtypeDecl)

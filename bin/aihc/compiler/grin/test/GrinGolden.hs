@@ -12,10 +12,10 @@ where
 
 import Aihc.Cli.OptimizationPlan (OptimizationPlan (..), optimizationPlan)
 import Aihc.Fc qualified as Fc
-import Aihc.Grin (lintProgram, lowerProgram, prettyProgram)
+import Aihc.Grin (lintProgram, lowerCompactProgram, lowerProgram, prettyProgram)
 import Aihc.Json.Decode qualified as D
 import Aihc.Json.Value qualified as J
-import Aihc.Native (OptimizationLevel, parseOptimizationLevel)
+import Aihc.Native (OptimizationLevel (..), parseOptimizationLevel)
 import Aihc.Parser.Syntax (Extension)
 import Aihc.Resolve (PackageId (..))
 import Aihc.Testing.Desugar (desugarFixtureModules)
@@ -35,7 +35,8 @@ data GrinCase = GrinCase
     caseModules :: ![Text],
     -- | The optimization level whose System FC passes run before the
     -- lowering. Without a level, no pass runs, and the lowering gets the
-    -- program of the desugarer.
+    -- program of the desugarer. At @-O0@, the fixture has the compact
+    -- lowering, as a build at that level.
     caseLevel :: !(Maybe OptimizationLevel),
     caseExpected :: !String,
     caseStatus :: !ExpectedStatus
@@ -57,10 +58,14 @@ evaluateGrinCase fixture =
 renderCase :: GrinCase -> Either String String
 renderCase fixture = do
   programs <- maybe id optimizeFcPrograms (caseLevel fixture) <$> buildFcPrograms (caseExtensions fixture) (caseModules fixture)
-  lowered <- traverse (lowerProgram (PackageId "aihc-prim")) programs
+  lowered <- traverse (lower (PackageId "aihc-prim")) programs
   case concatMap lintProgram lowered of
     [] -> pure (trim (unlines (map (renderString . layoutPretty defaultLayoutOptions . prettyProgram) lowered)))
     errors -> Left ("GRIN lint error: " <> show errors)
+  where
+    lower
+      | caseLevel fixture == Just O0 = lowerCompactProgram
+      | otherwise = lowerProgram
 
 -- | Run the System FC passes of an optimization level on the desugared
 -- programs, as a build at that level runs them. A whole-program level

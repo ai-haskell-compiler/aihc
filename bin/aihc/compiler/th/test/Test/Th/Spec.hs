@@ -65,7 +65,8 @@ tests =
       testCase "keeps the binder of each name of a flat module" flattenCaptureTest,
       testCase "names a splice name that no module exports" flattenProblemTest,
       testCase "writes a splice name that no module exports" flattenHiddenTest,
-      testCase "writes the kind Type by its name below an operator *" flattenStarTest
+      testCase "writes the kind Type by its name below an operator *" flattenStarTest,
+      testCase "writes the promoted list, unit, and tuple constructors" flattenPromotedTest
     ]
 
 -- | The message that the guest sent for @appE (varE (mkName "negate"))
@@ -1281,6 +1282,27 @@ flattenStarTest = do
     "the flat module"
     (Right "{-# LANGUAGE NoStarIsType #-} module M where import qualified GHC.Types as Flat.GHC.Types type K = Flat.GHC.Types.Type type (*) a = a")
     (render <$> flattenModule scope (plainStars (PackageId "aihc-prim-0.13.0") modu {moduleDecls = moduleDecls modu <> decls}))
+
+-- | A splice can name the promoted constructors of a list, a unit, and a
+-- tuple. The defect that the test finds: the flat text has such a name in
+-- parentheses after the tick, as in @'([])@, and this text is not legal.
+flattenPromotedTest :: IO ()
+flattenPromotedTest = do
+  let (errors, modu) = parseModule defaultConfig "module M where"
+      constructor space home occurrence = TreeNode "Name" [TreeNode "OccName" [TreeString occurrence], TreeNode "NameG" [TreeNode space [], TreeNode "PkgName" [TreeString "aihc-prim-0.13.0"], TreeNode "ModName" [TreeString home]]]
+      arguments =
+        [ TreeNode "PromotedT" [constructor "DataName" "GHC.Types" "[]"],
+          TreeNode "ConT" [constructor "DataName" "GHC.Tuple" "()"],
+          TreeNode "PromotedT" [constructor "DataName" "GHC.Tuple" "(,)"]
+        ]
+      apply function argument = TreeNode "AppT" [function, argument]
+      tree = list [TreeNode "TySynD" [name "A", list [TreeNode "PlainTV" [name "f", TreeNode "BndrReq" []]], foldl apply (TreeNode "VarT" [name "f"]) arguments]]
+  assertEqual "the parse errors" [] errors
+  decls <- either (assertFailure . T.unpack) pure (declarationsFromTree tree)
+  assertEqual
+    "the flat module"
+    (Right "module M where type A f = f '[] '() '(,)")
+    (render <$> flattenModule flatScope modu {moduleDecls = decls})
 
 -- | With 'flatAllowHidden', a name that no module exports comes from the
 -- module that defines it. The line of the name gives the same name again.

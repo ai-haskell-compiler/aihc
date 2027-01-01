@@ -137,6 +137,7 @@ withSpliceOptions options config =
         settingsNativePackages = spliceNativePackages options,
         settingsSandboxing = spliceSandboxing options,
         settingsNativeLevel = (compileOptimization config, compileLto config),
+        settingsDependencyLevel = compileDependencyOptimization config,
         settingsObjectModel = compileObjectModel config,
         settingsPackagePatches = compilePackagePatches config
       }
@@ -159,6 +160,9 @@ data SpliceSettings = SpliceSettings
     -- the packages of that build again. With a different level, each
     -- splice package builds all its dependencies again at that level.
     settingsNativeLevel :: !(OptimizationLevel, Bool),
+    -- | The level of the dependencies of the native program, for the same
+    -- reason.
+    settingsDependencyLevel :: !OptimizationLevel,
     -- | The object model of the native program, as the build that runs the
     -- splices has it.
     settingsObjectModel :: !ObjectModel,
@@ -823,6 +827,7 @@ nativeProgramOptions settings target request directory =
       buildBuildRoot = Just (spliceRequestPackageBuildRoot request </> "package-build"),
       buildLto = snd (settingsNativeLevel settings),
       buildOptimization = fst (settingsNativeLevel settings),
+      buildDependencyOptimization = Just (settingsDependencyLevel settings),
       buildObjectModel = settingsObjectModel settings,
       buildOutput = Just (spliceRequestBuildRoot request </> "bin"),
       buildExecutables = [nativeGuestName],
@@ -840,6 +845,9 @@ packageOptions settings engine request directory =
       installBuildRoot = Just (spliceRequestPackageBuildRoot request </> "package-build"),
       installLto = snd level,
       installOptimization = fst level,
+      installDependencyOptimization = case engine of
+        WasmEngine -> Nothing
+        NativeEngine _ -> Just (settingsDependencyLevel settings),
       installPositionIndependent = case engine of
         WasmEngine -> True
         NativeEngine _ -> False,

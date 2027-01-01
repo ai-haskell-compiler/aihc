@@ -175,7 +175,11 @@ desugarCheckedModules config verbose primIdentity interface outputPaths sourceFi
     -- and not from the optimized program: the body that an INLINE pragma
     -- offers is the body of the source, as it is in GHC. The modules
     -- below this one read these files.
-    when interfaces (mapM_ writeInterface fcModules)
+    --
+    -- Another package can read interfaces when this package writes none. It
+    -- must not find the interface of an earlier build, because that body
+    -- can be old.
+    mapM_ (if interfaces then writeInterface else removeInterface) fcModules
     -- The FC is forced here so that no thunk into the checked AST leaves
     -- with it.
     evaluate (force fcModules)
@@ -192,6 +196,11 @@ desugarCheckedModules config verbose primIdentity interface outputPaths sourceFi
       createDirectoryIfMissing True (takeDirectory path)
       BL.writeFile path (Fc.encodeProgram offered)
       verbose ("Write FC interface: " <> T.unpack name <> ", " <> show (length (Fc.programDecls offered)) <> " declarations")
+
+    removeInterface fcModule = do
+      let path = outputInterfacePath (outputPaths (fcModuleName fcModule))
+      exists <- doesFileExist path
+      when exists (removeFile path)
 
     writeFcModule fcModule = do
       let name = fcModuleName fcModule

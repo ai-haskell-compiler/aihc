@@ -193,6 +193,9 @@ data BuildOptions = BuildOptions
     buildInfoTableMap :: !Bool,
     buildLto :: !Bool,
     buildOptimization :: !OptimizationLevel,
+    -- | The level of the packages that are not local, if it is not the
+    -- level of 'buildOptimization'.
+    buildDependencyOptimization :: !(Maybe OptimizationLevel),
     -- | How a program at @-O2@ or @-Os@ evaluates and applies.
     buildObjectModel :: !ObjectModel,
     buildNoLink :: !Bool,
@@ -250,6 +253,7 @@ defaultBuildOptions target input =
       buildInfoTableMap = False,
       buildLto = False,
       buildOptimization = O0,
+      buildDependencyOptimization = Nothing,
       buildObjectModel = EnumeratedObjects,
       buildNoLink = False,
       buildOnlyDependencies = False,
@@ -429,6 +433,10 @@ data InstallOptions = InstallOptions
     installCheckPrimBounds :: !Bool,
     installLto :: !Bool,
     installOptimization :: !OptimizationLevel,
+    -- | The level of the packages that are not local, if it is not the
+    -- level of 'installOptimization'. The package that the user names always
+    -- has the level of 'installOptimization'.
+    installDependencyOptimization :: !(Maybe OptimizationLevel),
     installReinstall :: !Bool,
     installNoCode :: !Bool,
     -- | Compile the modules of the package for a shared module of the
@@ -463,6 +471,7 @@ defaultInstallOptions target input =
       installCheckPrimBounds = False,
       installLto = False,
       installOptimization = O0,
+      installDependencyOptimization = Nothing,
       installReinstall = False,
       installNoCode = False,
       installPositionIndependent = False,
@@ -755,6 +764,7 @@ testBuildOptionsParser =
     <*> ltoOption
     -- A test suite runs its code, as run does, so the default level is 1.
     <*> optimizationOptionWith O1
+    <*> dependencyOptimizationOption
     <*> objectModelOption
     <*> pure False -- buildNoLink
     <*> pure False -- buildOnlyDependencies
@@ -863,6 +873,7 @@ buildOptionsParser defaultLevel =
       )
     <*> ltoOption
     <*> optimizationOptionWith defaultLevel
+    <*> dependencyOptimizationOption
     <*> objectModelOption
     <*> OA.switch
       ( OA.long "no-link"
@@ -1257,6 +1268,18 @@ optimizationOptionWith defaultLevel =
         <> OA.help "Optimization level: 0, 1, 2 or s. Level 0 runs no System FC pass, s runs the shrinking inliner, 1 and 2 also run the growing one. Levels 2 and s compile the whole program at once, and every level is the level Clang receives for C sources"
     )
 
+-- | Select the optimization level of the packages that are not local.
+dependencyOptimizationOption :: OA.Parser (Maybe OptimizationLevel)
+dependencyOptimizationOption =
+  OA.optional
+    ( OA.option
+        (OA.eitherReader parseOptimizationLevel)
+        ( OA.long "dependency-optimization"
+            <> OA.metavar "LEVEL"
+            <> OA.help "Optimization level of the Hackage packages, the core libraries, and the build tools (default: the level of -O). A level that is different from the level of -O needs a build of each module: use the levels 0 and 1 without --lto"
+        )
+    )
+
 -- | Select the object model of a whole-program build. The packages of the
 -- store are the same for each model, because only the link reads it.
 objectModelOption :: OA.Parser ObjectModel
@@ -1343,6 +1366,7 @@ installOptionsParser =
     <*> checkPrimBoundsOption
     <*> ltoOption
     <*> optimizationOption
+    <*> dependencyOptimizationOption
     <*> OA.switch
       ( OA.long "reinstall"
           <> OA.help "Build the package again when it exists"

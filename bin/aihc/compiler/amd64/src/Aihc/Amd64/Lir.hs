@@ -1697,11 +1697,7 @@ narrowRegister :: Type -> Amd64Register -> [Amd64Statement]
 narrowRegister ty register =
   case ty of
     I1 -> [amd64Instruction (AmdAnd (Amd64RmRegister register) (Amd64BinaryImmediate 1))]
-    I8 -> [amd64Instruction (AmdMovzx register (Amd64RmRegister (byteRegister register)))]
-    I16 -> [amd64Instruction (AmdMovzxWord register (Amd64RmRegister register))]
-    I32 -> [amd64Instruction (AmdMov (dwordRegister register) (Amd64MoveRegister (dwordRegister register)))]
-    F32 -> [amd64Instruction (AmdMov (dwordRegister register) (Amd64MoveRegister (dwordRegister register)))]
-    _ -> []
+    _ -> canonicalizeRegister ty register
 
 truncateTo :: Amd64Register -> Type -> Amd64Register -> [Amd64Statement]
 truncateTo destination ty source =

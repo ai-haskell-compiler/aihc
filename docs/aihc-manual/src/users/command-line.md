@@ -341,6 +341,29 @@ To use a different program for the markup, put `-pgmL PROGRAM` in the `ghc-optio
 
 Clang receives the same level for C sources.
 
+### The level of the dependencies
+
+By default, all packages of a build have the level of `-O`.
+The option `--dependency-optimization LEVEL` gives a different level to the dependencies.
+The dependencies are the Hackage packages, the core libraries, and the build tools.
+The local packages and the executables keep the level of `-O`.
+
+This command compiles the local packages at `-O0` and the dependencies at `-O1`:
+
+```sh
+aihc build my-program -O0 --dependency-optimization 1
+```
+
+The dependencies compile one time for each store.
+Thus the first build takes more time, and the later builds take the same time as before.
+The program is faster, because programs often use most of their time in the dependencies.
+A build with all packages at `-O1` uses the same packages of the store.
+
+If the two levels are different, use only the levels 0 and 1, and do not use `--lto`.
+The levels 2 and s optimize the program and its dependencies together, thus such a build has one level.
+The commands `build`, `install`, `run`, and `test` accept the option.
+`aihc install` always compiles the named package at the level of `-O`.
+
 ### Object model
 
 The object model tells a program how to evaluate a thunk and how to apply a closure.

@@ -153,53 +153,67 @@ compileCapiWrappers config options keepStamp root names = do
     let path = outputCapiSourcePath (moduleOutputPaths root target name)
     exists <- doesFileExist path
     if exists then Just . (,) name <$> BS.readFile path else pure Nothing
-  exists <- doesDirectoryExist directory
   if null sources
-    then do
-      when exists (removeDirectoryRecursive directory)
-      pure exists
+    then removeDirectoryIfExists directory
     else do
       arguments <- capiStubArguments target (compileOptimization config) options (compileHeaderDirectory config)
       let inputsHash = stableHash (BS8.pack (show arguments) : concat [[TE.encodeUtf8 name, source] | (name, source) <- sources])
-      current <- capiWrapperStampCurrent (capiWrapperObjects root) stampPath inputsHash
-      if current
-        then do
-          verbose ("Reuse capi wrappers: " <> directory)
-          pure False
-        else do
-          when exists (removeDirectoryRecursive directory)
-          createDirectoryIfMissing True directory
-          (compiler, _) <- backendCompiler target
-          let compile source object dependency =
-                runTool
-                  compiler
-                  ( arguments
-                      <> filePrefixMapArguments [takeDirectory source]
-                      <> ["-MD", "-MF", dependency, "-c", source, "-o", object]
-                  )
-              unitSource = directory </> "wrappers.c"
-          BS.writeFile unitSource (BS.intercalate (BS8.pack "\n") (map snd sources))
-          verbose ("Compile capi wrappers: " <> directory)
-          together <- try (compile unitSource (directory </> "wrappers.capi.o") (directory </> "wrappers.d"))
-          dependencies <- case together of
-            Right () -> pure [directory </> "wrappers.d"]
-            Left (failure :: IOException) -> do
-              verbose ("Compile capi wrappers of each module, because the compile of all failed: " <> show failure)
-              mapM_ removeFileIfExists [unitSource, directory </> "wrappers.capi.o", directory </> "wrappers.d"]
-              forM sources $ \(name, _) -> do
-                let dependency = directory </> T.unpack name <> ".d"
-                compile (outputCapiSourcePath (moduleOutputPaths root target name)) (directory </> T.unpack name <> ".capi.o") dependency
-                pure dependency
-          ownSources <- mapM canonicalizePath (unitSource : [outputCapiSourcePath (moduleOutputPaths root target name) | (name, _) <- sources])
-          recorded <- mapM takeDependencyFile dependencies
-          let headers = sortOn id (nub (filter (`notElem` ownSources) (concat recorded)))
-          when keepStamp (writeWrapperStamp stampPath inputsHash headers)
-          pure True
+      compileStamped config "capi wrappers" keepStamp directory (capiWrapperObjects root) inputsHash $ do
+        (compiler, _) <- backendCompiler target
+        let compile source object dependency =
+              runTool
+                compiler
+                ( arguments
+                    <> filePrefixMapArguments [takeDirectory source]
+                    <> ["-MD", "-MF", dependency, "-c", source, "-o", object]
+                )
+            unitSource = directory </> "wrappers.c"
+        BS.writeFile unitSource (BS.intercalate (BS8.pack "\n") (map snd sources))
+        verbose ("Compile capi wrappers: " <> directory)
+        together <- try (compile unitSource (directory </> "wrappers.capi.o") (directory </> "wrappers.d"))
+        dependencies <- case together of
+          Right () -> pure [directory </> "wrappers.d"]
+          Left (failure :: IOException) -> do
+            verbose ("Compile capi wrappers of each module, because the compile of all failed: " <> show failure)
+            mapM_ removeFileIfExists [unitSource, directory </> "wrappers.capi.o", directory </> "wrappers.d"]
+            forM sources $ \(name, _) -> do
+              let dependency = directory </> T.unpack name <> ".d"
+              compile (outputCapiSourcePath (moduleOutputPaths root target name)) (directory </> T.unpack name <> ".capi.o") dependency
+              pure dependency
+        ownSources <- mapM canonicalizePath (unitSource : [outputCapiSourcePath (moduleOutputPaths root target name) | (name, _) <- sources])
+        recorded <- mapM takeDependencyFile dependencies
+        pure (filter (`notElem` ownSources) (concat recorded))
   where
     target = compileTarget config
     verbose = compileVerbose config
     directory = capiWrapperDirectory root
+
+-- | Compile objects into a directory, unless its stamp shows that the inputs
+-- and the headers did not change. The result is 'True' when the objects
+-- changed. The action gets an empty directory, and gives the headers that it
+-- read.
+compileStamped :: ModuleCompileConfig -> String -> Bool -> FilePath -> IO [FilePath] -> String -> IO [FilePath] -> IO Bool
+compileStamped config description keepStamp directory objects inputsHash compile = do
+  current <- capiWrapperStampCurrent objects stampPath inputsHash
+  if current
+    then do
+      compileVerbose config ("Reuse " <> description <> ": " <> directory)
+      pure False
+    else do
+      _ <- removeDirectoryIfExists directory
+      createDirectoryIfMissing True directory
+      headers <- compile
+      when keepStamp (writeWrapperStamp stampPath inputsHash (sortOn id (nub headers)))
+      pure True
+  where
     stampPath = directory </> "inputs.hash"
+
+-- | Remove a directory, and give 'True' when it was there.
+removeDirectoryIfExists :: FilePath -> IO Bool
+removeDirectoryIfExists directory = do
+  exists <- doesDirectoryExist directory
+  when exists (removeDirectoryRecursive directory)
+  pure exists
 
 -- | The files that a dependency file of the C compiler names. The function
 -- removes the dependency file.
@@ -286,11 +300,8 @@ compileSpliceForeignFiles config files info keepStamp root modules = do
         bytes <- BS.readFile path
         entries <- either (\message -> ioError (userError (path <> ": " <> T.unpack message))) pure (decodeTree bytes >>= foreignFilesFromTree)
         pure [(T.unpack name <> "." <> show index, language, TE.encodeUtf8 text) | (index, (language, text)) <- zip [0 :: Int ..] entries]
-  exists <- doesDirectoryExist directory
   if null sources
-    then do
-      when exists (removeDirectoryRecursive directory)
-      pure exists
+    then removeDirectoryIfExists directory
     else do
       (compiler, _) <- backendCompiler target
       let options = capiStubOptions files info
@@ -319,35 +330,24 @@ compileSpliceForeignFiles config files info keepStamp root modules = do
           inputsHash = stableHash (concat [[BS8.pack stem, BS8.pack (show (arguments language)), text] | (stem, language, text) <- sources])
       when (any (\(_, language, _) -> language `elem` [ForeignCxx, ForeignObjectiveCxx]) sources) $
         either (ioError . userError) (const (pure ())) (cxxStandardLibraryArguments target)
-      current <- capiWrapperStampCurrent (spliceForeignObjects root) stampPath inputsHash
-      if current
-        then do
-          verbose ("Reuse foreign files of splices: " <> directory)
-          pure False
-        else do
-          when exists (removeDirectoryRecursive directory)
-          createDirectoryIfMissing True directory
-          recorded <- forM sources $ \(stem, language, text) -> do
-            let source = directory </> stem <.> suffix language
-                dependency = directory </> stem <.> "d"
-            BS.writeFile source text
-            verbose ("Compile foreign file of a splice: " <> source)
-            runTool
-              compiler
-              ( arguments language
-                  <> filePrefixMapArguments [directory]
-                  <> ["-MD", "-MF", dependency, "-c", source, "-o", directory </> stem <.> "th.o"]
-              )
-            own <- canonicalizePath source
-            filter (/= own) <$> takeDependencyFile dependency
-          let headers = sortOn id (nub (concat recorded))
-          when keepStamp (writeWrapperStamp stampPath inputsHash headers)
-          pure True
+      compileStamped config "foreign files of splices" keepStamp directory (spliceForeignObjects root) inputsHash $
+        fmap concat . forM sources $ \(stem, language, text) -> do
+          let source = directory </> stem <.> suffix language
+              dependency = directory </> stem <.> "d"
+          BS.writeFile source text
+          verbose ("Compile foreign file of a splice: " <> source)
+          runTool
+            compiler
+            ( arguments language
+                <> filePrefixMapArguments [directory]
+                <> ["-MD", "-MF", dependency, "-c", source, "-o", directory </> stem <.> "th.o"]
+            )
+          own <- canonicalizePath source
+          filter (/= own) <$> takeDependencyFile dependency
   where
     target = compileTarget config
     verbose = compileVerbose config
     directory = spliceForeignDirectory root
-    stampPath = directory </> "inputs.hash"
 
 packageUnitIdentity :: PackageInputs -> (Text, Text, Text)
 packageUnitIdentity inputs =
@@ -899,6 +899,12 @@ targetCCompiler target level = do
   sysrootIncludes <- wasmSysrootIncludeArguments target
   pure (compiler, targetArguments <> handwrittenCArguments level <> sysrootIncludes)
 
+-- | Whether the text has the option @-pgmF@. The search looks for the last
+-- letter, which is rare in a source. Thus the fast byte search of the C
+-- library passes most of the text.
+mentionsSourceFilter :: BS.ByteString -> Bool
+mentionsSourceFilter bytes = any (\end -> BS8.pack "-pgm" `BS.isSuffixOf` BS.take end bytes) (BS8.elemIndices 'F' bytes)
+
 -- | Turn the sources a preprocessor owns into Haskell modules, and return
 -- the source list with those files pointing at the generated modules.
 --
@@ -1054,21 +1060,13 @@ preprocessPackage config versions root storePath siblings configureScript toolDi
       | otherwise = do
           bytes <- BS.readFile input
           -- Most modules do not have the option, and the test is fast.
-          if not (BS8.pack "-pgmF" `BS.isInfixOf` bytes)
+          if not (mentionsSourceFilter bytes)
             then pure (file, Nothing)
             else case sourceFilter (TE.decodeUtf8With lenientDecode bytes) of
               Nothing -> pure (file, Nothing)
-              Just requested -> do
-                let output = stemFor file <.> "hs"
-                    relativeInput = makeRelative root input
-                    directory = if isRelative relativeInput then root else takeDirectory input
-                executable <- sourceFilterExecutable toolDirectories (sourceFilterProgram requested)
-                environment <- withSearchPath toolDirectories <$> preprocessorEnvironment
-                createDirectoryIfMissing True (takeDirectory output)
-                let arguments = [relativeInput, relativeInput, output] <> sourceFilterOptions requested
-                verbose ("Filter: " <> unwords (executable : arguments))
-                runToolIn directory environment executable arguments
-                pure (file {HackageCabal.fileInfoPath = output}, Nothing)
+              Just requested ->
+                runSourceFilter "Filter" file requested $ \relativeInput output ->
+                  [relativeInput, relativeInput, output] <> sourceFilterOptions requested
       where
         input = HackageCabal.fileInfoPath file
 
@@ -1077,16 +1075,22 @@ preprocessPackage config versions root storePath siblings configureScript toolDi
     -- for its line directives, the input, and the output. The output is a
     -- plain Haskell source. As with a source filter, the program runs each
     -- time.
-    unlitFile file requested = do
+    unlitFile file requested =
+      runSourceFilter "Unlit" file requested $ \relativeInput output ->
+        sourceFilterOptions requested <> ["-h", HackageCabal.fileInfoName file, relativeInput, output]
+
+    -- Run a source filter on a file. The arguments come from the path of
+    -- the input in the directory of the run and the path of the output.
+    runSourceFilter label file requested filterArguments = do
       let input = HackageCabal.fileInfoPath file
           output = stemFor file <.> "hs"
           relativeInput = makeRelative root input
           directory = if isRelative relativeInput then root else takeDirectory input
+          arguments = filterArguments relativeInput output
       executable <- sourceFilterExecutable toolDirectories (sourceFilterProgram requested)
       environment <- withSearchPath toolDirectories <$> preprocessorEnvironment
       createDirectoryIfMissing True (takeDirectory output)
-      let arguments = sourceFilterOptions requested <> ["-h", HackageCabal.fileInfoName file, relativeInput, output]
-      verbose ("Unlit: " <> unwords (executable : arguments))
+      verbose (label <> ": " <> unwords (executable : arguments))
       runToolIn directory environment executable arguments
       pure (file {HackageCabal.fileInfoPath = output}, Nothing)
 
