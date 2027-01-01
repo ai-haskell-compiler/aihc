@@ -726,14 +726,11 @@ constructedSum known candidate = do
         (ExVar name, spine)
           | name == con,
             field : _ <- drop index (rights spine) ->
-              case constructorArguments lets fieldCon (length fieldFields) field of
-                Just values -> and (zipWith safeField fieldFields values)
-                Nothing -> False
+              buildsProduct env lets fieldCon fieldFields field
         -- A constructor under a cast does not show its field.
         _ -> case castedSpine leaf of
           (ExVar name, _) -> name /= con
           _ -> True
-    safeField ty value = isLiftedType env ty || isTrivial value || isJust (safePrimitiveCall env value)
     env = candidateEnv candidate
 
 -- | A function with a result of a type with more than one constructor.
@@ -1358,7 +1355,8 @@ splitFunction takesApart types self declaredType workerName demands function =
                   [ do
                       (con, arguments, fields) <- productConstructor env ty
                       guard (withinStrictLimit env con fields)
-                      guard (nestedTails env self unboxedNames joins tupleCon size position con fields inner)
+                      let component = tupleComponent tupleCon size position
+                      guard (nestedTails env self unboxedNames joins component con fields inner)
                       fieldReps <- traverse (repOf env) fields
                       -- A lazy field of the product is returned as its
                       -- fields too, when each tail builds it. See
@@ -1367,7 +1365,7 @@ splitFunction takesApart types self declaredType workerName demands function =
                             (fieldCon, fieldArguments, fieldFields) <- productConstructor env fieldType
                             guard (not (null fieldFields))
                             guard (withinStrictLimit env fieldCon fieldFields)
-                            guard (nestedFieldTails env self joins tupleCon size position con (length fields) index fieldCon fieldFields inner)
+                            guard (nestedFieldTails env self joins component con (length fields) index fieldCon fieldFields inner)
                             fieldFieldReps <- traverse (repOf env) fieldFields
                             pure (Shape fieldCon fieldArguments [FieldShape fieldFieldType rep Nothing | (fieldFieldType, rep) <- zip fieldFields fieldFieldReps])
                       pure (Shape con arguments [FieldShape fieldType rep (nestedField index fieldType) | (index, fieldType, rep) <- zip3 [0 ..] fields fieldReps])
@@ -1848,34 +1846,26 @@ nameOccurrences name = go
 -- the product, so it evaluates them. An unlifted field must therefore be
 -- a value or a primitive call that is safe to run early. A case binder is
 -- an evaluated value, because the case evaluates its scrutinee.
-nestedTails :: TypeEnv -> Name -> Set Name -> Set Name -> Name -> Int -> Int -> Name -> [Type] -> Expr -> Bool
-nestedTails env self unboxed joins tupleCon size position con fields body = all acceptable leaves && any given leaves
+nestedTails :: TypeEnv -> Name -> Set Name -> Set Name -> (Expr -> Maybe Expr) -> Name -> [Type] -> Expr -> Bool
+nestedTails env self unboxed joins component con fields body = all acceptable leaves && any given leaves
   where
     leaves = tupleLeaves joins body
     -- A tail that gives the component, and is not a recursive call.
     given (evaluated, lets, leaf) =
-      case tupleComponent tupleCon size position leaf of
+      case component leaf of
         Just (ExVar name) | Set.member name evaluated || Set.member name unboxed -> True
         _ -> constructed lets leaf
     constructed lets leaf =
-      case tupleComponent tupleCon size position leaf of
+      case component leaf of
         Just (ExVar name) | Set.member name unboxed -> True
-        Just value
-          | Just values <- constructorArguments lets con (length fields) value ->
-              and (zipWith safeField fields values)
-        _ -> False
-    safeField ty value = isLiftedType env ty || isTrivial value || isJust (safePrimitiveCall env value)
+        Just value -> buildsProduct env lets con fields value
+        Nothing -> False
     acceptable (evaluated, lets, leaf) =
-      case leaf of
-        ExAbsurd {} -> True
-        _
-          -- A recursive call of an action is the call under a cast,
-          -- applied to the state token.
-          | (ExVar head', _) <- castedSpine leaf, head' == self -> True
-          | (ExVar head', _) <- collectSpine leaf, Set.member head' joins -> True
-          | constructed lets leaf -> True
-          | Just (ExVar name) <- tupleComponent tupleCon size position leaf -> Set.member name evaluated
-          | otherwise -> False
+      needsNoResult self joins leaf
+        || constructed lets leaf
+        || case component leaf of
+          Just (ExVar name) -> Set.member name evaluated
+          _ -> False
 
 -- | Whether every tail of a body that returns an unboxed tuple builds the
 -- field at an index of the product in a component as the one constructor
@@ -1895,22 +1885,35 @@ nestedTails env self unboxed joins tupleCon size position con fields body = all 
 -- Each tail builds the pair and the state, so the worker returns the
 -- fields of the state, and a loop that the caller runs over the state
 -- gets the state as a constructor.
-nestedFieldTails :: TypeEnv -> Name -> Set Name -> Name -> Int -> Int -> Name -> Int -> Int -> Name -> [Type] -> Expr -> Bool
-nestedFieldTails env self joins tupleCon size position con fieldCount index fieldCon fieldFields body = all acceptable (tupleLeaves joins body)
+nestedFieldTails :: TypeEnv -> Name -> Set Name -> (Expr -> Maybe Expr) -> Name -> Int -> Int -> Name -> [Type] -> Expr -> Bool
+nestedFieldTails env self joins component con fieldCount index fieldCon fieldFields body = all acceptable (tupleLeaves joins body)
   where
     acceptable (_, lets, leaf) =
-      case leaf of
-        ExAbsurd {} -> True
-        _
-          | (ExVar head', _) <- castedSpine leaf, head' == self -> True
-          | (ExVar head', _) <- collectSpine leaf, Set.member head' joins -> True
-          | Just value <- tupleComponent tupleCon size position leaf,
-            Just values <- constructorArguments lets con fieldCount value,
-            field : _ <- drop index values,
-            Just inner <- constructorArguments lets fieldCon (length fieldFields) field ->
-              and (zipWith safeField fieldFields inner)
-          | otherwise -> False
-    safeField ty value = isLiftedType env ty || isTrivial value || isJust (safePrimitiveCall env value)
+      needsNoResult self joins leaf
+        || case drop index <$> (constructorArguments lets con fieldCount =<< component leaf) of
+          Just (field : _) -> buildsProduct env lets fieldCon fieldFields field
+          _ -> False
+
+-- | Whether a tail does not itself build the result: an absurd case, a call
+-- of the function itself, or a call of a join point. A recursive call of an
+-- action is the call under a cast, applied to the state token.
+needsNoResult :: Name -> Set Name -> Expr -> Bool
+needsNoResult self joins leaf =
+  case leaf of
+    ExAbsurd {} -> True
+    _
+      | (ExVar head', _) <- castedSpine leaf, head' == self -> True
+      | (ExVar head', _) <- collectSpine leaf -> Set.member head' joins
+      | otherwise -> False
+
+-- | Whether a value is the constructor of a product, directly or through
+-- variables that lets bind. An unlifted field must be a value or a
+-- primitive call that is safe to run early.
+buildsProduct :: TypeEnv -> Map.Map Name Expr -> Name -> [Type] -> Expr -> Bool
+buildsProduct env lets con fields value =
+  maybe False (and . zipWith safeField fields) (constructorArguments lets con (length fields) value)
+  where
+    safeField ty field = isLiftedType env ty || isTrivial field || isJust (safePrimitiveCall env field)
 
 -- | The tails of a body that returns an unboxed tuple, each with the case
 -- binders and the lets in scope. The tails of a join point are tails of
