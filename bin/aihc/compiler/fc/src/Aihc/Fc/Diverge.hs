@@ -310,24 +310,24 @@ floatBottoms env known program =
       case List.break (\(representative, _) -> isJust (sameCall representative expr)) groups of
         (before, (representative, count) : after) -> before <> ((representative, count + 1 :: Int) : after)
         _ -> groups <> [(expr, 1)]
-    float groups owner scope env expr =
+    float groups owner scope scopeEnv expr =
       case [count | (representative, count) <- groups, isJust (sameCall representative expr)] of
         count : _
-          | count >= 2 || exprSize env expr > floatAloneLimit -> do
+          | count >= 2 || exprSize scopeEnv expr > floatAloneLimit -> do
               st <- get
-              case listToMaybe [call | moved <- floatMoved st, Just call <- [callOf env moved expr]] of
+              case listToMaybe [call | moved <- floatMoved st, Just call <- [callOf scopeEnv moved expr]] of
                 Just call -> pure (Just call)
-                Nothing -> newFunction owner scope env expr
+                Nothing -> newFunction owner scope scopeEnv expr
         _ -> pure Nothing
-    newFunction owner scope env expr =
-      case floatedFunction env scope expr of
+    newFunction owner scope scopeEnv expr =
+      case floatedFunction scopeEnv scope expr of
         Nothing -> pure Nothing
         Just (ty, body, typeParameters, generality, parameters) -> do
           name <- freshFloatName owner
           let declaration = DeclVal (ValDecl Private name ty body (InlineNever NeverActive))
               moved = Moved name expr typeParameters generality parameters
           modify' (\st -> st {floatDecls = declaration : floatDecls st, floatMoved = moved : floatMoved st})
-          pure (callOf env moved expr)
+          pure (callOf scopeEnv moved expr)
 
 -- | The candidates of 'floatBottoms' in a declaration, in the order of the
 -- walk. The walk reads no other declaration, so a pass can find the
