@@ -2558,7 +2558,8 @@ Thus a change of the option compiles only the program again.</p>
 <p>At <code>-Os</code>, <code>-O1</code>, and <code>-O2</code>, the compiler removes each use of <code>assert</code>, as GHC does with <code>-O</code>.
 A use <code>assert condition value</code> then gives <code>value</code>, and the program does not examine <code>condition</code>.
 At <code>-O0</code>, the compiler keeps each assertion of the local packages.
-The dependencies have the level 1, thus they have no assertions.</p>
+By default, the dependencies have the level 1, thus they have no assertions.
+With <code>--lto</code> or <code>--dependency-optimization 0</code>, the dependencies have the level 0, and they keep their assertions.</p>
 <p>These GHC options change this choice:</p>
 <table>
 <thead>

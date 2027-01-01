@@ -1843,7 +1843,7 @@ Then, correct this table.</p>
 The interface gives small function bodies, dictionary facts, and rewrite rules.
 The inliner of an importing module uses them.
 <code>-O2</code> and <code>-Os</code> do not use interfaces, because they see the whole program.
-<code>-O0</code> does not use interfaces. With them, a change to one function body compiles each importer again.</p>
+<code>-O0</code> does not use interfaces. With them, a change to one function body can compile the importers again.</p>
 <h2 id="steps-after-system-fc">Steps after System FC<a class="headerlink" href="#steps-after-system-fc" title="Permanent link">&para;</a></h2>
 <p>These steps run in each profile, <code>-O0</code> also.</p>
 <table>
@@ -1988,8 +1988,9 @@ A pass can go into the <code>-O0</code> plan only if it obeys these rules:</p>
 <li>The benchmarks show a small increase of the compile time only.</li>
 </ul>
 <p>Use the <a href="https://github.com/ai-haskell-compiler/benchmarks">benchmarks</a> submodule to get the numbers.</p>
-<p><code>-O0</code> applies to the local packages only.
-By default, the dependencies of a build at <code>-O0</code> have the level 1.
+<p>By default, the dependencies of a build at <code>-O0</code> have the level 1.
+Then the plan of <code>-O0</code> applies to the local packages only.
+With <code>--lto</code> or <code>--dependency-optimization 0</code>, it applies to all packages.
 Give the numbers in the PR that adds the pass.</p>
 
 
