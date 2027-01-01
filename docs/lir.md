@@ -180,9 +180,12 @@ rejects the three shapes the splice cannot serve:
 An inline function may call other inline functions, and a `stack.alloc` in its
 body allocates in the frame of each caller it is spliced into.
 
-A return of a constant jumps to the block after the call with that constant.
-When that block only branches on the result, the jump goes straight to the
-destination of the branch, so the constant needs no register and no test.
+Each return jumps to the block after the call with its results.
+When that block only branches on the result, a return of a constant goes
+straight to the destination of the branch. The constant needs no register and
+no test. Any other return gets a copy of the branch. A compare that makes the
+result is then next to its branch, and the branch uses the flags of the compare.
+The block can also have one compare of the result before the branch.
 
 ```text
 inline func @info_table(%object: ptr) -> ptr {
