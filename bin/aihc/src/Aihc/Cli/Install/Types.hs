@@ -121,6 +121,7 @@ import Aihc.Native.Template (TemplateCache)
 import Aihc.PackagePlan (DependencyVersions, PackagePlan (..), ToolPlan (..))
 import Aihc.PackagePlan.Diagnostic (Diagnostic)
 import Aihc.Parser.Syntax (Extension, Module)
+import Aihc.Parser.Syntax qualified as Syntax
 import Aihc.Prim.Wiring (builtinFunctionModules, primDerivingReferences)
 import Aihc.Resolve
   ( Located (..),
@@ -576,6 +577,10 @@ data UnitRuntime = UnitRuntime
     -- | Whether the desugar task compiled a unit whose type artifacts are
     -- reused. The archive of the package must then follow its objects.
     runtimeCompiledAgain :: !(IORef Bool),
+    -- | The modules of the unit whose flat text waits for the type check,
+    -- which gives the types of their typed splices. Each action writes the
+    -- text of one module. Only @aihc flatten@ has these modules.
+    runtimeFlatModules :: !(IORef (Map.Map Text (Map.Map Syntax.SourceSpan Syntax.Type -> IO ()))),
     -- | The time of each stage of the unit, for the stage report.
     runtimeClock :: !UnitClock
   }

@@ -1032,6 +1032,7 @@ compileSessionModule compiler path = do
       <*> newEmptyTMVarIO
       <*> newEmptyTMVarIO
       <*> newIORef False
+      <*> newIORef Map.empty
       <*> newUnitClock
   let runtimes = Map.insert (UnitId identifier) runtime known
   runResolveUnit context runtimes runtime
