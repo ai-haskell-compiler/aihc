@@ -1693,16 +1693,8 @@ mkLet env bind body
     ExVar {} <- scrutinee,
     ExCase outer _ _ <- body,
     scrutinee == outer,
-    separateUses body = do
-      before <- get
-      copy <- freshenExpr rhs
-      result <- simplifyExpr env {spSpeculative = True, spFocus = Nothing} (substExpr (Map.singleton name copy) body)
-      accepted <- acceptGrowth env (exprSize (spEnv env) result - exprSize (spEnv env) (ExLet bind body))
-      if accepted
-        then pure result
-        else do
-          restoreSite before
-          sinkGroup [bind] (flip (foldr ExLet)) body
+    separateUses body =
+      tryCopies (acceptGrowth env) (\copy -> substExpr (Map.singleton name copy) body)
   -- Lifted lets around a value float out of the right-hand side. The
   -- binding is then a value, which gets a new chance to move to its use.
   --
@@ -1751,35 +1743,16 @@ mkLet env bind body
     not (spSpeculative env),
     ExCase {} <- rhs,
     repeatableValue env rhs,
-    snd (sinkGroupWith EveryUseAndJoin (exprFreeNames rhs) [bind] (ExLet bind) body) = do
-      before <- get
-      copy <- freshenExpr rhs
-      let copiedBind = bind {bindRhs = copy}
-          moved = fst (sinkGroupWith EveryUseAndJoin (exprValueNames copy) [copiedBind] (ExLet copiedBind) body)
-      result <- simplifyExpr env {spSpeculative = True, spFocus = Nothing} moved
-      if exprSize (spEnv env) result - exprSize (spEnv env) (ExLet bind body) <= repeatableGrowth
-        then pure result
-        else do
-          restoreSite before
-          sinkGroup [bind] (flip (foldr ExLet)) body
+    snd (sinkGroupWith EveryUseAndJoin (exprFreeNames rhs) [bind] (ExLet bind) body) =
+      tryCopies (pure . (<= repeatableGrowth)) (moveCopies EveryUseAndJoin)
   -- A shared case can move into separate branches that need its result.
   -- Each path evaluates it at most once. Simplification can then remove
   -- the thunk and its result box. The growth budget limits code copies.
   | lifted,
     not (spSpeculative env),
     ExCase {} <- rhs,
-    snd (sinkGroupWith EveryAlternative (exprFreeNames rhs) [bind] (ExLet bind) body) = do
-      before <- get
-      copy <- freshenExpr rhs
-      let copiedBind = bind {bindRhs = copy}
-          moved = fst (sinkGroupWith EveryAlternative (exprValueNames copy) [copiedBind] (ExLet copiedBind) body)
-      result <- simplifyExpr env {spSpeculative = True, spFocus = Nothing} moved
-      accepted <- acceptGrowth env (exprSize (spEnv env) result - exprSize (spEnv env) (ExLet bind body))
-      if accepted
-        then pure result
-        else do
-          restoreSite before
-          sinkGroup [bind] (flip (foldr ExLet)) body
+    snd (sinkGroupWith EveryAlternative (exprFreeNames rhs) [bind] (ExLet bind) body) =
+      tryCopies (acceptGrowth env) (moveCopies EveryAlternative)
   -- A call of trivial arguments moves into each alternative that uses
   -- it, as a constructor does, and also when every alternative uses it.
   -- Each path still evaluates it at most once, and its copies are small.
@@ -1805,6 +1778,21 @@ mkLet env bind body
       | ExCase scrutinee _ (NE.toList -> alternatives) <- expr =
           unused name scrutinee && all (separateUses . altRhs) alternatives
       | otherwise = False
+    -- Simplify the body with a copy of the right-hand side at the uses.
+    -- Keep the binding when the growth is not accepted.
+    tryCopies accept place = do
+      before <- get
+      copy <- freshenExpr rhs
+      result <- simplifyExpr env {spSpeculative = True, spFocus = Nothing} (place copy)
+      accepted <- accept (exprSize (spEnv env) result - exprSize (spEnv env) (ExLet bind body))
+      if accepted
+        then pure result
+        else do
+          restoreSite before
+          sinkGroup [bind] (flip (foldr ExLet)) body
+    moveCopies placement copy =
+      let copiedBind = bind {bindRhs = copy}
+       in fst (sinkGroupWith placement (exprValueNames copy) [copiedBind] (ExLet copiedBind) body)
     uses = occurrencesUnder True (spCredit env) (spInside env) name body
     -- The walk that moves the right-hand side to its one use. A lazy let
     -- in front of the use that does not use the binder is simplified
