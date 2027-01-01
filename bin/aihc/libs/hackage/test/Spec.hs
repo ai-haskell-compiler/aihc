@@ -416,6 +416,10 @@ test_collectsCSources = do
     ["-std=c++17"]
     (HC.cCompileCxxOptions info)
   assertEqual
+    "expected ld-options without the quotation marks"
+    ["-pthread", "-Wl,--as-needed", "-L/with space", "-lm"]
+    (HC.cCompileLdOptions info)
+  assertEqual
     "expected Lir units from the x-aihc-lir-sources field"
     ["/pkg/lir/helpers.lir", "/pkg/lir/enter.lir", "/pkg/lir/with space.lir"]
     (HC.cCompileLirSources info)
@@ -823,6 +827,8 @@ cSourcesCabal =
       "  default-language: Haskell2010",
       "  cxx-sources: cbits/fast.cpp",
       "  cxx-options: -std=c++17",
+      "  ld-options: -pthread \"-Wl,--as-needed\" \"-L/with\\32space\"",
+      "    -lm",
       "  if arch(javascript)",
       "    c-sources: cbits/js.c"
     ]
