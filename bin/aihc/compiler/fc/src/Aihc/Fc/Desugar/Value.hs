@@ -48,7 +48,6 @@ import Aihc.Tc.Annotations
     typeAnnotation,
   )
 import Aihc.Fc.Coverage (BoxLabel (..), CoverageModule, finishCoverage)
-import Aihc.Parser.Syntax (mergeSourceSpans, sourceSpanEndOffset, sourceSpanStartOffset)
 import Aihc.Tc.Syntax qualified as Syn
 import Aihc.Tc.Syntax.Traverse (sourceSpanList)
 import Aihc.Tc.Types (Pred (..), TcModuleIdentity (..), TcType (..), TyCon, TyVarId, Unique (..), applySubst, applySubstPred, setTyVarKind, tvKind, tvUnique, tyConName)
@@ -57,12 +56,10 @@ import Control.Applicative ((<|>))
 import Control.Monad (forM, mapAndUnzipM, unless, zipWithM)
 import Control.Monad.Trans.State.Strict (gets, runStateT)
 import Data.Char (isDigit)
-import Data.List (maximumBy, minimumBy)
 import Data.List qualified as List
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust, mapMaybe, maybeToList)
-import Data.Ord (comparing)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -838,15 +835,7 @@ desugarInstanceMethod annotation headSpan dictionaries methods methodName =
 -- | The source span of an instance head, for the message of a missing
 -- method. The span goes from the first part of the head to its last part.
 instanceHeadSpan :: Syn.Type -> Maybe Syn.SourceSpan
-instanceHeadSpan ty =
-  case mapMaybe Syn.knownSourceSpan (sourceSpanList ty) of
-    [] -> Nothing
-    spans ->
-      Just
-        ( mergeSourceSpans
-            (minimumBy (comparing sourceSpanStartOffset) spans)
-            (maximumBy (comparing sourceSpanEndOffset) spans)
-        )
+instanceHeadSpan ty = coveringSpan (mapMaybe Syn.knownSourceSpan (sourceSpanList ty))
 
 -- | A method the instance leaves out and the class gives no default for.
 -- GHC warns and fills the slot with a body that raises when it is forced,
