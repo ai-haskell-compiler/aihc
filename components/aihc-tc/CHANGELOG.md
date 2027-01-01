@@ -1,5 +1,21 @@
 # Changelog for aihc-tc
 
+## 0.10.0
+
+- Use `aihc-resolve` 0.7.2.
+- Use `TcModuleIdentity` in place of a pair of texts for the identity of a module.
+  This change breaks the interface.
+- Remove functions that had no user, for example `familyEquationRightKind` and `runtimeRepOfTypeInEnv`.
+  This change breaks the interface.
+- Add `comparedInstanceFacts`, `renderTcErrorKind`, and functions that go through the parts of a type.
+- Give an error for instances of an open type family that conflict.
+- Do not use an instance for a constraint when a given constraint can match it later.
+- Find the phantom role of a parameter that a field uses only below a function type.
+- Solve a `Coercible` constraint for a newtype with kind variables in more programs.
+- Reduce each constraint one time before the defaulting rules.
+- Search each predicate of a `deriving` clause one time.
+- Decrease the time of the solver and of the type interfaces.
+
 ## 0.9.0
 
 - Use `aihc-resolve` 0.7.1.

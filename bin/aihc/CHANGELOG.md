@@ -1,5 +1,59 @@
 # Changelog for aihc
 
+## 1.5.0
+
+This release removes the LLVM backend.
+The option `--target llvm` now gives an error.
+Use a native target or `wasm32-wasip3`.
+
+New features:
+
+- Add the target `linux-arm64`, and release `aihc` for it.
+  Its programs run on ARMv8.0 and later processors.
+- Add the target `linux-amd64-portable`, and release `aihc` for it.
+  Its programs run on each AMD64 processor.
+  The programs of `linux-amd64` need LZCNT, BMI1, BMI2, FMA3, and POPCNT.
+- Add the option `--dependency-optimization`.
+  It gives the dependencies a different optimization level than the local packages, for example `-O0 --dependency-optimization 1`.
+- Support the Cabal field `mixins`.
+  Before, `aihc` ignored the field.
+
+Corrections of the compiler:
+
+- Give an error for instances of an open type family that conflict.
+- Do not use an instance for a constraint when a given constraint can match it later.
+  Before, `exon` did not compile.
+- Solve a `Coercible` constraint for a newtype with kind variables in more programs.
+  Before, `backprop`, `kind-apply`, and the users of `barbies` did not compile.
+- Find the phantom role of a parameter that a field uses only below a function type.
+- Accept more recursive instances with `UndecidableInstances`.
+  Before, the type checker could also need very much time for such instances.
+- Export the data family that the head of a data instance names, and not a class with the same name.
+  Before, `thyme` did not compile.
+- Keep each field of two imports that share an export alias.
+- Limit the growth of a function with many nested cases.
+  Before, `sbv` used all the memory.
+- Give the correct answer of `isInstance` for a boxed tuple with one element.
+- Keep the structure of a nested infix pattern in a Template Haskell splice.
+- Run Template Haskell splices when the linker makes a static executable.
+- Compile a WebAssembly program that declares `fma` with a different type.
+- Read an item of `ld-options` that has quotation marks.
+
+Corrections of the libraries and the runtime:
+
+- Give the error of the last write when `writeFile`, `appendFile`, or `withFile` closes the file.
+  Before, a program could lose the end of a file without a message, for example on a full disk.
+
+Compile time and program speed:
+
+- Skip the modules of a local package that did not change without a check of each module.
+- Decrease the time of name resolution and of the type checker.
+- Decrease the time that the threads of a program with more than one capability wait for the runtime.
+
+Libraries:
+
+- Use `aihc-resolve` 0.7.2, `aihc-tc` 0.10.0, `aihc-parser` 12.0.0.2, and `aihc-cpp` 2.0.0.5.
+
 ## 1.4.1
 
 This release corrects a serious defect of the runtime of 1.4.0.
