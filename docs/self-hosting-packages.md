@@ -84,7 +84,7 @@ cabal file revision, or `local:PATH` for a package in this repository.
 | scientific | 0.3.10.0 | hackage:0 | binary, bytestring, containers, deepseq, hashable, integer-logarithms, primitive, text |
 | megaparsec | 9.8.3 | hackage:0 | array, bytestring, case-insensitive, containers, deepseq, mtl, parser-combinators, scientific, text, transformers |
 | aihc-cabal-syntax | 2.0.0.1 | hackage:0 | bytestring, containers, megaparsec, parser-combinators, text |
-| aihc-parser | 12.0.0.1 | hackage:0 | array, bytestring, containers, deepseq, megaparsec, prettyprinter, text |
+| aihc-parser | 12.0.0.2 | hackage:0 | array, bytestring, containers, deepseq, megaparsec, prettyprinter, text |
 | text-short | 0.1.6.1 | hackage:0 | binary, bytestring, deepseq, hashable, text |
 | base16 | 2.0 | hackage:0 | bytestring, deepseq, primitive, text, text-short |
 | base64 | 2.1 | hackage:0 | bytestring, deepseq, text, text-short |
