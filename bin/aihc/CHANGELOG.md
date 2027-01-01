@@ -13,8 +13,10 @@ New features:
 - Add the target `linux-amd64-portable`, and release `aihc` for it.
   Its programs run on each AMD64 processor.
   The programs of `linux-amd64` need LZCNT, BMI1, BMI2, FMA3, and POPCNT.
-- Add the option `--dependency-optimization`.
-  It gives the dependencies a different optimization level than the local packages, for example `-O0 --dependency-optimization 1`.
+- Compile the dependencies at `-O1` in a build at `-O0`.
+  The first build takes more time, and the program is much faster.
+  The dependencies then have no assertions.
+  The new option `--dependency-optimization LEVEL` selects a different level, and `--dependency-optimization 0` gives the earlier behavior.
 - Support the Cabal field `mixins`.
   Before, `aihc` ignored the field.
 
@@ -48,6 +50,8 @@ Compile time and program speed:
 
 - Skip the modules of a local package that did not change without a check of each module.
 - Decrease the time of name resolution and of the type checker.
+- Read fewer files at the start of the build of a package.
+- Evaluate `&&` and `||` without a heap object for the second operand at `-O0`.
 - Decrease the time that the threads of a program with more than one capability wait for the runtime.
 
 Libraries:
