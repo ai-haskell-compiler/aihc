@@ -32,6 +32,7 @@ import Aihc.Fc.Name
 import Aihc.Fc.Syntax
 import Aihc.Fc.Traverse (anySubexpression, foldlSubexpressions)
 import Aihc.Tc.Types (Unique (..))
+import Aihc.Util.Parallel (parallelMap)
 import Data.List (foldl')
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
@@ -157,9 +158,13 @@ exprMentions test = go
         _ -> anySubexpression go expr
 
 -- | The largest local unique of the program.
--- Compute the maximum directly. No set of names is necessary.
+-- Compute the maximum directly. No set of names is necessary. The walk of a
+-- large program uses all the capabilities. A module is not worth the
+-- threads.
 maxLocalUnique :: Program -> Int
-maxLocalUnique program = List.foldl' declaration 0 (programDecls program)
+maxLocalUnique program
+  | null (drop 2000 (programDecls program)) = List.foldl' declaration 0 (programDecls program)
+  | otherwise = List.foldl' max 0 (parallelMap (declaration 0) (programDecls program))
   where
     -- Each step takes the largest unique so far and gives the new largest
     -- one, so the walk makes no list and no box. Each list has its own

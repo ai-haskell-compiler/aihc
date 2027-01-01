@@ -53,7 +53,7 @@ import Aihc.Fc.TypeOf (TypeEnv, evaluateTypeEnv, typeEnvFromProgram, unionTypeEn
 import Aihc.Fc.Views (castedSpine, collectSpine, exprMentionsAny, exprValueNames, functionArity, isConstructorName, maxLocalUnique)
 import Aihc.Resolve (PackageId)
 import Aihc.Util.Occurrences qualified as Occurrences
-import Aihc.Util.Parallel (evaluateInOrder, parallelMap)
+import Aihc.Util.Parallel (evaluateBefore, evaluateInOrder, parallelMap)
 import Control.DeepSeq (NFData (..), force)
 import Control.Monad (guard, mfilter)
 import Control.Monad.Trans.State.Strict (State, runState)
@@ -616,53 +616,69 @@ data ValueState = ValueState
 
 initialInliner :: InlineConfig -> TypeEnv -> Offers -> [Decl] -> Map Name Expr -> Int -> Inliner
 initialInliner config env offers decls givenUnfoldings supply =
-  Inliner
-    { inEnv = env,
-      inOffers = offers,
-      inOfferEnv = if offersNull offers then env else unionTypeEnv env (offersEnv offers),
-      inDecls = declarations,
-      inBodies = bodies,
-      inVersions = Map.map (const 0) bodies,
-      inVisits = Map.empty,
-      inRuleRefs = MonoidMap.fromMapWith (Set.unions . map (exprValueNames . ruleRhs)) rules,
-      inBodyUses = uses,
-      inBodyCalls = calls,
-      inBodyArities = arities,
-      inGuidance = guidance,
-      inKnown = Map.intersectionWith const bodies (Map.filter factKnown facts),
-      inRefs = references,
-      inUsers = MonoidMap.fromList [(callee, Set.singleton name) | (name, callees) <- MonoidMap.toList references, callee <- Set.toList callees],
-      inLimits = Map.map (valueLimit (inlinePolicy config) . guidanceSize) guidance,
-      inExemptAllowances = Map.map (exemptLimit (inlinePolicy config) . guidanceSize) guidance,
-      inCounts = fold uses,
-      inCalls = fold calls,
-      inArities = arities,
-      inCallArities = topCallAritiesFrom escaping (Map.elems topUsesOfBodies),
-      inTopUses = topUsesOfBodies,
-      inEscaping = escaping,
-      inSupply = supply,
-      inSites = 0,
-      inChanged = False,
-      inRoots = roots,
-      inKept = Set.filter (`Map.member` declarations) ruleReferences <> Set.difference roots (inlineImported config),
-      inRules = rules,
-      inRuleLhsNames = lhsNames,
-      inListBuild = listBuildName decls,
-      inRuleNames = lhsNames <> Set.unions [exprValueNames (ruleRhs rule) | entries <- Map.elems rules, rule <- entries],
-      inSignatures = topLevelStrictness env decls,
-      inSpecs = Map.union (Map.map snd aliases) (Map.map valInline declarations),
-      inDictionaryFunctions = Map.keysSet (Map.filter (\declaration -> isDictionaryFunction (valType declaration) (valBody declaration)) declarations),
-      inAliases = Map.map fst aliases,
-      inRulesFired = 0,
-      inKnownUsed = 0,
-      inApplied = mempty,
-      inMissed = mempty,
-      inUnfoldings = unfoldings,
-      inUnfoldingGuidance = Map.map (candidateGuidance env arities) unfoldings,
-      inUnfoldingRefs = unfoldingRefs,
-      inParts = Map.empty
-    }
+  evaluateFacts bodies initialFacts $
+    Inliner
+      { inEnv = env,
+        inOffers = offers,
+        inOfferEnv = if offersNull offers then env else unionTypeEnv env (offersEnv offers),
+        inDecls = declarations,
+        inBodies = bodies,
+        inVersions = Map.map (const 0) bodies,
+        inVisits = Map.empty,
+        inRuleRefs = MonoidMap.fromMapWith (Set.unions . map (exprValueNames . ruleRhs)) rules,
+        inBodyUses = uses,
+        inBodyCalls = calls,
+        inBodyArities = arities,
+        inGuidance = guidance,
+        inKnown = Map.intersectionWith const bodies (Map.filter factKnown facts),
+        inRefs = references,
+        inUsers = users,
+        inLimits = Map.map (valueLimit (inlinePolicy config) . guidanceSize) guidance,
+        inExemptAllowances = Map.map (exemptLimit (inlinePolicy config) . guidanceSize) guidance,
+        inCounts = useCounts,
+        inCalls = callCounts,
+        inArities = arities,
+        inCallArities = callArities,
+        inTopUses = topUsesOfBodies,
+        inEscaping = escaping,
+        inSupply = supply,
+        inSites = 0,
+        inChanged = False,
+        inRoots = roots,
+        inKept = Set.filter (`Map.member` declarations) ruleReferences <> Set.difference roots (inlineImported config),
+        inRules = rules,
+        inRuleLhsNames = lhsNames,
+        inListBuild = listBuildName decls,
+        inRuleNames = lhsNames <> Set.unions [exprValueNames (ruleRhs rule) | entries <- Map.elems rules, rule <- entries],
+        inSignatures = topLevelStrictness env decls,
+        inSpecs = Map.union (Map.map snd aliases) (Map.map valInline declarations),
+        inDictionaryFunctions = dictionaryFunctions,
+        inAliases = Map.map fst aliases,
+        inRulesFired = 0,
+        inKnownUsed = 0,
+        inApplied = mempty,
+        inMissed = mempty,
+        inUnfoldings = unfoldings,
+        inUnfoldingGuidance = Map.map (candidateGuidance env arities) unfoldings,
+        inUnfoldingRefs = unfoldingRefs,
+        inParts = Map.empty
+      }
   where
+    -- The facts that need the data of all the bodies.
+    initialFacts =
+      [ facts `seq` (),
+        users `seq` (),
+        useCounts `seq` (),
+        callCounts `seq` (),
+        callArities `seq` (),
+        dictionaryFunctions `seq` (),
+        aliases `seq` ()
+      ]
+    users = MonoidMap.fromList [(callee, Set.singleton name) | (name, callees) <- MonoidMap.toList references, callee <- Set.toList callees]
+    useCounts = fold uses
+    callCounts = fold calls
+    callArities = topCallAritiesFrom escaping (Map.elems topUsesOfBodies)
+    dictionaryFunctions = Map.keysSet (Map.filter (\declaration -> isDictionaryFunction (valType declaration) (valBody declaration)) declarations)
     -- An unfolding that names its own value would copy a call of the
     -- value at each copy. Such a value keeps its body as the copy.
     unfoldings =
@@ -819,11 +835,27 @@ runRounds config rounds st
 -- for each complete level, one large body held all the threads.
 inlineRound :: InlineConfig -> Inliner -> Inliner
 inlineRound config st0 =
-  shared `seq` evaluateInOrder (map snd (List.sortOn (Down . fst) parts)) `seq` List.foldl' (\current (name, decision) -> applyDecision config current name decision) st0 (concatMap (partDecisions . snd) parts)
+  evaluateFacts (inBodies st0) shared $
+    evaluateInOrder (map snd (List.sortOn (Down . fst) parts)) `seq`
+      List.foldl' (\current (name, decision) -> applyDecision config current name decision) st0 (concatMap (partDecisions . snd) parts)
   where
     -- The walks of a level share the facts of the round. They are
-    -- evaluated first, so that no two threads evaluate the same fact.
-    shared = evaluateTypeEnv (inEnv st0) `seq` offerEnv `seq` evaluateSignatures (inSignatures st0) `seq` known `seq` knownVersions `seq` knownNames `seq` diverging `seq` blocked `seq` reducing `seq` inTemplates `seq` levelOf
+    -- evaluated first, so that no two threads evaluate the same fact. A
+    -- fact comes after the facts that it reads.
+    shared =
+      [ levelOf `seq` (),
+        evaluateTypeEnv (inEnv st0) `seq` (),
+        diverging `seq` (),
+        evaluateSignatures (inSignatures st0) `seq` (),
+        known `seq` (),
+        knownNames `seq` (),
+        offerEnv,
+        blocked `seq` (),
+        reducing `seq` (),
+        knownVersions `seq` (),
+        inTemplates `seq` (),
+        chainOf `seq` ()
+      ]
     -- Here we want to include all bodies as nodes, even those that don't
     -- reference any other values.
     -- A value calls the values its unfolding names too, at each copy of
@@ -922,6 +954,14 @@ inlineRound config st0 =
     templateUses
       | inlinePhase config == 1 = inCounts st0
       | otherwise = inCalls st0
+
+-- | Evaluate the facts of a large program on all the capabilities, and then
+-- the value that reads them. The first argument has the bodies of the
+-- program. The facts of a module are not worth the threads.
+evaluateFacts :: Map Name Expr -> [()] -> value -> value
+evaluateFacts bodies facts value
+  | Map.size bodies > 2000 = evaluateBefore facts value
+  | otherwise = List.foldl' (flip seq) () facts `seq` value
 
 -- | Keep enough calls opaque to break every cycle. Prefer a value that
 -- cannot be copied, then a large body without an INLINE request.
@@ -1573,35 +1613,41 @@ dropUnused st
   -- they are, and only the data that an arity change affects is counted
   -- again.
   | allReachable =
-      st
-        { inBodyCalls = calls,
-          inCounts = fold uses,
-          inCalls = fold calls,
-          inArities = arities,
-          inCallArities = topCallAritiesFrom (inEscaping st) (Map.elems liveUses)
-        }
+      evaluateFacts (inBodies st) counted $
+        st
+          { inBodyCalls = calls,
+            inCounts = useCounts,
+            inCalls = callCounts,
+            inArities = arities,
+            inCallArities = callArities
+          }
   | otherwise =
-      st
-        { inBodies = live,
-          inVersions = Map.restrictKeys (inVersions st) reachable,
-          inVisits = Map.restrictKeys (inVisits st) reachable,
-          inBodyUses = uses,
-          inBodyCalls = calls,
-          inBodyArities = arities,
-          inGuidance = Map.restrictKeys (inGuidance st) reachable,
-          inKnown = Map.restrictKeys (inKnown st) reachable,
-          inRefs = MonoidMap.nullifyKeysNotIn reachable (inRefs st),
-          inUsers = MonoidMap.map (`Set.intersection` reachable) (MonoidMap.nullifyKeysNotIn reachable (inUsers st)),
-          inCounts = fold uses,
-          inCalls = fold calls,
-          inArities = arities,
-          inCallArities = topCallAritiesFrom (inEscaping st) (Map.elems liveUses),
-          inTopUses = liveUses,
-          inUnfoldings = Map.restrictKeys (inUnfoldings st) called,
-          inUnfoldingGuidance = Map.restrictKeys (inUnfoldingGuidance st) called,
-          inUnfoldingRefs = liveUnfoldingRefs
-        }
+      evaluateFacts (inBodies st) counted $
+        st
+          { inBodies = live,
+            inVersions = Map.restrictKeys (inVersions st) reachable,
+            inVisits = Map.restrictKeys (inVisits st) reachable,
+            inBodyUses = uses,
+            inBodyCalls = calls,
+            inBodyArities = arities,
+            inGuidance = Map.restrictKeys (inGuidance st) reachable,
+            inKnown = Map.restrictKeys (inKnown st) reachable,
+            inRefs = MonoidMap.nullifyKeysNotIn reachable (inRefs st),
+            inUsers = MonoidMap.map (`Set.intersection` reachable) (MonoidMap.nullifyKeysNotIn reachable (inUsers st)),
+            inCounts = useCounts,
+            inCalls = callCounts,
+            inArities = arities,
+            inCallArities = callArities,
+            inTopUses = liveUses,
+            inUnfoldings = Map.restrictKeys (inUnfoldings st) called,
+            inUnfoldingGuidance = Map.restrictKeys (inUnfoldingGuidance st) called,
+            inUnfoldingRefs = liveUnfoldingRefs
+          }
   where
+    counted = [useCounts `seq` (), callCounts `seq` (), callArities `seq` ()]
+    useCounts = fold uses
+    callCounts = fold calls
+    callArities = topCallAritiesFrom (inEscaping st) (Map.elems liveUses)
     liveUnfoldingRefs = MonoidMap.nullifyKeysNotIn called (inUnfoldingRefs st)
     allReachable = Set.size reachable == Map.size (inBodies st) && Map.keysSet (inUnfoldings st) `Set.isSubsetOf` called
     keep restrict current = if allReachable then current else restrict current

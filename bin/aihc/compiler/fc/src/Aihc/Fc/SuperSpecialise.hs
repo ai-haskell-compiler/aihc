@@ -11,6 +11,7 @@ import Aihc.Fc.Traverse (foldMapSubexpressions, keepUnchanged)
 import Aihc.Fc.TypeOf (substType)
 import Aihc.Fc.Views (collectSpine, expressionNodes, freeTypeVariables, maxLocalUnique)
 import Aihc.Tc.Types (Unique (..))
+import Aihc.Util.Parallel (parallelMap)
 import Control.Monad (zipWithM)
 import Control.Monad.Trans.State.Strict (State, get, gets, modify', runState)
 import Data.Graph (SCC (..), stronglyConnComp)
@@ -77,7 +78,7 @@ type SpecM = State Supply
 -- Each original function permits at most sixteen copies across all regions.
 superSpecialiseProgram :: Home -> Program -> (Program, SuperReport)
 superSpecialiseProgram home program =
-  let (supply, declarations) = List.mapAccumL freshDeclaration (maxLocalUnique program + 1) (programDecls program)
+  let (supply, declarations) = freshDeclarations (maxLocalUnique program + 1) (programDecls program)
       protected = foldMap ruleNames declarations
       definitions = Map.fromList [(valName val, Bind (Binder (valName val) (valType val)) (valBody val)) | DeclVal val <- declarations, eligible protected val]
       size = sum [expressionNodes (valBody val) | DeclVal val <- declarations]
@@ -87,11 +88,6 @@ superSpecialiseProgram home program =
       copies = [DeclVal (ValDecl Private (binderName binder) (binderType binder) body (copyPragma (inlinePragmas final) (binderName binder))) | Bind binder body <- reverse (regionCopies (currentRegion final))]
    in (tidyProgram program {programDecls = rewritten <> copies, programLocations = inheritLocations (copyOrigins final) (programLocations program)}, report final)
   where
-    -- Distinct lexical functions need distinct cache identities during this pass.
-    freshDeclaration supply (DeclVal val) =
-      let (body, next) = freshenExprFrom supply (valBody val)
-       in (next, DeclVal val {valBody = body})
-    freshDeclaration supply decl = (supply, decl)
     -- The fresh names of a declaration that keeps its calls are of no use.
     -- The tidy of the old declaration gives the same result.
     rewriteFresh definitions old fresh = keepUnchanged (gets report) (const (onDecl definitions fresh)) old
@@ -112,6 +108,25 @@ superSpecialiseProgram home program =
           InlineAlways AlwaysActive -> True
           InlineWhenUseful AlwaysActive -> True
           _ -> False
+
+-- | Give new names to the binders of all declarations, from the given unique
+-- on. The result has the next free unique. Distinct lexical functions need
+-- distinct cache identities during this pass.
+--
+-- The number of uniques that a declaration takes does not depend on the first
+-- one. Thus, for a large program, a first parallel walk counts the uniques of
+-- each declaration, and a second one gives the names.
+freshDeclarations :: Int -> [Decl] -> (Int, [Decl])
+freshDeclarations supply decls
+  | null (drop 2000 decls) = List.mapAccumL freshDeclaration supply decls
+  | otherwise =
+      let supplies = List.scanl' (+) supply (parallelMap (fst . freshDeclaration 0) decls)
+       in (last supplies, parallelMap (snd . uncurry freshDeclaration) (zip supplies decls))
+  where
+    freshDeclaration next (DeclVal val) =
+      let (body, next') = freshenExprFrom next (valBody val)
+       in (next', DeclVal val {valBody = body})
+    freshDeclaration next decl = (next, decl)
 
 -- | The pragma of a top-level copy. A copy of an @INLINE@ value is an
 -- @INLINE@ value, as a specialisation is in GHC. The pragma asks for a
