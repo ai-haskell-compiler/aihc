@@ -226,33 +226,37 @@ specialiseTopProgram primPackage home program =
             let static = staticTypes (length (lefts arguments) < length (prefixTypes prefix)) prefix,
             Just copyType <- instantiateStatic static prefix (valType declaration) (lefts arguments) -> do
               let types = Map.fromList (zip (map binderName static) (lefts arguments))
-                  -- A let preserves lazy dictionary evaluation and prevents
-                  -- substitution from duplicating an argument inside a copy.
                   bound = zip (prefixDictionaries prefix) (rights arguments)
-                  substitutions = Map.fromList [(binderName binder, argument) | (binder, argument) <- bound, isTrivial argument]
-                  lets = [(binder, argument) | (binder, argument) <- bound, not (isTrivial argument)]
                   -- The type parameters that are not in the key stay
                   -- parameters of the copy.
                   kept = [binder {binderType = substTypes types (binderType binder)} | binder <- prefixTypes prefix, binderName binder `notElem` map binderName static]
-                  body = foldr ExTyLam (substTypeExpr types (foldr (\(binder, argument) rest -> ExLet (Bind binder argument) rest) (substExpr substitutions inner) lets)) kept
-                  cost = 1 + exprSize env body
-              if cost > 256 || cost > topBudget current
-                then pure []
-                else do
-                  let copyName = freshTopName home (topNames current) name 0
-                      (body', supply) = freshenExprFrom (topSupply current) body
-                      first = MonoidMap.nullKey name (topCounts current)
-                  put
-                    current
-                      { topSupply = supply,
-                        topNames = Set.insert copyName (topNames current),
-                        topCopies = Map.insert key copyName (topCopies current),
-                        topCounts = MonoidMap.adjust (+ 1) name (topCounts current),
-                        topBudget = topBudget current - cost,
-                        topReport = topReport current <> SpecialiseReport (if first then 1 else 0) 1 0
-                      }
-                  pure [DeclVal declaration {valVis = Private, valName = copyName, valType = copyType, valBody = body'}]
+                  body = foldr ExTyLam (substTypeExpr types (bindDictionaries bound inner)) kept
+              addCopy declaration copyType body (\copyName updated -> updated {topCopies = Map.insert key copyName (topCopies updated)})
         _ -> pure []
+    -- Make a copy of a declaration with the given type and body, if the
+    -- budget permits it. The last argument records the name of the copy.
+    addCopy :: ValDecl -> Type -> Expr -> (Name -> TopState -> TopState) -> State TopState [Decl]
+    addCopy declaration copyType body recordCopy = do
+      current <- get
+      let name = valName declaration
+          cost = 1 + exprSize env body
+          copyName = freshTopName home (topNames current) name 0
+          (body', supply) = freshenExprFrom (topSupply current) body
+          first = MonoidMap.nullKey name (topCounts current)
+      if cost > 256 || cost > topBudget current
+        then pure []
+        else do
+          put $
+            recordCopy
+              copyName
+              current
+                { topSupply = supply,
+                  topNames = Set.insert copyName (topNames current),
+                  topCounts = MonoidMap.adjust (+ 1) name (topCounts current),
+                  topBudget = topBudget current - cost,
+                  topReport = topReport current <> SpecialiseReport (if first then 1 else 0) 1 0
+                }
+          pure [DeclVal declaration {valVis = Private, valName = copyName, valType = copyType, valBody = body'}]
     -- A call takes the copy for all its types when there is one, and
     -- else the copy for the types that its dictionaries name.
     rewrite :: Map.Map Name Expr -> Expr -> [Arg] -> State TopState Expr
@@ -376,28 +380,21 @@ specialiseTopProgram primPackage home program =
                 kept = [binder {binderType = substTypes typeSubst (binderType binder)} | binder <- prefixTypes prefix, binderName binder `Set.notMember` determined]
                 keptDictionaries = [binder {binderType = substTypes typeSubst (binderType binder)} | (False, binder) <- zip mask (prefixDictionaries prefix)]
                 fixed = zip [binder | (True, binder) <- zip mask (prefixDictionaries prefix)] (rights dictionaryContent)
-                substitutions = Map.fromList [(binderName binder, argument) | (binder, argument) <- fixed, isTrivial argument]
-                lets = [(binder, argument) | (binder, argument) <- fixed, not (isTrivial argument)]
-                inside = substTypeExpr typeSubst (foldr (\(binder, argument) rest -> ExLet (Bind binder argument) rest) (substExpr substitutions inner) lets)
-                body = foldr ExTyLam (foldr ExTyLam (foldr ExLam inside keptDictionaries) kept) binders
-                cost = 1 + exprSize env body,
-            Just instantiated <- instantiatePartial prefix determined (lefts typeContent) mask (valType declaration),
-            cost <= 256,
-            cost <= topBudget current -> do
-              let copyName = freshTopName home (topNames current) name 0
-                  (body', supply) = freshenExprFrom (topSupply current) body
-                  first = MonoidMap.nullKey name (topCounts current)
-              put
-                current
-                  { topSupply = supply,
-                    topNames = Set.insert copyName (topNames current),
-                    topPartial = Map.insert key copyName (topPartial current),
-                    topCounts = MonoidMap.adjust (+ 1) name (topCounts current),
-                    topBudget = topBudget current - cost,
-                    topReport = topReport current <> SpecialiseReport (if first then 1 else 0) 1 0
-                  }
-              pure [DeclVal declaration {valVis = Private, valName = copyName, valType = foldr TyForAll instantiated binders, valBody = body'}]
+                inside = substTypeExpr typeSubst (bindDictionaries fixed inner)
+                body = foldr ExTyLam (foldr ExTyLam (foldr ExLam inside keptDictionaries) kept) binders,
+            Just instantiated <- instantiatePartial prefix determined (lefts typeContent) mask (valType declaration) ->
+              addCopy declaration (foldr TyForAll instantiated binders) body (\copyName updated -> updated {topPartial = Map.insert key copyName (topPartial updated)})
         _ -> pure []
+
+-- | Give the dictionary parameters of a body their arguments. A let
+-- preserves lazy dictionary evaluation and prevents substitution from
+-- duplicating an argument inside a copy.
+bindDictionaries :: [(Binder, Expr)] -> Expr -> Expr
+bindDictionaries bound inner =
+  foldr (\(binder, argument) -> ExLet (Bind binder argument)) (substExpr substitutions inner) lets
+  where
+    (trivial, lets) = List.partition (isTrivial . snd) bound
+    substitutions = Map.fromList [(binderName binder, argument) | (binder, argument) <- trivial]
 
 -- | The type parameters of a prefix that the fixed dictionaries of a
 -- partial copy name. See 'prefixVariables'.
