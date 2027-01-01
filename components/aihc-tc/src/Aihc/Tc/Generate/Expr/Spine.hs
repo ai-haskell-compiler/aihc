@@ -59,6 +59,7 @@ import Aihc.Tc.Syntax
     Type (..),
     TypeLiteral (..),
     TypePromotion (..),
+    isConstructorName,
     knownSourceSpan,
     mkUnqualifiedName,
     nameResolved,
@@ -66,10 +67,8 @@ import Aihc.Tc.Syntax
   )
 import Aihc.Tc.Types
 import Aihc.Tc.Zonk (zonkType)
-import Data.Char (isUpper)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isNothing, mapMaybe)
-import Data.Text qualified as T
 
 -- | The resolution of a syntax name, when the resolver found it.
 syntaxResolution :: Name -> Maybe Resolved
@@ -341,9 +340,7 @@ spineHasQualifiedParameter ty frames = case frames of
 isConstructorArgument :: Expr -> Bool
 isConstructorArgument expr =
   case expr of
-    EVar name -> case T.uncons (nameText name) of
-      Just (first, _) -> isUpper first || first == ':'
-      Nothing -> False
+    EVar name -> isConstructorName name
     ESectionL {} -> True
     ESectionR {} -> True
     EParen inner -> isConstructorArgument inner
