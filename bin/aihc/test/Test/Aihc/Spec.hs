@@ -4312,8 +4312,9 @@ test_buildReusesAfterStorePackage getStore = do
 
 -- | At @-O0@, the store packages have the level 1, and the local packages
 -- have the level of @-O@. Thus the second build uses the store packages of
--- the first build, and it adds no entry. The option
--- @--dependency-optimization@ gives a different level.
+-- the first build, and it adds no entry. A build with @--only-dependencies@
+-- also adds no entry, because it prepares the store for a usual build. The
+-- option @--dependency-optimization@ gives a different level.
 --
 -- The package @middle@ takes the part of a Hackage release above the local
 -- package @lower@. At @-O1@, it copies the body of @difference@ from the
@@ -4375,6 +4376,9 @@ test_buildDependencyLevel getStore =
     assertEqual "output and flags at -O0 with dependencies at -O1" ("13\n", [[], ["O1"], []]) second
     after <- sort <$> listDirectory (store </> targetDirectory)
     assertEqual "the builds use the store packages at -O1" entries after
+    _ <- build options {buildOptimization = O0, buildOnlyDependencies = True}
+    prepared <- sort <$> listDirectory (store </> targetDirectory)
+    assertEqual "--only-dependencies uses the store packages at -O1" entries prepared
     writeMiddle "5"
     third <- run O1 (Just O0)
     assertEqual "output and flags at -O1 with dependencies at -O0" ("15\n", [["O1"], [], ["O1"]]) third

@@ -1128,9 +1128,11 @@ dependencyPlans locations components = reverse (filter ((storeOnly LazyMap.!) . 
         ]
 
 -- | Install the plans as dependencies in one task graph, so the outputs
--- that the config keeps are not written for them.
+-- that the config keeps are not written for them. The plans are the roots of
+-- the graph, and they have the level of the dependencies. Thus a later build
+-- uses their store entries.
 installPlans :: ModuleCompileConfig -> InstallLocations -> [PackagePlan] -> IO ()
-installPlans config locations plans = void (installGraph (dependencyCompileConfig config) locations plans [])
+installPlans config locations plans = void (installGraph (dependencyLevelConfig (dependencyCompileConfig config)) locations plans [])
 
 -- | The threads of the install graph more than its worker slots. A task
 -- that waits for the remote build cache gives back its slot, and one of
