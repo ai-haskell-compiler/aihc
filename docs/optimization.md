@@ -489,6 +489,8 @@ rewrites:
   the call with the case binder. An argument that is already a value, a
   variable, a constructor application or a partial application of a known
   function, or that has an unlifted type, is left alone.
+  A constructor application with a call in an unlifted field, such as
+  `I# (go x)`, is not a value. A lazy let would run the call in a thunk.
 
 Both rewrites are equalities of values: when the function or the body is
 strict, the result is undefined exactly when the argument is, so the case
@@ -631,7 +633,8 @@ never copies.
 
 A function has a constructed product result when its result type has one
 constructor that a worker can take apart and build again, and every tail
-of its body is that constructor, a recursive call, or an unboxed
+of its body is that constructor, a recursive call, an expression that
+raises an exception, or an unboxed
 parameter, which the worker builds from its fields. The binder of a case
 on an unboxed parameter is an alias of the parameter, and a tail that is
 that binder counts as the parameter. The worker then
@@ -651,6 +654,25 @@ count = λn. case n of I# i -> case i of 0# -> n; _ -> count (I# (i -# 1#))
 $wcount = λx. case x of 0# -> x; _ -> $wcount (x -# 1#)
 count {-# INLINE #-} = λn. case n of I# i -> case $wcount i of r -> I# r
 ```
+
+A strict parameter that no case takes apart stays boxed, with one
+exception: an accumulator that the function returns. The strict left fold
+of a `Map` has such a parameter:
+
+```text
+go = λacc t. case t of
+  Tip -> acc
+  Bin _ _ x l r -> let! acc' = go acc l in go (f acc' x) r
+```
+
+Only the caller takes `acc` apart. Thus the demand of the parameter is
+`Strict`, and not `StrictProduct`. But `acc` is also a tail of the body. When
+the worker takes the fields of `acc` and returns the fields of the result,
+no step builds a box. The pass first tries the split with these
+accumulators unboxed. It keeps that split only when the result is a
+constructed product too. Without the split of the result, the split of the
+parameter only moves the box. A parameter that each recursive call passes
+on unchanged is not an accumulator.
 
 The pass uses an unboxed tuple only when the program already has its
 type and constructor, because the pass cannot add an import. Without it,
@@ -860,7 +882,11 @@ The pass does not split:
   type or an equality, a class dictionary, or a constructor with a lifted
   strict field or with no field. A worker could not show that a lifted
   strict field is evaluated when it builds the value again, and it would
-  take every method of a dictionary as a parameter.
+  take every method of a dictionary as a parameter;
+- a parameter of a type with more than `maxWorkerArguments` (10) fields,
+  unless the body uses the parameter only to take it apart. The worker would
+  build the record again for each other use;
+- a result of a type with more than `maxWorkerArguments` fields.
 
 On the `sha-digest` benchmark at `-O2`, the pass took the run time from
 20 ms to 10 ms, the allocation from 59 MB to 43 MB, and the program object
@@ -938,15 +964,31 @@ all of these hold:
 - It is alone in its group, recursive or not.
 - It has at least one dictionary parameter. A copy at a type alone
   changes no code.
-- Every recursive call in its body gives its own prefix: the type
-  variables and the dictionary parameters themselves. Polymorphic
-  recursion gives a different dictionary, and such a binding stays.
+- Every recursive call in its body gives its own dictionary parameters,
+  and the type variables that the types of these parameters mention.
+  Polymorphic recursion that gives a different dictionary stays. A type
+  variable that only the recursion changes stays a type parameter of the
+  copy (see below).
 - Every call from outside gives the whole prefix, and every name in that
   prefix is in scope where the binding is. A dictionary that a case
   between the binding and the call binds, such as the dictionary of an
   existential constructor, cannot move to the binding, and such a binding
   stays.
 - The calls give at most `specialisationLimit` (4) distinct prefixes.
+
+A finger tree has polymorphic recursion, but its dictionary is static:
+
+```text
+foldMapTree : ∀a. ∀m. $Dict$Monoid m → (a → m) → FingerTree a → m
+foldMapTree = Λa. Λm. λ$d. λf. λt. ... foldMapTree @(Node a) @m $d g middle ...
+```
+
+The copy keeps the type parameter that the recursion changes, so each
+recursive call gives it a type:
+
+```text
+$sfoldMapTree : ∀a. (a → Any) → FingerTree a → Any
+```
 
 Each copy gets the name of the binding with a `$s` prefix and the type of
 the binding at the types of its prefix, without the dictionary arrows.
