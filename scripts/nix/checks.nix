@@ -435,7 +435,7 @@
 
       # aihc-template-haskell depends on base, so this install reuses the
       # aihc-base of the toolchain.
-      ${aihcExe} install core-libs/aihc-template-haskell --store "$store" --immutable --keep-core --lint --target ${hostBackendTarget}
+      ${aihcExe} install core-libs/aihc-template-haskell --store "$store" -O1 --immutable --keep-core --lint --target ${hostBackendTarget}
 
       test -n "$(find "$store" -path '*/Language/Haskell/TH/core.fc' -print -quit)"
       test -n "$(find "$store" -path '*/GHC/Internal/TH/Syntax/GHC.Internal.TH.Syntax.o' -print -quit)"
@@ -445,7 +445,7 @@
       test -z "$(find "$store" -type f -name 'core.bad' -print -quit)"
 
       # aihc-heap depends on base only, so the install reuses aihc-base.
-      ${aihcExe} install core-libs/aihc-heap --store "$store" --immutable --keep-core --lint --target ${hostBackendTarget}
+      ${aihcExe} install core-libs/aihc-heap --store "$store" -O1 --immutable --keep-core --lint --target ${hostBackendTarget}
 
       test -n "$(find "$store" -path '*/GHC/Exts/Heap/core.fc' -print -quit)"
       heap_archive="$(find "$store" -path '*/lib/libaihc-heap.a' -print -quit)"
@@ -473,6 +473,10 @@
     export AIHC_WASM_SYSROOT=${wasmSysroot}
   '';
 
+  # Each store package has the level 1. This is the default level of the
+  # dependencies of a program at -O0. Thus the builds of the examples compile
+  # no store package again.
+  #
   # aihc-prim on its own, one derivation per target. The example toolchains
   # layer aihc-base on these, so aihc-prim,
   # and the runtime it depends on, compile once per target rather than once
@@ -489,7 +493,7 @@
       ${extraSetup}
       mkdir -p "$out"
 
-      ${aihcExe} install core-libs/aihc-prim --store "$out" --immutable --lint --target ${target}
+      ${aihcExe} install core-libs/aihc-prim --store "$out" -O1 --immutable --lint --target ${target}
 
       test -n "$(find "$out" -type f -name 'libaihc-prim.a' -print -quit)"
       test -n "$(find "$out" -type f -name 'libaihc-rts.a' -print -quit)"
@@ -539,7 +543,7 @@
       # aihc-prim and the runtime come from the per-target store, so this
       # install compiles aihc-base alone.
       cp -R --no-preserve=mode ${primStoreWith extraSetup target}/. "$out/"
-      ${aihcExe} install core-libs/aihc-base --store "$out" --immutable --lint --target ${target}
+      ${aihcExe} install core-libs/aihc-base --store "$out" -O1 --immutable --lint --target ${target}
 
       test -n "$(find "$out" -type f -name 'package.cbor' -print -quit)"
       test -n "$(find "$out" -type f -name 'libaihc-base.a' -print -quit)"
@@ -635,7 +639,7 @@
       ln -sfn ${src} "$workspace/${package.name}"
       ${pkgs.lib.concatMapStrings linkWorkspaceEntry dependencies}
 
-      install_output=$(${aihcExe} install "$workspace/${package.name}" --store "$out" --immutable ${lintFlag} --target ${target})
+      install_output=$(${aihcExe} install "$workspace/${package.name}" --store "$out" -O1 --immutable ${lintFlag} --target ${target})
       printf '%s\n' "$install_output"
       test -s "''${install_output#store: }/lib/lib${package.name}.a"
       test -z "$(find "$out" -type f -name 'core.bad' -print -quit)"

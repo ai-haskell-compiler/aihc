@@ -26,6 +26,11 @@ module Aihc.Cli.InterfaceBytes
   ( -- * Write
     Put,
     encodeSection,
+    SectionTable (..),
+    encodeSectionWith,
+    Entries,
+    appendEntry,
+    putNumberOf,
     putWord,
     putInt,
     putBool,
@@ -42,6 +47,7 @@ module Aihc.Cli.InterfaceBytes
     readEntry,
     tableList,
     tableMap,
+    tableLookup,
     keyedEntry,
     EntryArray,
     tableArray,
@@ -88,33 +94,33 @@ data Output s = Output !(ByteBuffer s) !(STRef s (Map Text Int)) !(STRef s Repea
 data RepeatedText = RepeatedText !Text !Int
 
 -- | An action that writes a part of an entry.
-newtype Put = Put (forall s. Output s -> ST s ())
+newtype Put s = Put (Output s -> ST s ())
 
-instance Semigroup Put where
+instance Semigroup (Put s) where
   Put left <> Put right = Put (\output -> left output *> right output)
   {-# INLINE (<>) #-}
 
-instance Monoid Put where
+instance Monoid (Put s) where
   mempty = Put (\_ -> pure ())
 
-putWord :: Word64 -> Put
+putWord :: Word64 -> Put s
 putWord value = Put (\(Output buffer _ _) -> putVariableWord buffer value)
 
 -- | A signed number. The least significant bit is the sign, so a small
 -- negative number is as short as a small positive number.
-putInt :: Int -> Put
+putInt :: Int -> Put s
 putInt value = putWord (fromIntegral ((value `shiftL` 1) `xor` (value `shiftR` 63)))
 
-putBool :: Bool -> Put
+putBool :: Bool -> Put s
 putBool value = putWord (if value then 1 else 0)
 
-putText :: Text -> Put
+putText :: Text -> Put s
 putText text = Put $ \(Output buffer texts _) -> textNumber texts text >>= putVariableWord buffer . fromIntegral
 
 -- | Write a text that is frequently the same as the text of the previous
 -- call, such as the package of an origin. The bytes are the bytes of
 -- 'putText'. The equal text needs no search in the table of texts.
-putRepeatedText :: Text -> Put
+putRepeatedText :: Text -> Put s
 putRepeatedText text = Put $ \(Output buffer texts repeated) -> do
   RepeatedText previous previousNumber <- readSTRef repeated
   number <-
@@ -137,35 +143,95 @@ textNumber texts text = do
       writeSTRef texts $! Map.insert text number known
       pure number
 
-putList :: (value -> Put) -> [value] -> Put
+putList :: (value -> Put s) -> [value] -> Put s
 putList put values = Put $ \output@(Output buffer _ _) -> do
   putVariableWord buffer (fromIntegral (length values))
   forM_ values $ \value -> case put value of Put write -> write output
 
-putMaybe :: (value -> Put) -> Maybe value -> Put
+putMaybe :: (value -> Put s) -> Maybe value -> Put s
 putMaybe put value = case value of
   Nothing -> putWord 0
   Just item -> putWord 1 <> put item
 
+-- | The entries of a table that grows while the writer writes the other
+-- tables. An entry refers to a value by number. When the writer first meets
+-- the value, it appends the entry of the value.
+--
+-- The entries have a buffer of their own, because the writer appends an entry
+-- while it writes an entry of a different table.
+data Entries s = Entries !(Output s) !(STRef s [Int]) !(STRef s Int)
+
+-- | Append an entry, and give its number. The action must not append an entry
+-- to the same table. Thus the caller first gets the numbers of the values that
+-- the entry refers to.
+appendEntry :: Entries s -> Put s -> ST s Int
+appendEntry (Entries output@(Output buffer _ _) offsets count) (Put write) = do
+  offset <- byteBufferSize buffer
+  number <- readSTRef count
+  before <- readSTRef offsets
+  writeSTRef offsets (offset : before)
+  writeSTRef count $! number + 1
+  write output
+  pure number
+
+-- | Write the number that an action gives.
+putNumberOf :: ST s Int -> Put s
+putNumberOf number = Put (\(Output buffer _ _) -> number >>= putVariableWord buffer . fromIntegral)
+{-# INLINE putNumberOf #-}
+
+-- | A table of 'encodeSectionWith'.
+data SectionTable s
+  = -- | The entries of a table.
+    TableOf [Put s]
+  | -- | The entries of a table that are complete only after the writer wrote
+    -- all tables of the first form.
+    TableAfter (ST s [Put s])
+  | -- | The table with the entries of 'appendEntry'.
+    TableAppended
+
 -- | The bytes of a section with the given tables.
-encodeSection :: [[Put]] -> BS.ByteString
-encodeSection tables = runST $ do
+encodeSection :: (forall s. [[Put s]]) -> BS.ByteString
+encodeSection tables = encodeSectionWith (\_ -> pure (map TableOf tables))
+
+-- | The bytes of a section. The tables can refer to the appended entries.
+--
+-- The offsets are in the order of the tables, and the entries are in the
+-- order in which the writer writes them. The texts are last.
+encodeSectionWith :: (forall s. Entries s -> ST s [SectionTable s]) -> BS.ByteString
+encodeSectionWith makeTables = runST $ do
   entries <- newByteBuffer
+  appended <- newByteBuffer
+  textBytes <- newByteBuffer
   directory <- newByteBuffer
   offsets <- newByteBuffer
   texts <- newSTRef Map.empty
   repeated <- newSTRef (RepeatedText T.empty (-1))
+  appendedOffsets <- newSTRef []
+  tables <- Entries (Output appended texts repeated) appendedOffsets <$> newSTRef 0 >>= makeTables
   let output = Output entries texts repeated
-      mark = byteBufferSize entries >>= putWord32 offsets . fromIntegral
-  forM_ tables $ \table -> do
-    putWord32 directory (fromIntegral (length table))
-    forM_ table $ \(Put write) -> mark *> write output
+      writeEntry (Put write) = byteBufferSize entries <* write output
+      writeNow table = case table of
+        TableOf puts -> Left <$> mapM writeEntry puts
+        _ -> pure (Right table)
+      writeAfter table = case table of
+        Left written -> pure (Left written)
+        Right (TableAfter makePuts) -> Left <$> (makePuts >>= mapM writeEntry)
+        Right other -> pure (Right other)
+  written <- mapM writeNow tables >>= mapM writeAfter
+  appendedStart <- byteBufferSize entries
+  appendedEntries <- reverse <$> readSTRef appendedOffsets
+  textStart <- (appendedStart +) <$> byteBufferSize appended
+  forM_ written $ \table -> do
+    let positions = either id (const (map (appendedStart +) appendedEntries)) table
+    putWord32 directory (fromIntegral (length positions))
+    forM_ positions (putWord32 offsets . fromIntegral)
   known <- readSTRef texts
   putWord32 directory (fromIntegral (Map.size known))
+  let markText = byteBufferSize textBytes >>= putWord32 offsets . fromIntegral . (textStart +)
   forM_ (IntMap.elems (IntMap.fromList [(number, text) | (text, number) <- Map.toList known])) $ \text ->
-    mark *> putRawText entries text
-  mark
-  BS.concat <$> mapM takeByteBuffer [directory, offsets, entries]
+    markText *> putRawText textBytes text
+  markText
+  BS.concat <$> mapM takeByteBuffer [directory, offsets, entries, appended, textBytes]
 
 -- * Read
 
@@ -421,6 +487,24 @@ keyedEntry getKey getValue = do
 tableMap :: Section -> Int -> Reader (key, value) -> Map key value
 tableMap section number reader = LazyMap.fromDistinctAscList (tableList section number reader)
 {-# INLINE tableMap #-}
+
+-- | Find the value of a key in a table. The writer puts the entries in the
+-- order of the keys. The function reads only the entries that the search
+-- compares, thus a few searches cost less than a map of the table.
+tableLookup :: (Ord key) => Section -> Int -> Reader (key, value) -> key -> Maybe value
+tableLookup section number reader key = search 0 (tableSize section number)
+  where
+    entry = readEntry section number reader
+    search low high
+      | low >= high = Nothing
+      | otherwise =
+          let middle = (low + high) `div` 2
+              (found, value) = entry middle
+           in case compare key found of
+                LT -> search low middle
+                EQ -> Just value
+                GT -> search (middle + 1) high
+{-# INLINE tableLookup #-}
 
 -- | The entries of a table.
 tableList :: Section -> Int -> Reader value -> [value]

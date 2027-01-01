@@ -1,0 +1,67 @@
+annotated:
+- |-
+  {-# LANGUAGE DataKinds, TypeFamilies, GADTs, ConstraintKinds, ScopedTypeVariables #-}
+  module Test where
+
+  import GHC.Types (Type, Constraint)
+
+  type family Same (a :: Type) (b :: Type) :: Constraint where
+              └─ type: Type → Type → GHC.Types.Constraint
+    Same Int b = (b ~ Bool)
+
+  type family F (a :: Type) :: Type
+              └─ type: Type → Type
+
+  data Int
+       └─ type: Type
+  data Bool
+       └─ type: Type
+
+  data Is a b where
+       └─ type: Type → Type → Type
+    Refl :: Is a a
+    └─ type: ∀ a b. (b ~ a) ⇒ Is a b
+
+  constraint :: forall a b c d. Same a b => Is c d -> Is a Int -> Is (F b) (F Bool)
+  constraint first second = case first of
+  │          │     │        └─ type: Is (F b) (F Bool)
+  │          │     └─ type: Is a Int
+  │          └─ type: Is c d
+  └─ type: ∀ a b c d. (Same a b) ⇒ Is c d → Is a Int → Is (F b) (F Bool)
+    Refl -> case Refl :: Is c d of
+    │       │    └─ type: Is c c; type-args: c, c; evidence: refl c
+    │       └─ type: Is (F b) (F Bool)
+    └─ type: Is c d; type-args: c, d; evidence: given d ~ c
+      Refl -> case second of
+      │       └─ type: Is (F b) (F Bool)
+      └─ type: Is c d; type-args: c, d; evidence: given d ~ c
+        Refl -> Refl
+        │       └─ type: Is (F Bool) (F Bool); type-args: F Bool, F Bool; evidence: refl F Bool
+        └─ type: Is a Int; type-args: a, Int; evidence: given Int ~ a
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, TypeFamilies, GADTs, ConstraintKinds, ScopedTypeVariables #-}
+  module Test where
+
+  import GHC.Types (Type, Constraint)
+
+  type family Same (a :: Type) (b :: Type) :: Constraint where
+    Same Int b = (b ~ Bool)
+
+  type family F (a :: Type) :: Type
+
+  data Int
+  data Bool
+
+  data Is a b where
+    Refl :: Is a a
+
+  constraint :: forall a b c d. Same a b => Is c d -> Is a Int -> Is (F b) (F Bool)
+  constraint first second = case first of
+    Refl -> case Refl :: Is c d of
+      Refl -> case second of
+        Refl -> Refl
+reason: >-
+  The given Same a b is stuck in the scope of the first match, which already needs the equalities of its givens. The last match gives a ~ Int, and only then the constraint reduces to b ~ Bool. The solver continues the search of the enclosing scope for the nested scope. Thus it must examine a stuck constraint again when a new given can rewrite it. Without this rule, F b ~ F Bool has no solution.
+status: pass

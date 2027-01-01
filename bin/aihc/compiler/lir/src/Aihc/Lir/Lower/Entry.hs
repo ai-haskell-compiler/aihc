@@ -16,7 +16,7 @@ import Aihc.Grin.Gc (GcGrinProgram, entryGcProgram)
 import Aihc.Lir.Lower.Options (LowerError (..), LowerTarget (..), ModuleSettings (..), defaultModuleSettings, libraryOptions)
 import Aihc.Lir.Lower.Layout (ApplyShape, capabilityExitCodeOffset, enterClosureShapes, enterClosureSymbol, enterThunkSymbol, finalInfo, finishedSymbol, globalSymbol, infoBackendEntryIndex, threadDoneInfo, topInfo)
 import Aihc.Lir.Lower.Env (LowerEnv (..))
-import Aihc.Lir.Lower.Monad (Context (..), Helper (..), LowerM, LowerState (..), Typed (..), UnitState (..), beginBlock, branchWith, contextOperands, contextTypes, emit, emitItem, emitValue, finishFunction, fresh, freshContext, freshLabel, getsUnit, requireExternData, setContext, staticPointer, targetM, terminate)
+import Aihc.Lir.Lower.Monad (Context (..), Helper (..), LowerM, LowerState (..), Typed (..), UnitState (..), beginBlock, branchWith, contextFunction, contextOperands, contextTypes, emit, emitItem, emitValue, finishFunction, fresh, freshLabel, getsUnit, requireExternData, setContext, staticPointer, targetM, terminate)
 import Aihc.Lir.Lower.Helper (requireHelper)
 import Aihc.Lir.Lower.Object (callRuntime, capabilityOperand, loadContext, loadInfoCode, loadObjectInfo, loadPointerTag, pointerAddress, storeContext, storeSlot)
 import Aihc.Lir.Lower.Transfer (continueTransfer)
@@ -116,24 +116,20 @@ entryItems _ = do
   emitItem (ItemData (DataItem finishedSymbol Internal True 8 0 [DataInt I64 0]))
   -- The top continuation applies the evaluated entry action to no arguments
   -- with the final continuation.
-  do
-    (context, contextParameters) <- freshContext
+  contextFunction topTarget Internal $ \context -> do
     final <- fresh "final"
     result <- fresh "result"
-    beginBlock (Label "entry") []
     apply <- requireHelper (HelperApply [[]])
     terminate (TailCall apply (contextOperands context <> [OperandVar result, OperandVar final]))
-    finishFunction topTarget Internal (contextParameters <> [(final, Ptr), (result, Ptr)]) [] AihcConvention
+    pure [(final, Ptr), (result, Ptr)]
   -- The exit function and the statistics read the context of the capability.
-  do
-    (context, contextParameters) <- freshContext
+  contextFunction finalTarget Internal $ \context -> do
     value <- fresh "value"
-    beginBlock (Label "entry") []
     capability <- capabilityOperand context
     storeContext capability context
     entry <- callRuntime "aihc_halt" [Ptr] [Code] [capability]
     terminate (TailCallIndirect entry [] (Signature [] [] AihcConvention))
-    finishFunction finalTarget Internal (contextParameters <> [(value, Ptr)]) [] AihcConvention
+    pure [(value, Ptr)]
   threadDoneContinuation threadDoneTarget
   where
     finalTarget = Symbol "aihc_lir_final_continuation"
@@ -187,16 +183,14 @@ indirectEntryUnit target = do
   Module . snd <$> runLower (libraryOptions target defaultModuleSettings) gcProgram (const indirectEntryItems)
 
 runtimeEntry :: Symbol -> ApplyShape -> (Context -> Operand -> Operand -> [Operand] -> LowerM ()) -> LowerM ()
-runtimeEntry symbol shape body = do
-  (context, contextParameters) <- freshContext
+runtimeEntry symbol shape body = contextFunction symbol Export $ \context -> do
   setContext context
   object <- fresh "object"
   continuation <- fresh "continuation"
   values <- forM shape $ \(ty, _) -> (,ty) <$> fresh "value"
-  beginBlock (Label "entry") []
   body context (OperandVar object) (OperandVar continuation) [OperandVar var | (var, _) <- values]
   modify' (\state -> state {stateContext = Nothing})
-  finishFunction symbol Export (contextParameters <> ((object, Ptr) : (continuation, Ptr) : values)) [] AihcConvention
+  pure ((object, Ptr) : (continuation, Ptr) : values)
 
 -- | Create the capability and its continuations and evaluate the entry. The
 -- call returns when the capability halts or when every thread waits for IO.
@@ -223,13 +217,11 @@ startMachine = do
 -- | The continuation that a finished thread enters. Exported for harnesses
 -- that build their own entry.
 threadDoneContinuation :: Symbol -> LowerM ()
-threadDoneContinuation target = do
-  (context, contextParameters) <- freshContext
+threadDoneContinuation target = contextFunction target Internal $ \context -> do
   value <- fresh "value"
-  beginBlock (Label "entry") []
   capability <- capabilityOperand context
   storeContext capability context
   resume <- callRuntime "aihc_thread_done" [Ptr] [Ptr] [capability]
   helper <- requireHelper HelperResume
   terminate (TailCall helper [capability, resume])
-  finishFunction target Internal (contextParameters <> [(value, Ptr)]) [] AihcConvention
+  pure [(value, Ptr)]
