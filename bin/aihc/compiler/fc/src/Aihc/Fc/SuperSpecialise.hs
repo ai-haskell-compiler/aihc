@@ -7,11 +7,12 @@ import Aihc.Fc.Name
 import Aihc.Fc.Subst (freshenExprFrom, substExpr, substTypeExpr)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
-import Aihc.Fc.Traverse (foldMapSubexpressions)
+import Aihc.Fc.Traverse (foldMapSubexpressions, keepUnchanged)
 import Aihc.Fc.TypeOf (substType)
 import Aihc.Fc.Views (collectSpine, expressionNodes, freeTypeVariables, maxLocalUnique)
 import Aihc.Tc.Types (Unique (..))
-import Control.Monad.Trans.State.Strict (State, get, modify', runState)
+import Control.Monad (zipWithM)
+import Control.Monad.Trans.State.Strict (State, get, gets, modify', runState)
 import Data.Graph (SCC (..), stronglyConnComp)
 import Data.List qualified as List
 import Data.Map.Strict (Map)
@@ -82,7 +83,7 @@ superSpecialiseProgram home program =
       size = sum [expressionNodes (valBody val) | DeclVal val <- declarations]
       pragmas = Map.fromList [(valName val, valInline val) | DeclVal val <- declarations, InlineAlways _ <- [valInline val]]
       initial = Supply home (Set.fromList [valName val | DeclVal val <- declarations]) supply (min 100000 (max 256 size)) MonoidMap.empty Set.empty Map.empty pragmas (Region Set.empty False Map.empty []) (SuperReport 0 0 0) Map.empty
-      (rewritten, final) = runState (mapM (onDecl definitions) declarations) initial
+      (rewritten, final) = runState (zipWithM (rewriteFresh definitions) (programDecls program) declarations) initial
       copies = [DeclVal (ValDecl Private (binderName binder) (binderType binder) body (copyPragma (inlinePragmas final) (binderName binder))) | Bind binder body <- reverse (regionCopies (currentRegion final))]
    in (tidyProgram program {programDecls = rewritten <> copies, programLocations = inheritLocations (copyOrigins final) (programLocations program)}, report final)
   where
@@ -91,6 +92,9 @@ superSpecialiseProgram home program =
       let (body, next) = freshenExprFrom supply (valBody val)
        in (next, DeclVal val {valBody = body})
     freshDeclaration supply decl = (supply, decl)
+    -- The fresh names of a declaration that keeps its calls are of no use.
+    -- The tidy of the old declaration gives the same result.
+    rewriteFresh definitions old fresh = keepUnchanged (gets report) (const (onDecl definitions fresh)) old
     onDecl definitions decl = case decl of
       -- An INLINE body is a template. A larger body stops the inliner at
       -- its calls, and each copy is specialised where it lands.

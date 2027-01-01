@@ -1299,7 +1299,9 @@ etaExpandProgram primPackage roots program =
       -- declaration.
       walk decl =
         let (decl', (_, walkReport)) = runState (expandDecl env decl) (supply, EtaReport 0 0 0)
-         in (decl', walkReport)
+         in -- The object of a declaration that stays the same is the old
+            -- one, as in 'Aihc.Fc.Tidy.tidyRewritten'.
+            (if decl' == decl then decl else decl', walkReport)
       -- The threads share the facts of the program. They are evaluated
       -- first, so that no two threads evaluate the same fact.
       shared = evaluateTypeEnv (envTypes env) `seq` evaluateArityTypes (envSigs env) `seq` envNewtypes env `seq` envDiverging env

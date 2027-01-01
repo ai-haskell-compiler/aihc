@@ -55,8 +55,8 @@ import Aihc.Fc.Simplify (isDictionaryType, isTrivial)
 import Aihc.Fc.Size (exprSize, programSize)
 import Aihc.Fc.Subst (freshenExprFrom, substExpr, substTypeExpr)
 import Aihc.Fc.Syntax
-import Aihc.Fc.Tidy (tidyProgram)
-import Aihc.Fc.Traverse (mapSubexpressions)
+import Aihc.Fc.Tidy (tidyDeclaration, tidyProgram, tidyProgramImports)
+import Aihc.Fc.Traverse (keepUnchanged, mapSubexpressions)
 import Aihc.Fc.TypeOf (extendBinders, kindsEqual, substType, substTypes, typeEnvFromProgram)
 import Aihc.Fc.Views (collectSpine, exprMentionsAny, freeTypeVariables, isClosedApplication, maxLocalUnique)
 import Aihc.Resolve (PackageId)
@@ -66,7 +66,7 @@ import Aihc.Util.Parallel (parallelMap)
 import Control.Applicative ((<|>))
 import Control.Monad (zipWithM)
 import Control.DeepSeq (NFData (..))
-import Control.Monad.Trans.State.Strict (State, get, modify', put, runState, state)
+import Control.Monad.Trans.State.Strict (State, get, gets, modify', put, runState, state)
 import Data.Either (isRight, lefts, rights)
 import Data.List (foldl')
 import Data.List qualified as List
@@ -117,14 +117,14 @@ specialiseProgram program =
       -- tidy at the end gives the same names as one supply for all.
       supply = maxLocalUnique program + 1
       walkDecl decl =
-        let (decl', (_, declReport)) = runState (onDecl decl) (supply, mempty)
-         in (decl', declReport)
+        let (decl', (_, declReport)) = runState (keepUnchanged (gets snd) onDecl decl) (supply, mempty)
+         in (tidyDeclaration decl', declReport)
       walked = parallelMap walkDecl (programDecls program)
       decls = map fst walked
       report = foldMap snd walked
    in -- A pass that makes no copy leaves each body as it is, so it does
       -- not tidy the program again.
-      if report == mempty then (program, report) else (tidyProgram program {programDecls = decls}, report)
+      if report == mempty then (program, report) else (tidyProgramImports program {programDecls = decls}, report)
   where
     onDecl decl =
       case decl of

@@ -50,7 +50,7 @@ import Aihc.Fc.Specialise (SpecialiseReport (..), specialiseProgram, specialiseT
 import Aihc.Fc.StateToken (StateTokenReport (..), stateTokenProgram)
 import Aihc.Fc.SuperSpecialise (SuperReport (..), superSpecialiseProgram)
 import Aihc.Fc.Syntax (Decl (..), Expr, InlineSpec (..), Program (..), ValDecl (..))
-import Aihc.Fc.Views (exprValueNames)
+import Aihc.Fc.Views (exprMentionsAny)
 import Aihc.Fc.Unroll (UnrollReport (..), unrollProgram)
 import Aihc.Fc.WorkerWrapper (SplitScope (..), SumResults (..), WorkerWrapperReport (..), workerWrapperProgram)
 import Aihc.Resolve (PackageId)
@@ -345,7 +345,7 @@ keepUnfoldings before after unfoldings =
     removed = values before `Set.difference` remaining
     keep name unfolding =
       Set.member name remaining
-        && (Set.null removed || Set.disjoint removed (exprValueNames unfolding))
+        && not (exprMentionsAny removed unfolding)
 
 -- | Take the body of a value as its unfolding when the body is not larger
 -- than the unfolding. GHC simplifies a stable unfolding gently: it puts

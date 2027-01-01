@@ -50,7 +50,7 @@ import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
 import Aihc.Fc.Traverse (foldlSubexpressions, mapSubexpressions)
 import Aihc.Fc.TypeOf (TypeEnv, evaluateTypeEnv, typeEnvFromProgram, unionTypeEnv)
-import Aihc.Fc.Views (castedSpine, collectSpine, exprValueNames, functionArity, isConstructorName, maxLocalUnique)
+import Aihc.Fc.Views (castedSpine, collectSpine, exprMentionsAny, exprValueNames, functionArity, isConstructorName, maxLocalUnique)
 import Aihc.Resolve (PackageId)
 import Aihc.Util.Occurrences qualified as Occurrences
 import Aihc.Util.Parallel (parallelMap)
@@ -362,10 +362,13 @@ expandConstructorWrappers supply0 decls
   | otherwise = runState (mapM expand decls) supply0
   where
     substitute = expandWrappersIn decls
+    wrappers = Map.keysSet (constructorWrappers decls)
     expand decl =
       case decl of
         DeclVal declaration
           | isConstructorWrapperName (valName declaration) -> pure decl
+          -- A declaration without a use keeps its object.
+          | not (exprMentionsAny wrappers (valBody declaration)) -> pure decl
           | otherwise -> (\body -> DeclVal declaration {valBody = body}) <$> substitute (valBody declaration)
         DeclRule rule -> (\lhs rhs -> DeclRule rule {ruleLhs = lhs, ruleRhs = rhs}) <$> substitute (ruleLhs rule) <*> substitute (ruleRhs rule)
         _ -> pure decl
@@ -408,6 +411,8 @@ expandDictionaries decls
       case decl of
         DeclVal declaration
           | Map.member (valName declaration) dictionaries -> Nothing
+          -- A declaration without a use keeps its object.
+          | not (exprMentionsAny (Map.keysSet dictionaries) (valBody declaration)) -> Just decl
           | otherwise -> Just (DeclVal declaration {valBody = substitute (valBody declaration)})
         DeclRule rule -> Just (DeclRule rule {ruleLhs = substitute (ruleLhs rule), ruleRhs = substitute (ruleRhs rule)})
         _ -> Just decl
@@ -590,7 +595,7 @@ initialInliner config env offers decls givenUnfoldings supply =
       inBodyCalls = calls,
       inBodyArities = arities,
       inGuidance = guidance,
-      inKnown = Map.filter isKnownValue bodies,
+      inKnown = Map.intersectionWith const bodies (Map.filter factKnown facts),
       inRefs = references,
       inUsers = MonoidMap.fromList [(callee, Set.singleton name) | (name, callees) <- MonoidMap.toList references, callee <- Set.toList callees],
       inLimits = Map.map (valueLimit (inlinePolicy config) . guidanceSize) guidance,
@@ -634,12 +639,15 @@ initialInliner config env offers decls givenUnfoldings supply =
     lhsNames = Set.unions [exprValueNames (ruleLhs rule) | entries <- Map.elems rules, rule <- entries]
     declarations = Map.fromList [(valName declaration, declaration) | DeclVal declaration <- decls]
     bodies = Map.map valBody declarations
-    topUsesOfBodies = Map.map topUses bodies
+    -- The threads share the types and the arities, so these are evaluated
+    -- first.
     arities = Map.map functionArity bodies
-    uses = MonoidMap.fromMapWith countTopUses bodies
-    calls = MonoidMap.fromMapWith (countTopCalls arities) bodies
-    guidance = Map.map (candidateGuidance env arities) bodies
-    references = MonoidMap.fromMapWith (valueReferences declarations) bodies
+    facts = evaluateTypeEnv env `seq` arities `seq` Map.fromDistinctAscList (zip (Map.keys bodies) (parallelMap (factsOfBody env declarations arities arities) (Map.elems bodies)))
+    topUsesOfBodies = Map.map factTopUses facts
+    uses = MonoidMap.fromMapWith factUses facts
+    calls = MonoidMap.fromMapWith factCalls facts
+    guidance = Map.map factGuidance facts
+    references = MonoidMap.fromMapWith factReferences facts
     -- A value a rule names stays, whether or not a body still calls it:
     -- the rule may put it in place later.
     roots =
@@ -1212,9 +1220,7 @@ instance NFData Decision where
     case decision of
       DecisionNone -> ()
       DecisionCached previous -> previous `seq` ()
-      DecisionWalked walk -> rnf (walkBody walk) `seq` maybe () forceFacts (walkFacts walk)
-    where
-      forceFacts facts = forceGuidance (factGuidance facts)
+      DecisionWalked walk -> rnf (walkBody walk) `seq` rnf (walkFacts walk)
 
 -- | The data of a changed body that 'updateBodyWith' keeps. A body of a level
 -- names only values of lower levels, and the data of those values stays
@@ -1230,20 +1236,29 @@ data BodyFacts = BodyFacts
     factKnown :: !Bool
   }
 
+-- | The arity, the uses, and the known form are strict fields, so the
+-- guidance is the rest of the normal form.
+instance NFData BodyFacts where
+  rnf facts = forceGuidance (factGuidance facts)
+
 -- | The data of a new body of the given value.
 bodyFacts :: Inliner -> Name -> Expr -> BodyFacts
 bodyFacts st name body =
+  factsOfBody (inEnv st) (inDecls st) (inArities st) (Map.insert name (functionArity body) (inBodyArities st)) body
+
+-- | The data of a body, from the declarations of the program, the arities
+-- that decide which uses are calls, and the current arities.
+factsOfBody :: TypeEnv -> Map Name ValDecl -> Map Name Int -> Map Name Int -> Expr -> BodyFacts
+factsOfBody env declarations callArities arities body =
   BodyFacts
-    { factArity = arity,
+    { factArity = functionArity body,
       factUses = countTopUses body,
-      factCalls = countTopCalls (inArities st) body,
-      factGuidance = candidateGuidance (inEnv st) (Map.insert name arity (inBodyArities st)) body,
-      factReferences = valueReferences (inDecls st) body,
+      factCalls = countTopCalls callArities body,
+      factGuidance = candidateGuidance env arities body,
+      factReferences = valueReferences declarations body,
       factTopUses = topUses body,
       factKnown = isKnownValue body
     }
-  where
-    arity = functionArity body
 
 -- | Put the result of a visit into the state.
 applyDecision :: InlineConfig -> Inliner -> Name -> Decision -> Inliner

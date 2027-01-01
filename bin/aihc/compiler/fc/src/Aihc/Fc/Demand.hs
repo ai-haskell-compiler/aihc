@@ -112,7 +112,8 @@ where
 import Aihc.Fc.Name
 import Aihc.Fc.Size (isLiftedRepresentation, isLiftedType, isStrictBinder)
 import Aihc.Fc.Syntax
-import Aihc.Fc.Tidy (tidyProgram)
+import Aihc.Fc.Tidy (tidyDeclaration, tidyProgramImports)
+import Aihc.Fc.Traverse (keepUnchanged)
 import Aihc.Fc.TypeOf (TypeEnv (..), canBeEquality, evaluateTypeEnv, coercionEndpoints, exprType, extendBinder, extendBinders, foreignArgumentTypes, lookupHeaderType, reduceType, reducedTypeHead, repOf, substType, typeEnvFromProgram, viewForAll, viewForAllUnreduced, viewFun)
 import Aihc.Fc.Views (castedSpine, collectSpine, exprMentions, exprValueNames, isConstructorName, maxLocalUnique)
 import Aihc.Resolve (PackageId)
@@ -120,7 +121,7 @@ import Aihc.Tc.Types (Unique (..))
 import Aihc.Util.Parallel (parallelMap)
 import Control.Applicative ((<|>))
 import Control.Monad (guard)
-import Control.Monad.Trans.State.Strict (State, modify', runState, state)
+import Control.Monad.Trans.State.Strict (State, gets, modify', runState, state)
 import Data.Either (rights)
 import Data.Graph (SCC (..), stronglyConnComp)
 import Data.IntSet qualified as IntSet
@@ -223,8 +224,8 @@ demandProgram primPackage rewrites program =
       -- name only has to be unique in its own declaration, and the tidy
       -- at the end gives the same names as one supply for all.
       rewriteOne decl =
-        let (decl', final) = runState (rewriteDecl env decl) (DemandState supply 0 0)
-         in (decl', dsStrictLets final, dsStrictArguments final)
+        let (decl', final) = runState (keepUnchanged (gets (\st -> (dsStrictLets st, dsStrictArguments st))) (rewriteDecl env) decl) (DemandState supply 0 0)
+         in (tidyDeclaration decl', dsStrictLets final, dsStrictArguments final)
       -- The threads share the facts of the program. They are evaluated
       -- first, so that no two threads evaluate the same fact.
       shared = evaluateTypeEnv types `seq` evaluateSignatures signatures `seq` maybe () (`seq` ()) (envMentions env)
@@ -238,7 +239,7 @@ demandProgram primPackage rewrites program =
       -- not tidy the program again.
       if strictLets == 0 && strictArguments == 0
         then (program, report)
-        else (tidyProgram program {programDecls = decls}, report)
+        else (tidyProgramImports program {programDecls = decls}, report)
 
 -- * Signatures
 
