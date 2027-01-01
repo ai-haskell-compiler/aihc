@@ -37,6 +37,10 @@ A dictionary fact lets the simplifier select a method across module boundaries.
 The simplifier does not copy costly shared dictionary fields.
 `NOINLINE` values and private constructors remain unavailable to consumers.
 
+The equal alternatives of each case merge before the interface measures a body.
+A function that names each constructor of a type often gives the same result for most of them.
+Its source has one alternative for each constructor, but it becomes small after the merge.
+
 A dictionary of an instance with a type variable, such as `Monad (ST s)`, is also a fact.
 A method that the class default gives is an application of the default method.
 The interface copies such an application, because the copy does no more work than the call.
@@ -52,6 +56,14 @@ An offered body can reach a private value that a consumer cannot copy.
 Examples are a `NOINLINE` helper and an `INLINE` method that is larger than the body limit.
 The module makes such a value public before its passes, and a consumer calls it.
 Thus, the value does not refuse the bodies and the dictionaries that reach it.
+
+A method of a public dictionary also becomes public when its size is larger than 20 nodes.
+Before, each consumer got a private copy of the method.
+A private copy with one use goes into its use, whatever its size.
+Thus, the derived methods of a tree of types went into the methods of each type above them.
+The core library of Parun compiled with 6% less allocation and got 4% less text without these copies.
+A smaller method stays private, because a copy of it costs as much as a call.
+
 The values that a rule names also become public, so that the interface can offer the rule.
 A consumer gets a rule when it names the head, or when a body that it gets names the head.
 The consumer also gets the bodies of the values that the right side of the rule names.
@@ -132,6 +144,36 @@ part of the identity of an installed package. Nothing in the System FC, GRIN,
 Lir or object pipeline branches on it. A new optimization is a pass with a
 place in one or more plans, never a condition on the level inside another
 pass.
+
+## Derived instances as tables
+
+A derived `Eq`, `Ord`, or `Show` instance has one of two forms.
+In the first form, the instance has its own code for each field.
+In the second form, the instance is a table, and the functions of `GHC.Prim.Deriving` read the table.
+The type checker writes the instances, thus the plan gives it the limits in `planDerivingTables`.
+
+The code of the first form compares one field after the other.
+While it compares a field, it must keep all the later fields of the two records in a frame.
+Thus the size of the code grows with the square of the number of fields.
+The cost of an instance is the sum of the squares of the field counts of its constructors.
+An instance is a table when its cost is equal to the limit or larger.
+
+| Plan | Limit for `Eq` and `Ord` | Limit for `Show` |
+| ---- | ------------------------ | ---------------- |
+| `-O0` | 0, each instance is a table | 0, each instance is a table |
+| `-O1` | 200 | 50 |
+| `-O2`, `-Os` | no tables | no tables |
+
+These times are for the comparison of equal records at `-O1`, with 7.2 million pairs of fields in total.
+The size is the text of the module with the `Eq` and the `Ord` instance.
+
+| Fields | Time of the code | Time of the table | Size of the code | Size with the table |
+| -----: | ---------------: | ----------------: | ---------------: | ------------------: |
+| 6 | 0.09 s | 0.19 s | 27 KB | 5 KB |
+| 12 | 0.11 s | 0.18 s | 48 KB | 5 KB |
+| 16 | 0.16 s | 0.18 s | 81 KB | 6 KB |
+| 24 | 0.22 s | 0.17 s | 167 KB | 6 KB |
+| 72 | 0.70 s | 0.16 s | 2,233 KB | 9 KB |
 
 ## Passes
 
@@ -513,6 +555,8 @@ rewrites:
   the call with the case binder. An argument that is already a value, a
   variable, a constructor application or a partial application of a known
   function, or that has an unlifted type, is left alone.
+  A constructor application with a call in an unlifted field, such as
+  `I# (go x)`, is not a value. A lazy let would run the call in a thunk.
 
 Both rewrites are equalities of values: when the function or the body is
 strict, the result is undefined exactly when the argument is, so the case
@@ -655,7 +699,8 @@ never copies.
 
 A function has a constructed product result when its result type has one
 constructor that a worker can take apart and build again, and every tail
-of its body is that constructor, a recursive call, or an unboxed
+of its body is that constructor, a recursive call, an expression that
+raises an exception, or an unboxed
 parameter, which the worker builds from its fields. The binder of a case
 on an unboxed parameter is an alias of the parameter, and a tail that is
 that binder counts as the parameter. The worker then
@@ -675,6 +720,25 @@ count = λn. case n of I# i -> case i of 0# -> n; _ -> count (I# (i -# 1#))
 $wcount = λx. case x of 0# -> x; _ -> $wcount (x -# 1#)
 count {-# INLINE #-} = λn. case n of I# i -> case $wcount i of r -> I# r
 ```
+
+A strict parameter that no case takes apart stays boxed, with one
+exception: an accumulator that the function returns. The strict left fold
+of a `Map` has such a parameter:
+
+```text
+go = λacc t. case t of
+  Tip -> acc
+  Bin _ _ x l r -> let! acc' = go acc l in go (f acc' x) r
+```
+
+Only the caller takes `acc` apart. Thus the demand of the parameter is
+`Strict`, and not `StrictProduct`. But `acc` is also a tail of the body. When
+the worker takes the fields of `acc` and returns the fields of the result,
+no step builds a box. The pass first tries the split with these
+accumulators unboxed. It keeps that split only when the result is a
+constructed product too. Without the split of the result, the split of the
+parameter only moves the box. A parameter that each recursive call passes
+on unchanged is not an accumulator.
 
 The pass uses an unboxed tuple only when the program already has its
 type and constructor, because the pass cannot add an import. Without it,
@@ -884,7 +948,11 @@ The pass does not split:
   type or an equality, a class dictionary, or a constructor with a lifted
   strict field or with no field. A worker could not show that a lifted
   strict field is evaluated when it builds the value again, and it would
-  take every method of a dictionary as a parameter.
+  take every method of a dictionary as a parameter;
+- a parameter of a type with more than `maxWorkerArguments` (10) fields,
+  unless the body uses the parameter only to take it apart. The worker would
+  build the record again for each other use;
+- a result of a type with more than `maxWorkerArguments` fields.
 
 On the `sha-digest` benchmark at `-O2`, the pass took the run time from
 20 ms to 10 ms, the allocation from 59 MB to 43 MB, and the program object
@@ -962,15 +1030,31 @@ all of these hold:
 - It is alone in its group, recursive or not.
 - It has at least one dictionary parameter. A copy at a type alone
   changes no code.
-- Every recursive call in its body gives its own prefix: the type
-  variables and the dictionary parameters themselves. Polymorphic
-  recursion gives a different dictionary, and such a binding stays.
+- Every recursive call in its body gives its own dictionary parameters,
+  and the type variables that the types of these parameters mention.
+  Polymorphic recursion that gives a different dictionary stays. A type
+  variable that only the recursion changes stays a type parameter of the
+  copy (see below).
 - Every call from outside gives the whole prefix, and every name in that
   prefix is in scope where the binding is. A dictionary that a case
   between the binding and the call binds, such as the dictionary of an
   existential constructor, cannot move to the binding, and such a binding
   stays.
 - The calls give at most `specialisationLimit` (4) distinct prefixes.
+
+A finger tree has polymorphic recursion, but its dictionary is static:
+
+```text
+foldMapTree : ∀a. ∀m. $Dict$Monoid m → (a → m) → FingerTree a → m
+foldMapTree = Λa. Λm. λ$d. λf. λt. ... foldMapTree @(Node a) @m $d g middle ...
+```
+
+The copy keeps the type parameter that the recursion changes, so each
+recursive call gives it a type:
+
+```text
+$sfoldMapTree : ∀a. (a → Any) → FingerTree a → Any
+```
 
 Each copy gets the name of the binding with a `$s` prefix and the type of
 the binding at the types of its prefix, without the dictionary arrows.

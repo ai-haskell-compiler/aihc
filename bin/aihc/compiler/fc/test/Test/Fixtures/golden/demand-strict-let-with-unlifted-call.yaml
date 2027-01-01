@@ -1,0 +1,53 @@
+---
+extensions:
+- MagicHash
+modules:
+- |
+  module Test (run) where
+
+  import GHC.Prim (Int#)
+  import GHC.Types (Int (..))
+
+  run :: (Int -> Int#) -> (Int -> Int) -> Int -> Int
+  run g f n =
+    let x = I# (g n)
+     in case x of
+          I# y -> case y of
+            0# -> x
+            _ -> f x
+passes:
+- demand
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [3.cI#] 3.tInt :: sType;
+    2.tInt# :: tTYPE cIntRep;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cI# :: FUN @cIntRep @sLiftedRep tInt# tInt;
+    3.cIntRep :: tRuntimeRep;
+    3.cLifted :: tLevity
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub val 1.vrun :: (FUN @sLiftedRep @cIntRep tInt tInt#) → (tInt → tInt) → tInt → tInt
+    = λ(x : FUN @sLiftedRep @cIntRep tInt tInt#) (y : tInt → tInt) (z : tInt).
+      let! _ as (x{1} : tInt) = cI# (x z);
+      let! cI# (y{1} : tInt#) = x{1};
+      case y{1} of {
+        0#cIntRep →
+          x{1};
+        _ →
+          y x{1}
+      }
+status: pass
+reason: The unlifted field of the constructor is a call, so the let is not a value yet. The body needs the value, so the let is strict and makes no thunk.

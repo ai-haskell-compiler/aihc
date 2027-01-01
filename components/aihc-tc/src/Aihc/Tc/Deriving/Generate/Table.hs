@@ -50,13 +50,15 @@ import Data.Text qualified as T
 -- * Tables
 
 -- | The constructors of a datatype with the types of their fields as source
--- syntax, if the instance can use "GHC.Prim.Deriving".
+-- syntax, if the instance uses "GHC.Prim.Deriving". The selector gives the
+-- limit of the class. See 'DerivingTables'.
 --
 -- The library functions read a field by its position. Thus each field is
 -- one boxed word of the constructor, and a constructor has no evidence.
-tableConstructors :: Gen -> [(DataConInfo, [TcType])] -> Maybe [(DataConInfo, [Type])]
-tableConstructors gen constructors = do
-  guard (genTables gen)
+tableConstructors :: Gen -> (DerivingTables -> Maybe Int) -> [(DataConInfo, [TcType])] -> Maybe [(DataConInfo, [Type])]
+tableConstructors gen select constructors = do
+  limit <- select (genTables gen)
+  guard (sum [length fieldTypes * length fieldTypes | (_, fieldTypes) <- constructors] >= limit)
   guard (not (null constructors))
   dataType <- tcDerivingDataType (genPlan gen)
   guard (dtiFlavor dataType /= NewtypeTyCon)

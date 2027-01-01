@@ -122,7 +122,8 @@ module Aihc.Fc.WorkerWrapper
   )
 where
 
-import Aihc.Fc.Demand (Demand (..), DemandShape (..), Signature (..), Signatures, buildProduct, evaluateSignatures, functionSignature, hasStrictLiftedField, maxStrictWorkerArguments, productConstructor, recursiveSignatures, splitTypeApplication, strictLiftedVariables, sumConstructors, topLevelSignaturesWith, topValueNames)
+import Aihc.Fc.Demand (Demand (..), DemandShape (..), Signature (..), Signatures, buildProduct, evaluateSignatures, functionSignature, hasStrictLiftedField, maxWorkerArguments, productConstructor, recursiveSignatures, splitTypeApplication, strictLiftedVariables, staysWhole, sumConstructors, topLevelSignaturesWith, topValueNames)
+import Aihc.Fc.Diverge (diverges, divergingValues)
 import Aihc.Fc.Imports (addTupleImports)
 import Aihc.Fc.Name
 import Aihc.Fc.Simplify (isDictionaryValueBody, isTrivial, safePrimitiveCall)
@@ -130,7 +131,7 @@ import Aihc.Fc.Size (isLiftedType)
 import Aihc.Fc.Subst (freshenExprFrom, substExpr)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
-import Aihc.Fc.Traverse (foldMapSubexpressions, mapSubexpressions, traverseSubexpressions)
+import Aihc.Fc.Traverse (anySubexpression, foldMapSubexpressions, mapSubexpressions, traverseSubexpressions)
 import Aihc.Fc.TypeOf (TypeEnv (..), coercionEndpoints, evaluateTypeEnv, extendBinder, lookupHeaderType, reduceType, repOf, retypeResult, substType, typeEnvFromProgram, viewForAll, viewFun, withUnboxedTuples)
 import Aihc.Fc.Views (castedSpine, coercionVariables, collectSpine, exprValueNames, maxLocalUnique, ruleValueNames, valueLambdas)
 import Aihc.Fc.Wired (liftedRepName, maxUnboxedSumArity, wiredGhcTypes)
@@ -256,14 +257,15 @@ workerWrapperProgram primPackage home scope sumResults whole program =
             go [] _ kept = kept
             go (position : rest) total kept
               | Set.member position kept,
-                total > maxStrictWorkerArguments,
+                total > maxWorkerArguments,
                 Just (True, _, count) <- Map.lookup position shapes =
                   go rest (total - count + 1) (Set.delete position kept)
               | otherwise = go rest total kept
          in go (reverse (Map.keys shapes)) (sum (map width (Map.keys shapes))) positions
       takesIn current function position = Set.member position (MonoidMap.get function current)
       takers = settle initial
-      takesApart = Boxity (scope /= SplitAllFunctions) (takesIn takers) Set.empty Nothing Set.empty sums
+      takesApart = Boxity (scope /= SplitAllFunctions) (takesIn takers) Set.empty Nothing Set.empty sums (diverges types diverging)
+      diverging = divergingValues types [(valName declaration, valBody declaration) | DeclVal declaration <- decls]
       -- The first run does not see the final calls, and its workers would
       -- hide the constructors from the inliner.
       matched
@@ -557,7 +559,10 @@ data Boxity = Boxity
     boxityMatched :: Set Name,
     -- | The functions in scope with a constructed sum result that split,
     -- or did split. A tail call of such a function is a constructed tail.
-    boxitySums :: Map Name SumResult
+    boxitySums :: Map Name SumResult,
+    -- | Whether a tail raises an exception. Such a tail returns nothing,
+    -- thus it does not stop the split of a constructed result.
+    boxityDiverges :: Expr -> Bool
   }
 
 -- | The functions of which every use is a call whose result a case takes
@@ -742,7 +747,7 @@ sumCandidate types count declaredType function = do
       inner = shapeBody shape
       joins = tailJoins inner
   (arguments, constructors) <- sumConstructors env maxUnboxedSumArity (shapeResult shape)
-  guard (all ((<= maxStrictWorkerArguments) . length . snd) constructors)
+  guard (all ((<= maxWorkerArguments) . length . snd) constructors)
   reps <- traverse (traverse (repOf env) . snd) constructors
   let arity = length constructors
       nestedFields =
@@ -750,7 +755,7 @@ sumCandidate types count declaredType function = do
         | (con, fields) <- constructors,
           -- The limit reads the types only, so that all the functions of a
           -- type agree on the fields.
-          (index, fieldType) <- take 1 [(index, fieldType) | (index, fieldType) <- zip [0 ..] fields, Just (_, _, fieldFields) <- [productConstructor env fieldType], length fields + length fieldFields <= maxStrictWorkerArguments],
+          (index, fieldType) <- take 1 [(index, fieldType) | (index, fieldType) <- zip [0 ..] fields, Just (_, _, fieldFields) <- [productConstructor env fieldType], length fields + length fieldFields <= maxWorkerArguments],
           Just (fieldCon, fieldArguments, fieldFields) <- [productConstructor env fieldType],
           Just fieldReps <- [traverse (repOf env) fieldFields]
         ]
@@ -806,7 +811,7 @@ keepJoins function boxity =
 hasStrictProduct :: TypeEnv -> Binder -> Bool
 hasStrictProduct env binder =
   case productConstructor env (binderType binder) of
-    Just (con, _, fields) -> hasStrictLiftedField env con fields
+    Just (con, _, fields) -> staysWhole env con fields
     Nothing -> False
 
 -- | Replace each case on a variable with the one alternative of its
@@ -886,7 +891,51 @@ takesProduct position demands =
 -- worker that takes the fields of such a parameter never builds it again,
 -- as GHC's boxity analysis decides.
 usedApart :: (Name -> Int -> Bool) -> Name -> Int -> Name -> Expr -> Bool
-usedApart takesApart self position name = go (Set.singleton name)
+usedApart takesApart self position name = usedApartIn takesApart self position (Set.singleton name)
+
+-- | Whether a parameter is an accumulator that a recursive function
+-- returns: each use of it is a tail of the function or a use that
+-- 'usedApart' permits, and a recursive call gives a different value for it.
+-- The strict left fold of a @Map@ has such a loop:
+--
+-- > go acc Tip = acc
+-- > go acc (Bin _ _ x l r) = case go acc l of !acc' -> go (f acc' x) r
+--
+-- The demand analysis finds no case on @acc@, because only the callers take
+-- it apart. A worker that takes the fields of @acc@ and returns the fields
+-- of the result makes no box. GHC decides this with its rule for a
+-- parameter that is returned and has the constructed product property.
+returnedAccumulator :: (Name -> Int -> Bool) -> Name -> Int -> Name -> Set Name -> Expr -> Bool
+returnedAccumulator takesApart self position name joins body = tails (Set.singleton name) body && changes body
+  where
+    apart = usedApartIn takesApart self position
+    tails names expr =
+      case expr of
+        ExVar _ -> True
+        ExCase (ExVar found) binder alternatives
+          | Set.member found names ->
+              let names' = foldr (Set.insert . binderName) names binder
+               in all (tails names' . altRhs) alternatives
+        ExCase scrutinee _ alternatives -> apart names scrutinee && all (tails names . altRhs) alternatives
+        ExLet (Bind binder rhs) inner
+          | Set.member (binderName binder) joins -> tails names (snd (valueLambdas rhs)) && tails names inner
+          | otherwise -> apart names rhs && tails names inner
+        ExRec binds inner -> all (apart names . bindRhs) binds && tails names inner
+        _ -> apart names expr
+    -- Whether a recursive call gives something else than the parameter.
+    changes expr =
+      case expr of
+        ExApp {}
+          | (ExVar function, arguments) <- collectSpine expr,
+            function == self,
+            value : _ <- drop position (rights arguments),
+            value /= ExVar name ->
+              True
+        _ -> anySubexpression changes expr
+
+-- | 'usedApart' for a value with more than one name.
+usedApartIn :: (Name -> Int -> Bool) -> Name -> Int -> Set Name -> Expr -> Bool
+usedApartIn takesApart self position = go
   where
     -- The binder of a case on the parameter is the parameter too.
     go names expr =
@@ -1312,34 +1361,58 @@ splitFunction takesApart types self declaredType workerName demands function =
       let tyBinders = shapeTypeBinders lambdas
           valueBinders = shapeBinders lambdas
           inner = shapeBody lambdas
-          result = shapeResult lambdas
           env = List.foldl' extendBinder types tyBinders
+          joins = tailJoins inner
+          -- The accumulators that the function returns. Without a split of
+          -- the result, a split of these would only move the box.
+          accumulators =
+            Set.fromList
+              [ position
+              | (position, binder, Strict Whole) <- zip3 [0 ..] valueBinders demands,
+                Just (con, _, fields) <- [productConstructor env (binderType binder)],
+                not (null fields),
+                not (staysWhole env con fields),
+                returnedAccumulator (boxityTakes takesApart) self position (binderName binder) joins inner
+              ]
+          attempt taken = do
+            (parameters, resultProduct) <- planWith lambdas env joins taken
+            guard (Set.null taken || isJust (constructedFlat =<< resultProduct))
+            pure (tyBinders, parameters, shapeCastLayers lambdas, shapeArrows lambdas, shapeResult lambdas, resultProduct, inner)
+      (guard (not (Set.null accumulators)) >> attempt accumulators) <|> attempt Set.empty
+    constructedFlat shape =
+      case shape of
+        ResultProduct {} -> Just ()
+        _ -> Nothing
+    planWith lambdas env joins taken = do
+      let valueBinders = shapeBinders lambdas
+          inner = shapeBody lambdas
+          result = shapeResult lambdas
       candidates <-
         sequence
           [ case (demand, productConstructor env (binderType binder)) of
               (d, Just (con, arguments, fields))
+                | Set.member position taken -> Unbox binder con arguments . zip fields <$> traverse (repOf env) fields
                 | productDemand d,
                   -- A value with a lifted strict field is taken apart only
                   -- where the body never needs it whole: the worker would
                   -- build it again from its fields for each such use. The
                   -- late run applies this to each parameter: its loops
                   -- often have the fields of such a value as parameters.
-                  not (boxityAll takesApart || hasStrictLiftedField env con fields) || usedApart (boxityTakes takesApart) self position (binderName binder) inner ->
+                  not (boxityAll takesApart || staysWhole env con fields) || usedApart (boxityTakes takesApart) self position (binderName binder) inner ->
                     Unbox binder con arguments . zip fields <$> traverse (repOf env) fields
               _ -> Just (Keep binder)
           | (position, binder, demand) <- zip3 [0 ..] valueBinders demands
           ]
       let parameters = limitStrictUnboxing env candidates
       let unboxedNames = Set.fromList [binderName binder | Unbox binder _ _ _ <- parameters]
-          joins = tailJoins inner
           -- A join point returns what the worker returns, so its type
           -- gets the representation of the fields.
           retypes shape = Set.null joins || isJust (snd =<< returnedOf env shape)
           resultProduct = mfilter retypes (flatResult <|> nestedResult <|> sumResult)
           flatResult = do
             (con, arguments, fields) <- productConstructor env result
-            guard (withinStrictLimit env con fields)
-            guard (constructedTails self unboxedNames (boxityConstructed takesApart) joins con inner)
+            guard (fewFields fields)
+            guard (constructedTails (boxityDiverges takesApart) self unboxedNames (boxityConstructed takesApart) joins con inner)
             reps <- traverse (repOf env) fields
             returned <- returnedKind env (zip fields reps)
             pure (ResultProduct con arguments (zip fields reps) returned)
@@ -1354,9 +1427,9 @@ splitFunction takesApart types self declaredType workerName demands function =
                 products =
                   [ do
                       (con, arguments, fields) <- productConstructor env ty
-                      guard (withinStrictLimit env con fields)
+                      guard (fewFields fields)
                       let component = tupleComponent tupleCon size position
-                      guard (nestedTails env self unboxedNames joins component con fields inner)
+                      guard (nestedTails (boxityDiverges takesApart) env self unboxedNames joins component con fields inner)
                       fieldReps <- traverse (repOf env) fields
                       -- A lazy field of the product is returned as its
                       -- fields too, when each tail builds it. See
@@ -1364,8 +1437,8 @@ splitFunction takesApart types self declaredType workerName demands function =
                       let nestedField index fieldType = do
                             (fieldCon, fieldArguments, fieldFields) <- productConstructor env fieldType
                             guard (not (null fieldFields))
-                            guard (withinStrictLimit env fieldCon fieldFields)
-                            guard (nestedFieldTails env self joins component con (length fields) index fieldCon fieldFields inner)
+                            guard (fewFields fieldFields)
+                            guard (nestedFieldTails (boxityDiverges takesApart) env self joins component con (length fields) index fieldCon fieldFields inner)
                             fieldFieldReps <- traverse (repOf env) fieldFields
                             pure (Shape fieldCon fieldArguments [FieldShape fieldFieldType rep Nothing | (fieldFieldType, rep) <- zip fieldFields fieldFieldReps])
                       pure (Shape con arguments [FieldShape fieldType rep (nestedField index fieldType) | (index, fieldType, rep) <- zip3 [0 ..] fields fieldReps])
@@ -1386,7 +1459,7 @@ splitFunction takesApart types self declaredType workerName demands function =
           -- 'constructedSum'.
           sumResult = (\(SumResult _ shaped) -> shaped) <$> selfSum
       guard (not (Set.null unboxedNames) || isJust resultProduct)
-      pure (tyBinders, parameters, shapeCastLayers lambdas, shapeArrows lambdas, result, resultProduct, inner)
+      pure (parameters, resultProduct)
     -- One unlifted field is returned as it is. More fields are returned in
     -- an unboxed tuple of that size.
     returnedKind env fields =
@@ -1416,9 +1489,9 @@ splitFunction takesApart types self declaredType workerName demands function =
     productDemand (Strict Product) = True
     productDemand (Strict ProductFields {}) = True
     productDemand _ = False
-    -- A constructor with a lifted strict field is returned as its fields
-    -- only when they are few. See 'maxStrictWorkerArguments'.
-    withinStrictLimit env con fields = not (hasStrictLiftedField env con fields) || length fields <= maxStrictWorkerArguments
+    -- A constructor is returned as its fields only when they are few. See
+    -- 'maxWorkerArguments'.
+    fewFields fields = length fields <= maxWorkerArguments
     -- A parameter of a constructor with a lifted strict field is taken
     -- apart only while the worker keeps few parameters, as GHC does. The
     -- last such parameters stay whole first.
@@ -1427,8 +1500,8 @@ splitFunction takesApart types self declaredType workerName demands function =
         go [] _ kept = kept
         go (parameter : rest) total kept = case parameter of
           Unbox binder con _ fields
-            | total > maxStrictWorkerArguments,
-              hasStrictLiftedField env con (map fst fields) ->
+            | total > maxWorkerArguments,
+              staysWhole env con (map fst fields) ->
                 go rest (total - length fields + 1) (Keep binder : kept)
           _ -> go rest total (parameter : kept)
         width parameter = case parameter of
@@ -1453,6 +1526,7 @@ splitFunction takesApart types self declaredType workerName demands function =
             [ case productConstructor env (binderType field) of
                 Just (con, arguments, tys)
                   | productDemand d,
+                    length tys <= maxWorkerArguments,
                     Just reps <- traverse (repOf env) tys ->
                       workerParameter env d (Unbox field con arguments (zip tys reps))
                 _ -> pure (Prepared (Keep field) [])
@@ -1698,12 +1772,13 @@ splitFunction takesApart types self declaredType workerName demands function =
 -- extension give such binders.
 --
 -- A tail can also be the binder of a case whose alternative is the
--- constructor, because the worker has the fields in hand there, or a
--- call of a local function that returns a constructed product, because
+-- constructor, because the worker has the fields in hand there, a tail
+-- that raises an exception, such as the call of @error@ in the @go Nil@ of
+-- an @IntMap@ fold, or a call of a local function that returns a constructed product, because
 -- that function splits too and its wrapper gives the constructor. A call
 -- can give its last arguments under the cast of a newtype.
-constructedTails :: Name -> Set Name -> Set Name -> Set Name -> Name -> Expr -> Bool
-constructedTails self unboxed constructedLocals joins con body = all acceptable leaves && any constructed leaves
+constructedTails :: (Expr -> Bool) -> Name -> Set Name -> Set Name -> Set Name -> Name -> Expr -> Bool
+constructedTails divergent self unboxed constructedLocals joins con body = all acceptable leaves && any constructed leaves
   where
     leaves = tails unboxed body
     tails aliases expr =
@@ -1733,10 +1808,10 @@ constructedTails self unboxed constructedLocals joins con body = all acceptable 
         _ -> False
     acceptable (aliases, leaf) =
       case fst (collectSpine leaf) of
-        ExVar name -> name == con || name == self || Set.member name aliases || Set.member name joins || Set.member name constructedLocals
+        ExVar name | name == con || name == self || Set.member name aliases || Set.member name joins || Set.member name constructedLocals -> True
         _ -> case fst (castedSpine leaf) of
-          ExVar name -> name == self || Set.member name constructedLocals
-          _ -> False
+          ExVar name | name == self || Set.member name constructedLocals -> True
+          _ -> divergent leaf
 
 -- | The join points of a body: the lets of a lambda whose every use is a
 -- saturated call in a tail of the body or of another join point. A tail
@@ -1846,8 +1921,8 @@ nameOccurrences name = go
 -- the product, so it evaluates them. An unlifted field must therefore be
 -- a value or a primitive call that is safe to run early. A case binder is
 -- an evaluated value, because the case evaluates its scrutinee.
-nestedTails :: TypeEnv -> Name -> Set Name -> Set Name -> (Expr -> Maybe Expr) -> Name -> [Type] -> Expr -> Bool
-nestedTails env self unboxed joins component con fields body = all acceptable leaves && any given leaves
+nestedTails :: (Expr -> Bool) -> TypeEnv -> Name -> Set Name -> Set Name -> (Expr -> Maybe Expr) -> Name -> [Type] -> Expr -> Bool
+nestedTails divergent env self unboxed joins component con fields body = all acceptable leaves && any given leaves
   where
     leaves = tupleLeaves joins body
     -- A tail that gives the component, and is not a recursive call.
@@ -1861,7 +1936,7 @@ nestedTails env self unboxed joins component con fields body = all acceptable le
         Just value -> buildsProduct env lets con fields value
         Nothing -> False
     acceptable (evaluated, lets, leaf) =
-      needsNoResult self joins leaf
+      needsNoResult divergent self joins leaf
         || constructed lets leaf
         || case component leaf of
           Just (ExVar name) -> Set.member name evaluated
@@ -1885,26 +1960,27 @@ nestedTails env self unboxed joins component con fields body = all acceptable le
 -- Each tail builds the pair and the state, so the worker returns the
 -- fields of the state, and a loop that the caller runs over the state
 -- gets the state as a constructor.
-nestedFieldTails :: TypeEnv -> Name -> Set Name -> (Expr -> Maybe Expr) -> Name -> Int -> Int -> Name -> [Type] -> Expr -> Bool
-nestedFieldTails env self joins component con fieldCount index fieldCon fieldFields body = all acceptable (tupleLeaves joins body)
+nestedFieldTails :: (Expr -> Bool) -> TypeEnv -> Name -> Set Name -> (Expr -> Maybe Expr) -> Name -> Int -> Int -> Name -> [Type] -> Expr -> Bool
+nestedFieldTails divergent env self joins component con fieldCount index fieldCon fieldFields body = all acceptable (tupleLeaves joins body)
   where
     acceptable (_, lets, leaf) =
-      needsNoResult self joins leaf
+      needsNoResult divergent self joins leaf
         || case drop index <$> (constructorArguments lets con fieldCount =<< component leaf) of
           Just (field : _) -> buildsProduct env lets fieldCon fieldFields field
           _ -> False
 
 -- | Whether a tail does not itself build the result: an absurd case, a call
--- of the function itself, or a call of a join point. A recursive call of an
--- action is the call under a cast, applied to the state token.
-needsNoResult :: Name -> Set Name -> Expr -> Bool
-needsNoResult self joins leaf =
+-- of the function itself, a call of a join point, or a tail that raises an
+-- exception. A recursive call of an action is the call under a cast, applied
+-- to the state token.
+needsNoResult :: (Expr -> Bool) -> Name -> Set Name -> Expr -> Bool
+needsNoResult divergent self joins leaf =
   case leaf of
     ExAbsurd {} -> True
     _
       | (ExVar head', _) <- castedSpine leaf, head' == self -> True
-      | (ExVar head', _) <- collectSpine leaf -> Set.member head' joins
-      | otherwise -> False
+      | (ExVar head', _) <- collectSpine leaf, Set.member head' joins -> True
+      | otherwise -> divergent leaf
 
 -- | Whether a value is the constructor of a product, directly or through
 -- variables that lets bind. An unlifted field must be a value or a

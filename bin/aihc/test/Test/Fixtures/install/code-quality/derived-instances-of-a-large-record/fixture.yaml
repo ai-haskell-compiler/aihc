@@ -1,0 +1,11 @@
+status: pass
+reason: >-
+  The code of a derived Eq or Ord instance keeps all the later fields of both
+  records while it compares one field. Thus its size grows with the square of
+  the number of fields. At -O1, the instance of a large record is a table that
+  a library function reads.
+no-code: false
+optimization: 1
+expect-grin:
+  - [Demo, "EqField"]
+  - [Demo, "OrdField"]

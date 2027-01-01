@@ -68,10 +68,10 @@ generateDerivedInstances selected origin modu = do
   references <- getDerivingReferences
   primPackage <- getPrimPackage
   unlifted <- unliftedFieldReferences
-  tables <- isDerivingTablesEnabled
+  tables <- getDerivingTables
   concat <$> mapM (declDerivedInstances tables selected references primPackage unlifted origin) (moduleDecls modu)
 
-declDerivedInstances :: Bool -> (TcDerivingPlan -> Bool) -> DerivingReferences -> PackageId -> [(UnliftedFieldType, UnliftedFieldReferences)] -> TcModuleIdentity -> Decl -> TcM [Decl]
+declDerivedInstances :: DerivingTables -> (TcDerivingPlan -> Bool) -> DerivingReferences -> PackageId -> [(UnliftedFieldType, UnliftedFieldReferences)] -> TcModuleIdentity -> Decl -> TcM [Decl]
 declDerivedInstances tables selected references primPackage unlifted origin decl =
   case decl of
     DeclSourceSpan _ inner -> declDerivedInstances tables selected references primPackage unlifted origin inner
@@ -84,7 +84,7 @@ declDerivedInstances tables selected references primPackage unlifted origin decl
           kinds <- getKinds
           catMaybes <$> mapM (generatePlan tables kinds references primPackage unlifted origin decl) plans
 
-generatePlan :: Bool -> TcKinds -> DerivingReferences -> PackageId -> [(UnliftedFieldType, UnliftedFieldReferences)] -> TcModuleIdentity -> Decl -> TcDerivingPlan -> TcM (Maybe Decl)
+generatePlan :: DerivingTables -> TcKinds -> DerivingReferences -> PackageId -> [(UnliftedFieldType, UnliftedFieldReferences)] -> TcModuleIdentity -> Decl -> TcDerivingPlan -> TcM (Maybe Decl)
 generatePlan tables kinds references primPackage unlifted origin sourceDecl plan =
   case supportedStrategy of
     Left message -> do
@@ -249,9 +249,9 @@ generateItems gen =
         (Right fieldTypes, Just dataType) ->
           let constructors = dtiConstructors dataType
            in case stockClassMethodsOf (tcDerivingClassName plan) of
-                Just StockEqMethods -> Just <$> maybe (eqItems gen (zip constructors fieldTypes)) (eqTableItems gen) (tableConstructors gen (zip constructors fieldTypes))
-                Just StockOrdMethods -> Just <$> maybe (ordItems gen (zip constructors fieldTypes)) (ordTableItems gen) (tableConstructors gen (zip constructors fieldTypes))
-                Just StockShowMethods -> Just <$> maybe (showItems gen (zip constructors fieldTypes)) (showTableItems gen) (tableConstructors gen (zip constructors fieldTypes))
+                Just StockEqMethods -> Just <$> maybe (eqItems gen (zip constructors fieldTypes)) (eqTableItems gen) (tableConstructors gen derivingTablesCompare (zip constructors fieldTypes))
+                Just StockOrdMethods -> Just <$> maybe (ordItems gen (zip constructors fieldTypes)) (ordTableItems gen) (tableConstructors gen derivingTablesCompare (zip constructors fieldTypes))
+                Just StockShowMethods -> Just <$> maybe (showItems gen (zip constructors fieldTypes)) (showTableItems gen) (tableConstructors gen derivingTablesShow (zip constructors fieldTypes))
                 Just StockReadMethods -> Just <$> readItems gen constructors
                 Just StockBoundedMethods -> boundedItems gen constructors
                 Just StockEnumMethods -> enumItems gen constructors
@@ -293,7 +293,7 @@ referencesAvailable gen = do
             select <- stockClassReferences stockClass
           ]
             <> [ select (derivingTables references)
-               | genTables gen,
+               | genTables gen /= noDerivingTables,
                  stockClassMethodsOf (tcDerivingClassName (genPlan gen)) `elem` [Just StockEqMethods, Just StockOrdMethods, Just StockShowMethods],
                  select <- tableReferenceList,
                  referenceNamespace (select (derivingTables references)) == ResolutionNamespaceTerm

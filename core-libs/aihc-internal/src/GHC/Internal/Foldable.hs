@@ -19,10 +19,10 @@ import Data.Proxy (Proxy (..))
 import GHC.Internal.Base (Maybe (..), String, id, seq, (++), (.))
 import GHC.Internal.Base qualified as GHC.Base
 import GHC.Internal.Classes (Eq (..), Ord (..))
-import GHC.Internal.Data.Bool (Bool (..), (||))
+import GHC.Internal.Data.Bool (Bool (..))
 import GHC.Internal.Data.Either (Either (..))
 import GHC.Internal.Data.NonEmpty (NonEmpty (..))
-import GHC.Internal.Data.Semigroup.Internal (Dual (..), Monoid (..), Product (..), Semigroup (..), Sum (..))
+import GHC.Internal.Data.Semigroup.Internal (Any (..), Dual (..), Monoid (..), Product (..), Semigroup (..), Sum (..))
 import GHC.Internal.Err (errorWithoutStackTrace)
 import GHC.Internal.Int (Int (..))
 import GHC.Internal.Num (Num (..))
@@ -102,12 +102,13 @@ class Foldable (t :: Type -> Type) where
     where
       leftStep Nothing value = Just value
       leftStep (Just rest) value = Just (f rest value)
-  toList = foldr (:) []
+  toList structure = GHC.Base.build (\cons nil -> foldr cons nil structure)
+  {-# INLINE toList #-}
   null = foldr (\_ _ -> False) True
   length = foldl' (\count _ -> count + 1) 0
-  elem target = foldr (\value rest -> value == target || rest) False
-  maximum = foldr1 maximumValue
-  minimum = foldr1 minimumValue
+  elem target structure = getAny (foldMap (\value -> Any (target == value)) structure)
+  maximum structure = bestValue "maximum" maximumValue structure
+  minimum structure = bestValue "minimum" minimumValue structure
   sum = foldl' (+) 0
   product = foldl' (*) 1
 
@@ -120,11 +121,24 @@ fromMaybeFoldable :: a -> Maybe a -> a
 fromMaybeFoldable fallback Nothing = fallback
 fromMaybeFoldable _ (Just value) = value
 
+-- | The larger one of two elements. If the two are equal, it is the first
+-- one, as in GHC. 'max' gives the second one.
 maximumValue :: (Ord a) => a -> a -> a
-maximumValue = max
+maximumValue left right = if left >= right then left else right
 
+-- | The smaller one of two elements. If the two are equal, it is the first
+-- one.
 minimumValue :: (Ord a) => a -> a -> a
-minimumValue = min
+minimumValue left right = if left <= right then left else right
+
+-- | Reduce a structure from the left with a function that selects one of
+-- two elements. The fold is strict, as in GHC.
+bestValue :: (Foldable t) => String -> (a -> a -> a) -> t a -> a
+bestValue function choose structure =
+  fromMaybeFoldable (emptyStructure function) (foldl' step Nothing structure)
+  where
+    step Nothing value = Just value
+    step (Just best) value = case choose best value of !next -> Just next
 
 newtype Endo a = Endo (a -> a)
 

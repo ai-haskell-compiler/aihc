@@ -4,6 +4,7 @@
 -- | The alternatives of a case: construction, merges and shared parts.
 module Aihc.Fc.Simplify.Alternatives
   ( shareAlternatives,
+    mergeProgramAlternatives,
     impliedLiteralLimit,
     impliedSizeLimit,
     unboxedFieldCase,
@@ -31,9 +32,11 @@ import Aihc.Fc.Size (exprSizeAtMost, isLiftedBinder, isLiftedExpr, isLiftedType,
 import Aihc.Fc.StrictField (evaluateStrictFieldNames)
 import Aihc.Fc.Subst (substExpr)
 import Aihc.Fc.Syntax
-import Aihc.Fc.TypeOf (TypeEnv (..), caseResultType, exprType, extendBinder, lookupHeaderType, reduceType, repOf, typeHead)
+import Aihc.Fc.Traverse (mapSubexpressions)
+import Aihc.Fc.TypeOf (TypeEnv (..), caseResultType, exprType, extendBinder, lookupHeaderType, reduceType, repOf, typeEnvFromProgram, typeHead)
 import Aihc.Fc.Views (collectSpine, exprMentionsAny, freeTypeVariables)
 import Aihc.Fc.Wired (liftedRepName, wiredGhcTypes)
+import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types (Unique (..))
 import Control.Applicative ((<|>))
 import Control.Monad (foldM, guard)
@@ -860,6 +863,22 @@ discardableScrutinee env scrutinee =
     ExLit {} -> True
     ExVar {} -> isLiftedExpr env scrutinee == Just False
     _ -> isJust (safePrimitiveCall env scrutinee)
+
+-- | Merge the equal alternatives of each case of a program. See
+-- 'mergeEqualAlternatives'.
+mergeProgramAlternatives :: PackageId -> Program -> Program
+mergeProgramAlternatives primPackage program = program {programDecls = map merged (programDecls program)}
+  where
+    env = typeEnvFromProgram primPackage program
+    merged decl =
+      case decl of
+        DeclVal declaration -> DeclVal declaration {valBody = go (valBody declaration)}
+        _ -> decl
+    go expr =
+      case mapSubexpressions go expr of
+        ExCase scrutinee binder alternatives@(_ NE.:| _ : _) ->
+          ExCase scrutinee binder (NE.fromList (mergeEqualAlternatives env (NE.toList alternatives)))
+        expr' -> expr'
 
 -- | Merge the alternatives of a case that have the same right-hand side,
 -- up to the names of its binders, into one default alternative. An

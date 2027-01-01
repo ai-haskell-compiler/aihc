@@ -33,8 +33,9 @@
 -- The static prefix of a binding is its leading type parameters and the
 -- value parameters that follow them while their type is a dictionary.
 -- A binding is specialised when it is alone in its group, has a
--- dictionary parameter, passes its own prefix on in every recursive call
--- (see 'recursiveAliases' for a parameter given to another slot), and is
+-- dictionary parameter, passes its own dictionaries on in every recursive
+-- call (see 'recursiveAliases' for a parameter given to another slot, and
+-- 'staticParameters' for a type that the recursion changes), and is
 -- applied to its whole prefix at every call from outside. The
 -- prefix that a call gives has to be in scope where the binding is: a
 -- type variable or a dictionary that a case between the two binds cannot
@@ -103,6 +104,16 @@ instance Monoid SpecialiseReport where
 -- | The most distinct static prefixes a binding gets copies for.
 specialisationLimit :: Int
 specialisationLimit = 4
+
+-- | The most nodes of a copy of a top-level function. The author of a
+-- function with an @INLINABLE@ pragma asks for copies in the modules that
+-- call it, so such a function can be larger. The folds of @Seq@ have about
+-- 280 nodes.
+copySizeLimit :: ValDecl -> Int
+copySizeLimit declaration =
+  case valInline declaration of
+    InlineWhenUseful _ -> 512
+    _ -> 256
 
 type Arg = Either Type Expr
 
@@ -243,7 +254,7 @@ specialiseTopProgram primPackage home program =
           copyName = freshTopName home (topNames current) name 0
           (body', supply) = freshenExprFrom (topSupply current) body
           first = MonoidMap.nullKey name (topCounts current)
-      if cost > 256 || cost > topBudget current
+      if cost > copySizeLimit declaration || cost > topBudget current
         then pure []
         else do
           put $
@@ -742,10 +753,11 @@ specialiseBinding :: Bool -> Set Name -> Bind -> Expr -> SpecM Expr
 specialiseBinding isRecursive scope binding@(Bind binder rhs) body =
   case plan of
     Nothing -> pure (group binding body)
-    Just (prefix, inner, calls, keys) -> do
-      copies <- mapM (makeCopy prefix inner) keys
+    Just (prefix, static, inner, calls, keys) -> do
+      copies <- mapM (makeCopy prefix static inner) keys
       let names = Map.fromList [(key, binderName (bindBinder copy)) | (key, _, copy) <- copies]
-          body' = rewriteCalls name (prefixLength prefix) (names Map.!) body
+          choose arguments = (names Map.! staticArguments static prefix arguments, keptArguments static prefix arguments)
+          body' = rewriteCalls name (prefixLength prefix) choose body
           wrap (_, lets, copy) rest = foldr ExLet (group copy rest) lets
       state (\(supply, report) -> ((), (supply, report <> SpecialiseReport 1 (length copies) (length calls))))
       pure (foldr wrap body' copies)
@@ -756,23 +768,26 @@ specialiseBinding isRecursive scope binding@(Bind binder rhs) body =
       (prefix, inner) <- staticPrefix rhs
       let count = prefixLength prefix
       recursive <- if isRecursive then occurrences name count inner else Just []
-      aliases <- concat <$> mapM (recursiveAliases prefix) recursive
+      static <- staticParameters prefix recursive
+      aliases <- concat <$> mapM (recursiveAliases prefix static) recursive
       calls <- occurrences name count body
       if null calls then Nothing else Just ()
-      if all (staticKey scope) calls then Just () else Nothing
-      if all (\key -> all (\(slot, source) -> key !! slot == key !! source) aliases) calls then Just () else Nothing
-      let keys = List.nub calls
+      let given = map (staticArguments static prefix) calls
+      if all (staticKey scope) given then Just () else Nothing
+      if all (\call -> all (\(slot, source) -> call !! slot == call !! source) aliases) calls then Just () else Nothing
+      let keys = List.nub given
       if length keys <= specialisationLimit then Just () else Nothing
-      types <- mapM (\key -> instantiate (binderType binder) (lefts key) (length (prefixDictionaries prefix))) keys
-      pure (prefix, inner, calls, zip keys types)
-    makeCopy prefix inner (key, copyType) = do
-      let typeSubst = Map.fromList (zip (map binderName (prefixTypes prefix)) (lefts key))
+      types <- mapM (instantiateStatic static prefix (binderType binder) . lefts) keys
+      pure (prefix, static, inner, calls, zip keys types)
+    makeCopy prefix static inner (key, copyType) = do
+      let typeSubst = Map.fromList (zip (map binderName static) (lefts key))
+          kept = [parameter {binderType = substTypes typeSubst (binderType parameter)} | parameter <- prefixTypes prefix, parameter `notElem` static]
       copyName <- fresh name {nameText = derivedLocalText "$s" (nameText name)}
       bound <- mapM bindDictionary (zip (prefixDictionaries prefix) (rights key))
       let valueSubst = Map.fromList [(binderName dictionary, replacement) | (dictionary, replacement, _) <- bound]
           lets = [Bind (Binder bindName (substTypes typeSubst (binderType dictionary))) argument | (dictionary, ExVar bindName, Just argument) <- bound]
-          recursed = rewriteCalls name (prefixLength prefix) (const copyName) inner
-      copyBody <- freshen recursed
+          recursed = rewriteCalls name (prefixLength prefix) (\arguments -> (copyName, keptArguments static prefix arguments)) inner
+      copyBody <- freshen (foldr ExTyLam recursed kept)
       let copy = Bind (Binder copyName copyType) (substExpr valueSubst (substTypeExpr typeSubst copyBody))
       pure (key, lets, copy)
     -- A trivial argument goes into the copy as it is. Any other argument
@@ -803,8 +818,28 @@ isEqualityType ty =
     TyEq {} -> True
     _ -> False
 
+-- | The type parameters of a prefix that each recursive call passes on
+-- unchanged. The others stay parameters of the copy. The fold over the
+-- spine of a @Seq@ is such a loop: it calls itself at the type of its
+-- nodes, and with the same monoid.
+--
+-- > foldMapTree @m @(Node a) $dMonoid (foldMapNode f) middle
+--
+-- 'Nothing' when a dictionary or the kind of a parameter that stays the
+-- same names a type parameter that changes.
+staticParameters :: Prefix -> [[Arg]] -> Maybe [Binder]
+staticParameters prefix recursive
+  | any (`Set.member` changed) (Set.toList fixedNames) = Nothing
+  | otherwise = Just static
+  where
+    unchanged (slot, parameter) = all (\arguments -> arguments !! slot == Left (TyVar (binderName parameter))) recursive
+    static = [parameter | (slot, parameter) <- zip [0 ..] (prefixTypes prefix), unchanged (slot, parameter)]
+    changed = Set.fromList [binderName parameter | parameter <- prefixTypes prefix, parameter `notElem` static]
+    fixedNames = prefixVariables prefix (prefixDictionaries prefix) <> foldMap (freeTypeVariables . binderType) static
+
 -- | Which parameter a recursive call gives for each slot of the prefix.
--- A type slot has to get its own type variable. A dictionary slot can get
+-- A static type slot has to get its own type variable, and another type
+-- slot can get each type. A dictionary slot can get
 -- any dictionary parameter: the type checker gives a loop one parameter
 -- for each constraint it collects, with the same class more than once,
 -- and the recursive call then gives the first parameter of a class for
@@ -812,15 +847,16 @@ isEqualityType ty =
 -- are the aliases of the call. A copy is right when every call from
 -- outside gives the two slots of each alias the same argument.
 -- 'Nothing' when a slot gets anything else.
-recursiveAliases :: Prefix -> [Arg] -> Maybe [(Int, Int)]
-recursiveAliases prefix = zipWithM alias [0 ..]
+recursiveAliases :: Prefix -> [Binder] -> [Arg] -> Maybe [(Int, Int)]
+recursiveAliases prefix static = zipWithM alias [0 ..]
   where
+    staticNames = map binderName static
     types = map binderName (prefixTypes prefix)
     dictionaries = map binderName (prefixDictionaries prefix)
     alias slot argument =
       case argument of
-        Left (TyVar variable)
-          | slot < length types, types !! slot == variable -> Just (slot, slot)
+        Left ty
+          | slot < length types, types !! slot `notElem` staticNames || ty == TyVar (types !! slot) -> Just (slot, slot)
         Right (ExVar variable)
           | slot >= length types, Just source <- List.elemIndex variable dictionaries -> Just (slot, length types + source)
         Right (ExCoercion (CoVar variable))
@@ -885,8 +921,9 @@ occurrences target count = go
             _ -> (<>) <$> go function <*> inArguments
 
 -- | Replace every call of a name that gives at least the prefix by a call
--- of the name chosen for the prefix, without the prefix.
-rewriteCalls :: Name -> Int -> ([Arg] -> Name) -> Expr -> Expr
+-- of the name chosen for the prefix. The call then starts with the
+-- arguments of the prefix that the copy keeps.
+rewriteCalls :: Name -> Int -> ([Arg] -> (Name, [Arg])) -> Expr -> Expr
 rewriteCalls target count choose = go
   where
     go expr =
@@ -901,7 +938,8 @@ rewriteCalls target count choose = go
             ExVar name
               | name == target,
                 length arguments >= count ->
-                  rebuild (ExVar (choose (take count arguments))) (drop count arguments')
+                  let (chosen, kept) = choose (take count arguments)
+                   in rebuild (ExVar chosen) (kept <> drop count arguments')
             _ -> rebuild (go function) arguments'
     rebuild = List.foldl' (\function argument -> either (ExTyApp function) (ExApp function) argument)
 
