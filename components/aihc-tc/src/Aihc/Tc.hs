@@ -25,6 +25,9 @@ module Aihc.Tc
 
     -- * Result types
     TcConfig (tcConfigCoverage, tcConfigDerivingTables, tcConfigUnboxStrictFields),
+    DerivingTables (..),
+    noDerivingTables,
+    allDerivingTables,
     mkTcConfig,
     TcWiring (..),
     DerivingReferences (..),

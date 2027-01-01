@@ -767,7 +767,7 @@ freshCopyName :: Set Name -> Name -> Name
 freshCopyName used name = go (0 :: Int)
   where
     go index =
-      let candidate = name {nameText = "$o" <> nameText name <> (if index == 0 then "" else "_" <> T.pack (show index))}
+      let candidate = name {nameText = "$o" <> nameText name <> (if index == 0 then "" else "_" <> T.show index)}
        in if Set.member candidate used then go (index + 1) else candidate
 
 -- | Replace the names of top-level values in an expression. A local binder

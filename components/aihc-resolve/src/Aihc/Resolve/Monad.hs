@@ -4,6 +4,7 @@
 module Aihc.Resolve.Monad
   ( ResolveM,
     direct,
+    pairOf,
     runResolveM,
     runResolveMWithWarnings,
     warnShadowing,
@@ -163,7 +164,9 @@ instance Functor ResolveM where
         (# result, state' #) -> let !result' = f result in (# result', state' #)
 
 instance Applicative ResolveM where
-  pure result = ResolveM $ \_ _ state -> (# result, state #)
+  -- Most results are constructors with strict fields. Without the evaluation,
+  -- each of them would be a suspended computation.
+  pure result = ResolveM $ \_ _ state -> let !result' = result in (# result', state #)
 
   fun <*> arg =
     ResolveM $ \env ambient state ->
@@ -316,6 +319,13 @@ modify' f =
 direct :: (() -> ResolveM a) -> ResolveM a
 direct action = ResolveM $ \env ambient state -> unResolveM (action ()) env ambient state
 {-# INLINE direct #-}
+
+-- | The pair of two evaluated values. A plain pair would keep a suspended
+-- computation for each part, for example for each resolved pattern.
+pairOf :: a -> b -> ResolveM (a, b)
+pairOf first second =
+  ResolveM $ \_ _ state -> let { !first' = first; !second' = second } in (# (first', second'), state #)
+{-# INLINE pairOf #-}
 
 local :: (ResolveEnv -> ResolveEnv) -> ResolveM a -> ResolveM a
 local f action =

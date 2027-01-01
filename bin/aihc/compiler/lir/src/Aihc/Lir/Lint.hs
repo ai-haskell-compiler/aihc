@@ -259,7 +259,7 @@ signatureErrors signature =
 lintData :: Symbols -> DataItem -> [Text]
 lintData symbols dataItem@DataItem {dataTag = tag} =
   byteAlignmentErrors (dataAlignment dataItem)
-    <> ["data tag " <> T.pack (show tag) <> " is not from 0 to 7" | tag < 0 || tag > 7]
+    <> ["data tag " <> T.show tag <> " is not from 0 to 7" | tag < 0 || tag > 7]
     <> concatMap fieldErrors (dataFields dataItem)
   where
     fieldErrors field =

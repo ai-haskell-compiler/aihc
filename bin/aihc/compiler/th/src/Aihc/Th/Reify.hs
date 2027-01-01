@@ -452,7 +452,7 @@ familyHeadPartsNamed kinds named tyCon = do
   where
     binder (position, parameterKind) = do
       parameterKind' <- typeTree kinds parameterKind
-      let name = fromMaybe (node "Name" [node "OccName" [TreeString ("t" <> T.pack (show position))], node "NameS" []]) (named position)
+      let name = fromMaybe (node "Name" [node "OccName" [TreeString ("t" <> T.show position)], node "NameS" []]) (named position)
       Right (node "KindedTV" [name, node "BndrReq" [], parameterKind'])
 
 -- | @DataInstD@ or @NewtypeInstD@ of a data family instance, as the

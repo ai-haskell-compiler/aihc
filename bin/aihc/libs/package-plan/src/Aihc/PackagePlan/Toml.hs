@@ -339,7 +339,7 @@ renderValue :: Value -> Text
 renderValue content =
   case content of
     String text -> renderString text
-    Integer number -> T.pack (show number)
+    Integer number -> T.show number
     Bool True -> "true"
     Bool False -> "false"
     Array items -> "[" <> T.intercalate ", " (map renderValue items) <> "]"

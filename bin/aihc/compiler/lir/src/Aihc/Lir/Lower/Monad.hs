@@ -548,7 +548,7 @@ coerce ty (Typed operand actual)
         (I64, F32) -> do
           narrow <- typedOperand <$> emitValue "coerced" I32 (Convert Trunc I64 operand I32)
           result (Convert Bitcast I32 narrow F32)
-        _ -> failWith (LowerUnsupportedValue ("cannot convert " <> T.pack (show actual) <> " to " <> T.pack (show ty)))
+        _ -> failWith (LowerUnsupportedValue ("cannot convert " <> T.show actual <> " to " <> T.show ty))
   where
     result operation = typedOperand <$> emitValue "coerced" ty operation
 

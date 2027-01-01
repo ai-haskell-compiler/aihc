@@ -308,7 +308,7 @@ stableGlobalName name =
   case Fc.nameOrigin name of
     Fc.OriginTop (PackageId packageName) moduleName ->
       grinScopedName packageName moduleName (Fc.nameText name)
-    Fc.OriginLocal (Unique unique) -> Fc.nameText name <> "\0" <> T.pack (show unique)
+    Fc.OriginLocal (Unique unique) -> Fc.nameText name <> "\0" <> T.show unique
 
 constructorTag :: Fc.Name -> Text
 constructorTag = stableGlobalName

@@ -297,6 +297,12 @@ parseInterfaceBytes headerDir packageRoot versions fileInfo bytes = do
                     <> [ BS8.pack ("unbox-strict-fields " <> show choice)
                        | Just choice <- [HackageCabal.fileInfoUnboxStrictFields fileInfo]
                        ]
+                    -- The choice about the optimization changes the passes
+                    -- of the module. Without a choice, the digest is the
+                    -- same as before the field.
+                    <> [ BS8.pack ("unoptimized " <> show choice)
+                       | Just choice <- [HackageCabal.fileInfoUnoptimized fileInfo]
+                       ]
                     -- The mixins change the modules that the imports name.
                     -- Without mixins, the digest is the same as before the
                     -- field.

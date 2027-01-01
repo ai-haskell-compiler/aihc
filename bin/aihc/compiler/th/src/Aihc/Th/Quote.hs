@@ -53,138 +53,92 @@ import Aihc.Parser.Pretty ()
 import Aihc.Parser.Syntax
 import Aihc.Resolve.Syntax qualified as R
 import Aihc.Resolve.Syntax.Traverse qualified as RWalk
-import Aihc.Resolve.Types (Entity (..), GlobalName (..), Identifier (..), LocalId (..), PackageId (..), ResolutionNamespace (..), ResolutionResult (..), ResolveError (..), Resolved (..), knownSourceSpan)
+import Aihc.Resolve.Types (Entity (..), GlobalName (..), PackageId (..), ResolutionNamespace (..), Resolved (..))
 import Aihc.Tc.Annotations (TcInstanceAnnotation (..))
 import Aihc.Tc.Syntax qualified as Tc
 import Aihc.Tc.Syntax.Traverse qualified as TcWalk
 import Aihc.Tc.Types (tyConName)
+import Aihc.Th.Quote.Binder
+  ( QuoteBinders (..),
+    bindFreshName,
+    isQuoteBinder,
+    localBinders,
+    localBindersWith,
+    newNameBinders,
+    newNameVariable,
+    patternNewNameBinders,
+    quoteBinder,
+    quoteBinderName,
+    quoteFieldName,
+    quotedName,
+    typeVariableName,
+    usesEntity,
+    usesNameOfSplice,
+    withNewNames,
+  )
+import Aihc.Th.Quote.Find
+  ( Quote (..),
+    ResolvedQuote (..),
+    bindOwnConstructors,
+    moduleHasQuote,
+    moduleQuotes,
+    quoteSplices,
+    resolvedModuleQuotes,
+    traverseQuotes,
+  )
+import Aihc.Th.Quote.Library
+  ( builder,
+    byteList,
+    call,
+    constructorText,
+    fractionalLiteralFunction,
+    integer,
+    invisibleSpecificity,
+    library,
+    libraryConstructor,
+    literal,
+    maybeConstructor,
+    nonEmpty,
+    patternLiteral,
+    qualifiedImport,
+    quoteAlias,
+    quoteImports,
+    quoteLibraryModules,
+    rationalExpression,
+    stringLiteral,
+    unsupportedQuote,
+    withoutAnnotations,
+  )
+import Aihc.Th.Quote.Name
+  ( builtinConstructorName,
+    builtinDataName,
+    builtinTypeName,
+    dynamicName,
+    globalName,
+    globalNameParts,
+    isDynamicName,
+    isDynamicResolvedName,
+    ownQuotedName,
+    ownQuotedTypeName,
+    quotedTypeName,
+    resolvedGlobalName,
+  )
+import Aihc.Th.Quote.TypeVariable (declarationTypeVariables, headTypeVariables, implicitTypeVariables, typeVariableScope, valueBoundNames, withoutTypeSpan)
+import Aihc.Th.Quote.Typed (typedQuoteResult)
 import Aihc.Th.Walk (gmapM, gmapQ)
 import Control.Applicative ((<|>))
 import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.State.Strict (StateT (..), evalState, evalStateT, execState, modify', state)
-import Data.Char (isSpace)
+import Control.Monad.Trans.State.Strict (StateT (..), evalState, evalStateT, state)
 import Data.Data (Data)
 import Data.Functor.Identity (Identity (..))
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isJust, isNothing, maybeToList)
+import Data.Maybe (fromMaybe, isNothing)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Typeable (eqT, (:~:) (Refl))
-import Prettyprinter (layoutCompact, pretty)
-import Prettyprinter.Render.Text (renderStrict)
-
--- | Whether a module has an expression quote or a name quote.
-moduleHasQuote :: Module -> Bool
-moduleHasQuote = any hasQuote . moduleDecls
-  where
-    -- The search stops at the first quote.
-    hasQuote :: forall value. (Data value) => value -> Bool
-    hasQuote value =
-      case eqT @value @Expr of
-        Just Refl
-          | isQuote value -> True
-        _ -> or (gmapQ hasQuote value)
-    isQuote expr =
-      case expr of
-        ETHExpQuote {} -> True
-        ETHNameQuote {} -> True
-        ETHTypeNameQuote {} -> True
-        ETHTypeQuote {} -> True
-        ETHDeclQuote {} -> True
-        ETHPatQuote {} -> True
-        ETHTypedQuote {} -> True
-        _ -> False
-
--- | The alias of the modules that the new expressions refer to.
-quoteAlias :: Text
-quoteAlias = "AihcQuoteLibrary"
-
--- | The alias of the module that gives the constructors of @Maybe@. Some
--- functions of the library take an optional argument.
-quoteMaybeAlias :: Text
-quoteMaybeAlias = "AihcQuoteMaybe"
-
--- | The alias of the import that gives the function that stops a quote
--- outside the subset.
-quoteErrorAlias :: Text
-quoteErrorAlias = "AihcQuoteError"
-
--- | The alias of the module that gives @asTypeOf@. The expression that
--- replaces a quote outside the subset uses it.
-quoteBaseAlias :: Text
-quoteBaseAlias = "AihcQuoteBase"
-
--- | The modules of the quote library. They are in @aihc-internal@, as the
--- names that GHC gives to a quote are in @ghc-internal@. Thus, a package
--- can use a quote when @aihc-internal@ is below it, also when it does not
--- depend on @template-haskell@. An example is @quote-quot@, which depends
--- only on @template-haskell-lift@.
-quoteLibraryModules :: [Text]
-quoteLibraryModules =
-  [ "GHC.Internal.TH.Lib",
-    "GHC.Internal.TH.Syntax",
-    "GHC.Internal.TH.Lift"
-  ]
-
--- | The imports that give the names of the new expressions. The functions
--- of @GHC.Internal.TH.Lib@ have the types of
--- @Language.Haskell.TH.Lib.Internal@, not of the public module.
-quoteImports :: [ImportDecl]
-quoteImports =
-  map (qualified quoteAlias) quoteLibraryModules
-    <> [ qualified quoteMaybeAlias "Data.Maybe",
-         qualified quoteErrorAlias "GHC.Err",
-         qualified quoteBaseAlias "GHC.Base"
-       ]
-  where
-    qualified = qualifiedImport . Just
-
--- | A qualified import of a whole module, with an optional alias.
-qualifiedImport :: Maybe Text -> Text -> ImportDecl
-qualifiedImport alias name =
-  ImportDecl
-    { importDeclSourceSpan = noSourceSpan,
-      importDeclLevel = Nothing,
-      importDeclPackage = Nothing,
-      importDeclSourcePragma = Nothing,
-      importDeclSafe = False,
-      importDeclQualified = True,
-      importDeclQualifiedPost = False,
-      importDeclModule = name,
-      importDeclAs = alias,
-      importDeclSpec = Nothing
-    }
-
--- | A quote that this module changes.
-data Quote
-  = -- | @[| e |]@, with its body.
-    ExpressionQuote Expr
-  | -- | @'x@, with the expression of the name.
-    NameQuote Expr
-  | -- | @''T@, with the type of the name.
-    TypeNameQuote Type
-  | -- | @[t| t |]@, with its body.
-    TypeQuote Type
-  | -- | @[d| ds |]@, with its body.
-    DeclarationQuote [Decl]
-  | -- | @[p| p |]@, with its body.
-    PatternQuote Pattern
-  | -- | @[|| e ||]@, with its body.
-    TypedQuote Expr
-
--- | A quote of the resolved form of a syntax tree, as 'Quote' is for the
--- parsed form.
-data ResolvedQuote
-  = ResolvedExpressionQuote R.Expr
-  | ResolvedNameQuote R.Expr
-  | ResolvedTypeNameQuote R.Type
-  | ResolvedTypeQuote R.Type
-  | ResolvedDeclarationQuote [R.Decl]
-  | ResolvedPatternQuote R.Pattern
-  | ResolvedTypedQuote R.Expr
 
 -- | Change a quote of a module that is in the subset. The first expression
 -- is the parsed form of the quote, and the second expression is its
@@ -403,100 +357,6 @@ desugarQuotesWith ownName dynamic outerBinders parsed resolved
         Left construct : rest -> (unsupportedQuote construct original, rest)
         [] -> (original, [])
 
--- | The expression that replaces a quote outside the subset. When the
--- program uses the quote, it stops with a message that names the construct
--- outside the subset and shows the quote.
--- The program can have such a quote and not use it, as with GHC.
---
--- The original quote stays as the second argument of @asTypeOf@. The
--- program does not evaluate it. But the type checker gives the quote and
--- its splices the same monad. Thus, a splice can fix the monad of a local
--- binding that only the splice uses, as with GHC.
-unsupportedQuote :: Text -> Expr -> Expr
-unsupportedQuote construct quote =
-  EApp
-    ( EApp
-        (EVar (mkName (Just quoteBaseAlias) NameVarId "asTypeOf"))
-        ( EParen
-            ( EApp
-                (EVar (mkName (Just quoteErrorAlias) NameVarId "errorWithoutStackTrace"))
-                (stringLiteral ("The compiler does not support " <> construct <> " in the quote " <> shortened))
-            )
-        )
-    )
-    (EParen quote)
-  where
-    source = T.unwords (T.words (renderStrict (layoutCompact (pretty quote))))
-    shortened
-      | T.length source > 200 = T.take 200 source <> " ..."
-      | otherwise = source
-
--- | The expression that replaces a typed quote @[|| e ||]@, with @code@
--- the syntax tree of @e@: @typedQuoteResult code (\\quote -> e')@. In
--- @e'@, each typed splice @$$s@ becomes @typedQuoteSplice quote s@. Thus,
--- the type checker gives the quote the type of its body, and each splice
--- the monad of the quote, as GHC does. Without this, a variable that only
--- the body uses can have an ambiguous type.
---
--- A body with a different splice or a nested quote gives @code@ alone,
--- because the type checker cannot check that body at the level of the
--- quote.
-typedQuoteResult :: Expr -> Expr -> Expr
-typedQuoteResult body code =
-  case typedQuoteBody body of
-    Just body' ->
-      call "typedQuoteResult" [EParen code, EParen (ELambdaPats [PVar (mkUnqualifiedName NameVarId typedQuoteVariable)] body')]
-    Nothing -> code
-
--- | The name of the typed quote in the body that 'typedQuoteResult' makes.
--- The name has a prime after a lowercase prefix. Thus, it is not
--- probable that the body of a quote uses the same name.
-typedQuoteVariable :: Text
-typedQuoteVariable = "aihc'typedQuote"
-
--- | The body of a typed quote, with each typed splice @$$s@ changed into
--- @typedQuoteSplice quote s@. The result is 'Nothing' if the body has a
--- different splice, a quasi-quote, or a nested quote.
-typedQuoteBody :: Expr -> Maybe Expr
-typedQuoteBody = go
-  where
-    go :: forall value. (Data value) => value -> Maybe value
-    go value =
-      case eqT @value @Expr of
-        Just Refl ->
-          case value of
-            ETHTypedSplice inner ->
-              Just (call "typedQuoteSplice" [EVar (mkName Nothing NameVarId typedQuoteVariable), EParen inner])
-            ETHSplice {} -> Nothing
-            EQuasiQuote {} -> Nothing
-            ETHExpQuote {} -> Nothing
-            ETHTypedQuote {} -> Nothing
-            ETHDeclQuote {} -> Nothing
-            ETHTypeQuote {} -> Nothing
-            ETHPatQuote {} -> Nothing
-            _ -> gmapM go value
-        Nothing ->
-          case eqT @value @Type of
-            Just Refl ->
-              case value of
-                TSplice {} -> Nothing
-                TQuasiQuote {} -> Nothing
-                _ -> gmapM go value
-            Nothing ->
-              case eqT @value @Pattern of
-                Just Refl ->
-                  case value of
-                    PSplice {} -> Nothing
-                    PQuasiQuote {} -> Nothing
-                    _ -> gmapM go value
-                Nothing ->
-                  case eqT @value @Decl of
-                    Just Refl ->
-                      case value of
-                        DeclSplice {} -> Nothing
-                        _ -> gmapM go value
-                    Nothing -> gmapM go value
-
 -- | Bind each name quote in the body of a splice to its package and its
 -- module. The compiler runs a splice before it resolves the module, and
 -- the module that runs the splice does not import the modules of its own
@@ -549,201 +409,6 @@ bindSpliceNameQuotes dynamic lookupName = runIdentity . outside
         TParen inner -> boundTypeName inner
         TCon name _ -> addExprParens . call "mkNameG_tc" . globalNameParts <$> lookupName ResolutionNamespaceType name
         _ -> addExprParens <$> builtinTypeName ty
-
--- | Each quote of a parsed syntax tree that is not in an expression quote.
--- 'resolvedModuleQuotes' gives the quotes of the resolved form in the same
--- order: the resolver changes the structure of infix expressions only, and
--- it keeps their operands in source order.
-moduleQuotes :: (Data syntax) => syntax -> [Quote]
-moduleQuotes modu = reverse (execState (traverseQuotes collectQuote modu) [])
-  where
-    collectQuote original quote = do
-      modify' (quote :)
-      pure original
-
--- | Visit each quote that 'moduleQuotes' gives, and replace it. The
--- function gets the expression of the quote and the quote.
-traverseQuotes :: forall m syntax. (Monad m, Data syntax) => (Expr -> Quote -> m Expr) -> syntax -> m syntax
-traverseQuotes onQuote = go
-  where
-    go :: forall value. (Data value) => value -> m value
-    go value =
-      case eqT @value @Expr of
-        Just Refl -> expression value
-        Nothing -> gmapM go value
-    expression :: Expr -> m Expr
-    expression expr =
-      case expr of
-        ETHExpQuote body -> onQuote expr (ExpressionQuote body)
-        ETHNameQuote name -> onQuote expr (NameQuote name)
-        ETHTypeNameQuote name -> onQuote expr (TypeNameQuote name)
-        ETHTypeQuote body -> onQuote expr (TypeQuote body)
-        ETHDeclQuote body -> onQuote expr (DeclarationQuote body)
-        ETHPatQuote body -> onQuote expr (PatternQuote body)
-        ETHTypedQuote body -> onQuote expr (TypedQuote body)
-        _ -> gmapM go expr
-
--- | Each quote of a resolved syntax tree that is not in an expression
--- quote, in the order of 'moduleQuotes'.
-resolvedModuleQuotes :: (RWalk.Walkable syntax) => syntax -> [ResolvedQuote]
-resolvedModuleQuotes = RWalk.runCollect (RWalk.walk RWalk.idWalk {RWalk.walkExpr = visit})
-  where
-    visit children expr =
-      case expr of
-        R.ETHExpQuote body -> RWalk.collected [ResolvedExpressionQuote body]
-        R.ETHNameQuote name -> RWalk.collected [ResolvedNameQuote name]
-        R.ETHTypeNameQuote name -> RWalk.collected [ResolvedTypeNameQuote name]
-        R.ETHTypeQuote body -> RWalk.collected [ResolvedTypeQuote body]
-        R.ETHDeclQuote body -> RWalk.collected [ResolvedDeclarationQuote body]
-        R.ETHPatQuote body -> RWalk.collected [ResolvedPatternQuote body]
-        R.ETHTypedQuote body -> RWalk.collected [ResolvedTypedQuote body]
-        _ -> children expr
-
--- | The Template Haskell name of the term of a name quote. A top-level
--- term gives a name that is bound to its package and module. A local
--- variable gives a name with no module.
---
--- A name quote in a splice of a quote can refer to a variable that a
--- pattern of the quote binds. Such a variable has a name from @newName@,
--- and the name quote gives that name.
-quotedName :: Set Text -> QuoteBinders -> R.Expr -> Maybe Expr
-quotedName dynamic binders expr =
-  case expr of
-    R.ESourceSpan _ inner -> quotedName dynamic binders inner
-    R.EParen inner -> quotedName dynamic binders inner
-    R.EVar name ->
-      case R.resolvedNameEntity name of
-        Just (EntityGlobal global)
-          | isDynamicResolvedName dynamic name -> Just (dynamicName (R.nameText name))
-          | otherwise -> Just (resolvedGlobalName name global)
-        Just entity@(EntityLocal local)
-          | Just True <- quoteBinder entity binders -> Just (newNameVariable local)
-          | otherwise -> Just (dynamicName (R.nameText name))
-        _ -> Nothing
-    R.EList _ _ [] -> builtinDataName (EList [])
-    R.ETuple _ Boxed fields | all isNothing fields -> builtinDataName (ETuple Boxed (map (const Nothing) fields))
-    _ -> Nothing
-
--- | Bind each type constructor, class, and data constructor of a quote that
--- is not in scope to the module, as 'ownQuotedName' does for a name quote. No
--- local binder can bind such a name. Thus, only a declaration splice above
--- can declare it. The package singletons-base quotes instances for a
--- newtype that a splice above declares. A variable stays unbound, because a
--- binder in the result of the splice can bind it.
-bindOwnConstructors :: (ResolutionNamespace -> Text -> GlobalName) -> ResolvedQuote -> ResolvedQuote
-bindOwnConstructors ownName quote =
-  case quote of
-    ResolvedExpressionQuote body -> ResolvedExpressionQuote (bind body)
-    ResolvedTypedQuote body -> ResolvedTypedQuote (bind body)
-    ResolvedTypeQuote body -> ResolvedTypeQuote (bind body)
-    ResolvedPatternQuote body -> ResolvedPatternQuote (bind body)
-    ResolvedDeclarationQuote body -> ResolvedDeclarationQuote (bind body)
-    ResolvedNameQuote _ -> quote
-    ResolvedTypeNameQuote _ -> quote
-  where
-    bind :: (RWalk.Walkable syntax) => syntax -> syntax
-    bind = runIdentity . RWalk.walk RWalk.idWalk {RWalk.walkName = bindName, RWalk.walkExpr = bindExpr}
-    bindName _ name =
-      pure $ case R.nameResolution name of
-        Just (ResolutionError failure)
-          | resolveErrorMessage failure == "unbound" -> bound (resolveErrorNamespace failure) name
-        _ -> name
-    -- The resolver gives no error for a constructor in an expression quote.
-    bindExpr children expr =
-      case expr of
-        R.EVar name | isNothing (R.nameResolution name) -> pure (R.EVar (bound ResolutionNamespaceTerm name))
-        _ -> children expr
-    bound namespace name
-      | isConstructorType (R.nameType name),
-        isNothing (R.nameQualifier name),
-        isNothing (R.nameExact name) =
-          name {R.nameResolution = Just (ResolutionOk (Resolved (knownSourceSpan (R.nameSourceSpan name)) (IdentifierNamed (R.nameText name)) namespace (EntityGlobal (ownName namespace (R.nameText name)))))}
-      | otherwise = name
-
--- | The Template Haskell name of a name quote whose name does not resolve
--- and has no qualifier. The function makes the top-level name of the
--- module, as 'desugarSpliceBody' tells.
-ownQuotedName :: (ResolutionNamespace -> Text -> GlobalName) -> R.Expr -> Maybe Expr
-ownQuotedName ownName expr =
-  case expr of
-    R.ESourceSpan _ inner -> ownQuotedName ownName inner
-    R.EParen inner -> ownQuotedName ownName inner
-    R.EVar name
-      | isNothing (R.resolvedNameEntity name),
-        isNothing (R.nameQualifier name) ->
-          Just (resolvedGlobalName name (ownName ResolutionNamespaceTerm (R.nameText name)))
-    _ -> Nothing
-
--- | The Template Haskell name of a type name quote whose name does not
--- resolve, as 'ownQuotedName' gives it.
-ownQuotedTypeName :: (ResolutionNamespace -> Text -> GlobalName) -> R.Type -> Maybe Expr
-ownQuotedTypeName ownName ty =
-  case ty of
-    R.TSourceSpan _ inner -> ownQuotedTypeName ownName inner
-    R.TParen inner -> ownQuotedTypeName ownName inner
-    R.TCon name _
-      | isNothing (R.resolvedNameEntity name),
-        isNothing (R.nameQualifier name) ->
-          Just (call "mkNameG_tc" (globalNameParts (ownName ResolutionNamespaceType (R.nameText name))))
-    _ -> Nothing
-
--- | The Template Haskell name of a built-in data constructor: the unit
--- constructor @()@, a boxed tuple constructor, such as @(,)@, or the empty
--- list @[]@. As with 'builtinTypeName', the name is in the package
--- @ghc-prim@, and the compiler changes that package.
-builtinDataName :: Expr -> Maybe Expr
-builtinDataName expr =
-  case expr of
-    EList [] -> Just (call "mkNameG_d" (map stringLiteral ["ghc-prim", "GHC.Types", "[]"]))
-    ETuple Boxed fields
-      | all isNothing fields,
-        length fields /= 1 ->
-          Just (call "tupleDataName" [integer (toInteger (length fields))])
-    _ -> Nothing
-
--- | The Template Haskell name of the type or class of a type name quote.
-quotedTypeName :: R.Type -> Maybe Expr
-quotedTypeName ty =
-  case ty of
-    R.TSourceSpan _ inner -> quotedTypeName inner
-    R.TParen inner -> quotedTypeName inner
-    R.TCon name _ ->
-      case R.resolvedNameEntity name of
-        Just (EntityGlobal global) -> Just (call "mkNameG_tc" (globalNameParts global))
-        _ -> Nothing
-    _ -> resolvedBuiltinTypeName ty
-
--- | The Template Haskell name of a built-in type constructor: a boxed
--- tuple type, such as @()@ or @(,)@, the list type @[]@, or the function
--- type @(->)@. The resolver gives these types no package. Thus, the name
--- is in the package @ghc-prim@, as in GHC. A tuple name comes from
--- @tupleTypeName@ of the library. The list name has the text @[]@,
--- because the type facts of the compiler give that text to the list type.
--- The compiler changes the package of these names to the package that has
--- the built-in types. GHC gives the function type the name @->@ of
--- @GHC.Types@. A splice result changes that name to @ArrowT@.
-builtinTypeName :: Type -> Maybe Expr
-builtinTypeName ty =
-  case ty of
-    TTuple Boxed Unpromoted [] -> Just (arity 0)
-    TBuiltinCon (BuiltinTuple Boxed size) Unpromoted -> Just (arity (toInteger size))
-    TList Unpromoted [] -> Just list
-    TBuiltinCon BuiltinList Unpromoted -> Just list
-    TBuiltinCon BuiltinArrow Unpromoted -> Just (call "mkNameG_tc" (map stringLiteral ["ghc-prim", "GHC.Types", "->"]))
-    _ -> Nothing
-  where
-    arity size = call "tupleTypeName" [integer size]
-    list = call "mkNameG_tc" (map stringLiteral ["ghc-prim", "GHC.Types", "[]"])
-
--- | The Template Haskell name of a built-in type constructor of a resolved
--- type, as 'builtinTypeName' gives it.
-resolvedBuiltinTypeName :: R.Type -> Maybe Expr
-resolvedBuiltinTypeName ty =
-  case ty of
-    R.TTuple _ Boxed Unpromoted [] -> builtinTypeName (TTuple Boxed Unpromoted [])
-    R.TBuiltinCon builtin Unpromoted -> builtinTypeName (TBuiltinCon builtin Unpromoted)
-    R.TList _ Unpromoted [] -> builtinTypeName (TList Unpromoted [])
-    _ -> Nothing
 
 -- | The expression that builds the syntax tree of a resolved type quote
 -- body. A type constructor becomes a name that is bound to its package and
@@ -865,7 +530,7 @@ quotedTypeIn outerScope fresh dynamic binders = go (Map.union outerScope (quoteT
       let -- Each new variable has a different text from the variables of
           -- the foralls around it, because the scope grows at each forall.
           variables
-            | fresh = [(R.tyVarBinderName tyVarBinder, "aihcQuoteTyVar" <> T.pack (show index)) | (index, tyVarBinder) <- zip [Map.size scope ..] tyVarBinders]
+            | fresh = [(R.tyVarBinderName tyVarBinder, "aihcQuoteTyVar" <> T.show index) | (index, tyVarBinder) <- zip [Map.size scope ..] tyVarBinders]
             | otherwise = []
           inner = Map.union (typeVariableScope variables) scope
       binders' <- mapM (invisibleBinder inner) tyVarBinders
@@ -889,19 +554,6 @@ quotedTypeIn outerScope fresh dynamic binders = go (Map.union outerScope (quoteT
         _ -> ty
     variableName scope text = maybe (dynamicName text) id (Map.lookup text scope)
 
--- | The expressions for the names of type variables, from the variables of
--- the new expression that hold these names.
-typeVariableScope :: [(Text, Text)] -> Map Text Expr
-typeVariableScope variables = Map.fromList [(name, EVar (mkName Nothing NameVarId variable)) | (name, variable) <- variables]
-
--- | Bind a variable of the new expression to a name from @newName@:
--- @newName "a" >>= \variable -> rest@.
-bindFreshName :: (Text, Text) -> Expr -> Expr
-bindFreshName (name, variable) rest =
-  EApp
-    (EApp (EVar (mkName (Just quoteBaseAlias) NameVarSym ">>=")) (EParen (call "newName" [stringLiteral name])))
-    (EParen (ELambdaPats [PVar (mkUnqualifiedName NameVarId variable)] rest))
-
 -- | The syntax tree of a binder of an invisible forall, with its
 -- specificity and its kind.
 quotedInvisibleBinder :: Set Text -> QuoteBinders -> R.TyVarBinder -> QuoteM Expr
@@ -912,42 +564,6 @@ quotedInvisibleBinder dynamic binders tyVarBinder =
   where
     name = typeVariableName binders (R.tyVarBinderName tyVarBinder)
 
--- | The syntax tree of the specificity of a binder of an invisible forall.
-invisibleSpecificity :: R.TyVarBinder -> Expr
-invisibleSpecificity tyVarBinder =
-  libraryConstructor $
-    case R.tyVarBinderSpecificity tyVarBinder of
-      TyVarBInferred -> "InferredSpec"
-      TyVarBSpecified -> "SpecifiedSpec"
-
--- | The body of each expression splice, typed expression splice, type
--- splice, and pattern splice of a quote body, in source order. A splice in
--- the body of a splice is not in the result.
-quoteSplices :: (Data syntax) => syntax -> [Expr]
-quoteSplices = go
-  where
-    go :: forall value. (Data value) => value -> [Expr]
-    go value =
-      case eqT @value @Expr of
-        Just Refl ->
-          case value of
-            ETHSplice body -> [body]
-            ETHTypedSplice body -> [body]
-            _ -> concat (gmapQ go value)
-        Nothing ->
-          case eqT @value @Type of
-            Just Refl ->
-              case value of
-                TSplice body -> [body]
-                _ -> concat (gmapQ go value)
-            Nothing ->
-              case eqT @value @Pattern of
-                Just Refl ->
-                  case value of
-                    PSplice body -> [body]
-                    _ -> concat (gmapQ go value)
-                Nothing -> concat (gmapQ go value)
-
 -- | The syntax tree of a splice in a quote: the body of the splice itself.
 -- The state has the parsed splice bodies, and the first one is the body of
 -- this splice. A quote in the body also changes, with the binders of the
@@ -957,276 +573,6 @@ spliced dynamic binders resolvedBody =
   StateT $ \case
     body : rest -> Right (EParen (desugarQuotes dynamic binders body resolvedBody), rest)
     [] -> Left "a splice"
-
--- | Whether a resolved syntax tree uses or binds an entity of the set.
-usesEntity :: (RWalk.Walkable syntax) => Set Entity -> syntax -> Bool
-usesEntity entities syntax
-  | Set.null entities = False
-  | otherwise = any (`Set.member` entities) (RWalk.runCollect (RWalk.walk RWalk.idWalk {RWalk.walkName = visitName, RWalk.walkUnqualifiedName = visitBinder}) syntax)
-  where
-    visitName children name = RWalk.collected (maybeToList (R.resolvedNameEntity name)) *> children name
-    visitBinder children binder = RWalk.collected (maybeToList (R.resolvedBinderEntity binder)) *> children binder
-
--- | Whether the body of a typed quote in a splice body uses a name that
--- only the module of the splice has: a top-level name of that module, a
--- variable that a local binder around the splice can bind, or a name that
--- does not resolve because a declaration splice above declares it. The
--- compiler runs the splice in a different module, before it compiles the
--- module of the splice. Thus, that body cannot be in the splice body. The
--- type checker checks the result of the splice at the splice.
-usesNameOfSplice :: (RWalk.Walkable syntax) => Set Text -> QuoteBinders -> syntax -> Bool
-usesNameOfSplice dynamic binders syntax =
-  case quoteSpliceHome binders of
-    Nothing -> False
-    Just home -> or (RWalk.runCollect (RWalk.walk RWalk.idWalk {RWalk.walkName = visitName home, RWalk.walkExpr = visitExpr, RWalk.walkType = visitType}) syntax)
-  where
-    visitName home children name =
-      RWalk.collected [R.resolvedNameOrigin name == Just home || (isJust (R.resolvedNameOrigin name) && isDynamicResolvedName dynamic name)] *> children name
-    visitExpr children expr =
-      case expr of
-        R.EVar name -> RWalk.collected [isUnresolved name] *> children expr
-        _ -> children expr
-    visitType children ty =
-      case ty of
-        R.TCon name _ -> RWalk.collected [isUnresolved name] *> children ty
-        _ -> children ty
-    isUnresolved name = isNothing (R.resolvedNameEntity name) && isNothing (R.nameQualifier name)
-
--- | The binders that are in scope in a part of a quote.
-data QuoteBinders = QuoteBinders
-  { -- | The binders that the quotes around a syntax tree bind. The value is
-    -- true for a binder that has a name from @newName@.
-    quoteEntities :: !(Map Entity Bool),
-    -- | The type variables that can be in scope from a declaration or a
-    -- pattern of the quote around the syntax tree. A signature does not
-    -- quantify these variables.
-    quoteScopedTypeVariables :: !(Set Text),
-    -- | The type variables of the class head or the instance head around the
-    -- syntax tree, with the variables of the new expression that hold their
-    -- names from @newName@.
-    quoteTypeVariableNames :: !(Map Text Expr),
-    -- | The fields of the constructors that the quote declares, by their
-    -- text. The use of a field in a construction or in a pattern has no
-    -- entity.
-    quoteFields :: !(Map Text LocalId),
-    -- | The package and the module of the splice, for a quote in a splice
-    -- body.
-    quoteSpliceHome :: !(Maybe (PackageId, Text))
-  }
-
-instance Semigroup QuoteBinders where
-  left <> right =
-    QuoteBinders
-      { quoteEntities = quoteEntities left <> quoteEntities right,
-        quoteScopedTypeVariables = quoteScopedTypeVariables left <> quoteScopedTypeVariables right,
-        quoteTypeVariableNames = quoteTypeVariableNames left <> quoteTypeVariableNames right,
-        quoteFields = quoteFields left <> quoteFields right,
-        quoteSpliceHome = quoteSpliceHome left <|> quoteSpliceHome right
-      }
-
-instance Monoid QuoteBinders where
-  mempty = QuoteBinders Map.empty Set.empty Map.empty Map.empty Nothing
-
--- | The name of a type variable of a declaration quote: the variable that
--- holds the name of a variable of a head, or a name with no module.
-typeVariableName :: QuoteBinders -> Text -> Expr
-typeVariableName binders text = fromMaybe (dynamicName text) (Map.lookup text (quoteTypeVariableNames binders))
-
-quoteBinder :: Entity -> QuoteBinders -> Maybe Bool
-quoteBinder entity = Map.lookup entity . quoteEntities
-
--- | The name of an occurrence of a binder of a quote: the variable that
--- 'withNewNames' binds, or a name with no module.
-quoteBinderName :: Entity -> R.Name -> QuoteBinders -> Expr
-quoteBinderName entity name binders =
-  case entity of
-    EntityLocal local | Just True <- quoteBinder entity binders -> newNameVariable local
-    _ -> dynamicName (R.nameText name)
-
--- | The name of a field of a constructor that the quote declares.
-quoteFieldName :: QuoteBinders -> R.Name -> Expr
-quoteFieldName binders name =
-  maybe (dynamicName (R.nameText name)) newNameVariable (Map.lookup (R.nameText name) (quoteFields binders))
-
-isQuoteBinder :: Entity -> QuoteBinders -> Bool
-isQuoteBinder entity = Map.member entity . quoteEntities
-
--- | The local binders of a resolved syntax tree.
---
--- As in GHC, a variable that a pattern of an expression binds gets a name
--- from @newName@ each time the quote runs. Thus, a function can call
--- itself in a splice of its quote, and each level binds a different
--- variable. Such a variable is a parameter of a lambda expression or of a
--- function, or a variable of a case alternative or of a statement.
--- A variable that the pattern of a pattern binding binds keeps its name
--- with no module. The code outside a declaration quote can refer to such
--- a variable.
---
--- In GHC, each binder of a declaration quote has a different unique number.
--- Thus, the type and the constructor of @newtype T a = T a@ have different
--- names. The package singletons-th gives a promoted constructor as 'ConT'
--- with the name of the constructor, and only the unique number tells the two
--- apart. Here, a data constructor with the text of a type of the quote gets a
--- name from @newName@. A record field also gets a name from @newName@. The
--- package structs gives a function the name of a field, and uses it below a
--- variable from @newName@ with the same text. The conversion of the splice
--- result removes the unique number, see "Aihc.Th.Convert".
-localBinders :: (RWalk.Walkable syntax) => syntax -> QuoteBinders
-localBinders syntax = localBindersWith (newNameBinders syntax) syntax
-
--- | 'localBinders' with the variables that get a name from @newName@.
-localBindersWith :: (RWalk.Walkable syntax) => [(Entity, Text)] -> syntax -> QuoteBinders
-localBindersWith named syntax =
-  mempty
-    { quoteEntities = Map.fromSet (`Set.member` newNames) binders,
-      quoteFields = Map.mapMaybe id (Map.fromListWith (\_ _ -> Nothing) [(text, Just local) | (EntityLocal local, text) <- fieldBinders syntax])
-    }
-  where
-    binders = Set.fromList (RWalk.runCollect (RWalk.walk (quoteLevel RWalk.idWalk {RWalk.walkUnqualifiedName = visit})) syntax)
-    newNames = Set.fromList (map fst named)
-    visit children binder =
-      case R.resolvedBinderEntity binder of
-        Just entity@(EntityLocal _) -> RWalk.collected [entity] *> children binder
-        _ -> children binder
-
--- | The variables of a resolved syntax tree that get a name from
--- @newName@, with their text, in source order. 'localBinders' tells which
--- variables these are.
-newNameBinders :: (RWalk.Walkable syntax) => syntax -> [(Entity, Text)]
-newNameBinders syntax = filter ((`Set.notMember` kept) . fst) (patternVariables syntax) <> filter ((`elem` typeNames) . snd) constructors <> fieldBinders syntax
-  where
-    constructors = RWalk.runCollect (RWalk.walk (quoteLevel RWalk.idWalk {RWalk.walkDataConDecl = visitConstructor})) syntax
-    visitConstructor children dataCon = RWalk.collected (concatMap localBinder (declaredBinders dataCon)) *> children dataCon
-    declaredBinders dataCon =
-      case dataCon of
-        R.PrefixCon _ _ name _ -> [name]
-        R.InfixCon _ _ _ name _ -> [name]
-        R.RecordCon _ _ name _ -> [name]
-        R.GadtCon _ _ names _ -> names
-        _ -> []
-    typeNames = RWalk.runCollect (RWalk.walk (quoteLevel RWalk.idWalk {RWalk.walkDecl = visitTypeDecl})) syntax
-    visitTypeDecl children decl = RWalk.collected (typeName decl) *> children decl
-    typeName decl =
-      case decl of
-        R.DeclData dataDecl -> [headText (R.dataDeclHead dataDecl)]
-        R.DeclNewtype newtypeDecl -> [headText (R.newtypeDeclHead newtypeDecl)]
-        R.DeclTypeSyn synonym -> [headText (R.typeSynHead synonym)]
-        R.DeclClass classDecl -> [headText (R.classDeclHead classDecl)]
-        _ -> []
-    headText = R.unqualifiedNameText . R.binderHeadName
-    kept = Set.fromList (map fst (RWalk.runCollect (RWalk.walk (quoteLevel RWalk.idWalk {RWalk.walkDecl = visitDecl, RWalk.walkClassDeclItem = visitClassItem, RWalk.walkInstanceDeclItem = visitInstanceItem})) syntax))
-    visitDecl children decl =
-      case decl of
-        R.DeclValue valueDecl -> keptVariables valueDecl *> children decl
-        _ -> children decl
-    -- A method with no argument, as in @(<>) = (++)@, is also a pattern
-    -- binding. Its name must agree with the name in the class.
-    visitClassItem children item =
-      case item of
-        R.ClassItemDefault valueDecl -> keptVariables valueDecl *> children item
-        _ -> children item
-    visitInstanceItem children item =
-      case item of
-        R.InstanceItemBind valueDecl -> keptVariables valueDecl *> children item
-        _ -> children item
-    keptVariables valueDecl =
-      case valueDecl of
-        R.PatternBind _ pattern' _ -> RWalk.collected (patternVariables pattern')
-        _ -> pure ()
-
--- | The variables of a pattern quote that get a name from @newName@: the
--- variables that an expression in a view pattern binds. As in GHC, the
--- variables of the pattern itself keep their names with no module, so the
--- code around the pattern can refer to them.
-patternNewNameBinders :: R.Pattern -> [(Entity, Text)]
-patternNewNameBinders pattern' = filter ((`Set.notMember` own) . fst) (newNameBinders pattern')
-  where
-    own = Set.fromList (map fst (variablesOfPatterns (const pure) pattern'))
-
--- | The variables that the patterns of a syntax tree bind, with their
--- text, in source order.
-patternVariables :: (RWalk.Walkable tree) => tree -> [(Entity, Text)]
-patternVariables = variablesOfPatterns visitExpr
-  where
-    -- As in GHC, a variable of a pattern quote keeps its name with no
-    -- module.
-    visitExpr children expr =
-      case expr of
-        R.ETHPatQuote _ -> pure expr
-        _ -> children expr
-
-variablesOfPatterns :: (RWalk.Walkable tree) => (forall f. (Applicative f) => (R.Expr -> f R.Expr) -> R.Expr -> f R.Expr) -> tree -> [(Entity, Text)]
-variablesOfPatterns visitExpr = RWalk.runCollect (RWalk.walk (quoteLevel RWalk.idWalk {RWalk.walkPattern = visitPattern, RWalk.walkExpr = visitExpr}))
-  where
-    visitPattern children pattern' =
-      case pattern' of
-        R.PVar binder -> RWalk.collected (localBinder binder) *> children pattern'
-        R.PAs binder _ -> RWalk.collected (localBinder binder) *> children pattern'
-        _ -> children pattern'
-
--- | The entity and the text of a binder, if the binder is local.
-localBinder :: R.UnqualifiedName -> [(Entity, Text)]
-localBinder binder =
-  case R.resolvedBinderEntity binder of
-    Just entity@(EntityLocal _) -> [(entity, R.unqualifiedNameText binder)]
-    _ -> []
-
--- | The record fields that the constructors of a syntax tree declare. Two
--- constructors of a type can have the same field.
-fieldBinders :: (RWalk.Walkable syntax) => syntax -> [(Entity, Text)]
-fieldBinders syntax = Map.toList (Map.fromList (RWalk.runCollect (RWalk.walk (quoteLevel RWalk.idWalk {RWalk.walkDataConDecl = visit})) syntax))
-  where
-    visit children dataCon = RWalk.collected (concatMap localBinder (concatMap R.fieldNames (fields dataCon))) *> children dataCon
-    fields dataCon =
-      case dataCon of
-        R.RecordCon _ _ _ found -> found
-        R.GadtCon _ _ _ (R.GadtRecordBody found _) -> found
-        _ -> []
-
--- | Do not go into the splices of a quote. The body of a splice is code of
--- the level outside the quote. Thus, a binder in the body is not a binder of
--- the quote: a nested quote that uses it gets its value with @lift@. A
--- nested quote in the body finds its own binders.
-quoteLevel :: (Applicative f) => RWalk.Walk f -> RWalk.Walk f
-quoteLevel visitor =
-  visitor
-    { RWalk.walkExpr = \children expr ->
-        case expr of
-          R.ETHSplice _ -> pure expr
-          R.ETHTypedSplice _ -> pure expr
-          _ -> RWalk.walkExpr visitor children expr,
-      RWalk.walkPattern = \children pattern' ->
-        case pattern' of
-          R.PSplice _ -> pure pattern'
-          _ -> RWalk.walkPattern visitor children pattern',
-      RWalk.walkType = \children ty ->
-        case ty of
-          R.TSplice _ -> pure ty
-          _ -> RWalk.walkType visitor children ty,
-      RWalk.walkDecl = \children decl ->
-        case decl of
-          R.DeclSplice _ -> pure decl
-          _ -> RWalk.walkDecl visitor children decl
-    }
-
--- | The variable of the new expression that has the name from @newName@
--- of a binder.
-newNameVariable :: LocalId -> Expr
-newNameVariable local = EVar (mkName Nothing NameVarId (newNameVariableText local))
-
-newNameVariableText :: LocalId -> Text
-newNameVariableText local = "aihcQuoteName" <> T.pack (show (localIdUnique local))
-
--- | Get a name from @newName@ for each variable of the list, and
--- bind the names around the new expression of a quote:
--- @newName "x" >>= \variable -> rest@.
-withNewNames :: [(Entity, Text)] -> Expr -> Expr
-withNewNames named body = foldr bind body [(text, local) | (EntityLocal local, text) <- named]
-  where
-    bind (text, local) rest =
-      EApp
-        (EApp (EVar (mkName (Just quoteBaseAlias) NameVarSym ">>=")) (EParen (call "newName" [stringLiteral text])))
-        (EParen (ELambdaPats [PVar (mkUnqualifiedName NameVarId (newNameVariableText local))] rest))
 
 -- | The expression that builds the syntax tree of a resolved quote body.
 -- The set has the binders of the quote. The state has the splice bodies of
@@ -1246,7 +592,7 @@ quoted dynamic binders = go
         -- The value of a fractional literal is its source text, as a
         -- literal of the type @Rational@.
         R.EFloat _ value floatType source -> pure (literal (fractionalLiteralFunction floatType) (rationalExpression value source))
-        R.ECharHash _ char _ -> pure (literal "charPrimL" (EChar char (T.pack (show char))))
+        R.ECharHash _ char _ -> pure (literal "charPrimL" (EChar char (T.show char)))
         R.EStringHash _ string _ -> pure (literal "stringPrimL" (byteList string))
         R.EOverloadedLabel _ label _ -> pure (call "labelE" [stringLiteral label])
         -- Template Haskell keeps the name of an implicit parameter with no
@@ -1612,7 +958,7 @@ quotedDeclarationList dynamic outerBinders decls =
   QuotedDeclarations (map snd signatureVariables) . concat <$> mapM inScope (joinEquations declarationValue R.DeclValue decls)
   where
     inScope decl = do
-      let variables = [(name, "aihcQuoteHeadVar" <> T.pack (show index)) | (index, name) <- zip [0 :: Int ..] (Set.toList (headTypeVariables decl))]
+      let variables = [(name, "aihcQuoteHeadVar" <> T.show index) | (index, name) <- zip [0 :: Int ..] (Set.toList (headTypeVariables decl))]
           scoped = [variable | (signature, variable) <- signatureVariables, not (Set.disjoint signature (signedNames decl))]
           declBinders = mempty {quoteScopedTypeVariables = declarationTypeVariables decls decl, quoteTypeVariableNames = typeVariableScope (scoped <> variables)}
       map (\expression -> foldr bindFreshName expression variables) <$> quotedDeclaration dynamic (declBinders <> binders) decl
@@ -1623,7 +969,7 @@ quotedDeclarationList dynamic outerBinders decls =
         freeVariables
         [(names, name) | decl <- decls, Just (names, tyVars) <- [signatureForall decl], name <- tyVars]
     -- The names of the scopes around the group are different.
-    freeVariables = filter (`notElem` outerVariables) ["aihcQuoteSigVar" <> T.pack (show index) | index <- [0 :: Int ..]]
+    freeVariables = filter (`notElem` outerVariables) ["aihcQuoteSigVar" <> T.show index | index <- [0 :: Int ..]]
     outerVariables = [nameText name | EVar name <- Map.elems (quoteTypeVariableNames outerBinders)]
     signatureForall decl =
       case decl of
@@ -1666,14 +1012,6 @@ quotedDeclarationList dynamic outerBinders decls =
         R.TInfix _ name _ _ | Just entity@(EntityLocal _) <- R.resolvedNameEntity name -> [entity]
         _ -> []
 
--- | A type without the source spans at its head.
-withoutTypeSpan :: R.Type -> R.Type
-withoutTypeSpan ty =
-  case ty of
-    R.TSourceSpan _ inner -> withoutTypeSpan inner
-    R.TParen inner -> withoutTypeSpan inner
-    _ -> ty
-
 -- | The value binding of a declaration.
 declarationValue :: R.Decl -> Maybe R.ValueDecl
 declarationValue decl =
@@ -1682,111 +1020,6 @@ declarationValue decl =
     R.DeclError _ inner -> declarationValue inner
     R.DeclValue valueDecl -> Just valueDecl
     _ -> Nothing
-
--- | The type variables of the head of a class or an instance.
---
--- As in GHC, these variables get names from @newName@. The package
--- singletons-th makes its own variables with @newName "t"@. A variable @t@ of
--- the class with no unique number would then be a use of such a variable.
-headTypeVariables :: R.Decl -> Set Text
-headTypeVariables decl =
-  case decl of
-    R.DeclSourceSpan _ inner -> headTypeVariables inner
-    R.DeclError _ inner -> headTypeVariables inner
-    R.DeclClass classDecl -> Set.fromList (map R.tyVarBinderName (R.binderHeadParams (R.classDeclHead classDecl)))
-    R.DeclInstance instanceDecl -> foldMap typeVariables (R.instanceDeclHead instanceDecl : R.instanceDeclContext instanceDecl)
-    _ -> Set.empty
-
--- | The type variables that a declaration of a group can bring into scope
--- for the signatures in it. These are the variables of a class head or an
--- instance head, the variables of the explicit foralls of the signature of
--- the binding or of the methods, and the variables of the patterns in it.
-declarationTypeVariables :: [R.Decl] -> R.Decl -> Set Text
-declarationTypeVariables decls = go
-  where
-    go decl =
-      case decl of
-        R.DeclSourceSpan _ inner -> go inner
-        R.DeclError _ inner -> go inner
-        R.DeclValue valueDecl -> bodyTypeVariables valueDecl <> foldMap (signatureTypeVariables (valueBoundNames valueDecl)) decls
-        R.DeclClass classDecl -> Set.fromList (map R.tyVarBinderName (R.binderHeadParams (R.classDeclHead classDecl))) <> bodyTypeVariables decl <> foldMap forallTypeVariables (itemTypes decl)
-        R.DeclInstance instanceDecl -> typeVariables (R.instanceDeclHead instanceDecl) <> bodyTypeVariables decl <> foldMap forallTypeVariables (itemTypes decl)
-        _ -> Set.empty
-    signatureTypeVariables bound decl =
-      case decl of
-        R.DeclSourceSpan _ inner -> signatureTypeVariables bound inner
-        R.DeclError _ inner -> signatureTypeVariables bound inner
-        R.DeclTypeSig names ty | any ((`Set.member` bound) . R.unqualifiedNameText) names -> forallTypeVariables ty
-        _ -> Set.empty
-    itemTypes = RWalk.runCollect (RWalk.walk RWalk.idWalk {RWalk.walkClassDeclItem = visitClassItem, RWalk.walkInstanceDeclItem = visitInstanceItem})
-    visitClassItem children item =
-      case item of
-        R.ClassItemTypeSig _ ty -> item <$ RWalk.collected [ty]
-        _ -> children item
-    visitInstanceItem children item =
-      case item of
-        R.InstanceItemTypeSig _ ty -> item <$ RWalk.collected [ty]
-        _ -> children item
-    bodyTypeVariables :: (RWalk.Walkable syntax) => syntax -> Set Text
-    bodyTypeVariables = Set.fromList . RWalk.runCollect (RWalk.walk RWalk.idWalk {RWalk.walkPattern = visitPattern, RWalk.walkExpr = visitExpr})
-    visitPattern children pattern' = RWalk.collected (Set.toList (patternTypeVariables pattern')) *> children pattern'
-    visitExpr children expr =
-      case expr of
-        R.ETypeSig _ ty -> RWalk.collected (Set.toList (forallTypeVariables ty)) *> children expr
-        _ -> children expr
-    patternTypeVariables pattern' =
-      case pattern' of
-        R.PTypeSig _ ty -> typeVariables ty
-        R.PTypeSyntax _ ty -> typeVariables ty
-        R.PTypeBinder tyVarBinder -> Set.insert (R.tyVarBinderName tyVarBinder) (foldMap typeVariables (R.tyVarBinderKind tyVarBinder))
-        R.PCon _ types _ -> foldMap typeVariables types
-        R.PBuiltinCon _ types _ -> foldMap typeVariables types
-        _ -> Set.empty
-
--- | The names that a value binding binds.
-valueBoundNames :: R.ValueDecl -> Set Text
-valueBoundNames valueDecl =
-  case valueDecl of
-    R.FunctionBind name _ -> Set.singleton (R.unqualifiedNameText name)
-    R.PatternBind _ pattern' _ -> Set.fromList (RWalk.runCollect (RWalk.walk RWalk.idWalk {RWalk.walkPattern = visitBinder}) pattern')
-  where
-    visitBinder children pattern' =
-      case pattern' of
-        R.PVar binder -> pattern' <$ RWalk.collected [R.unqualifiedNameText binder]
-        R.PAs binder _ -> RWalk.collected [R.unqualifiedNameText binder] *> children pattern'
-        _ -> children pattern'
-
--- | The type variables that a type uses.
-typeVariables :: R.Type -> Set Text
-typeVariables = Set.fromList . RWalk.runCollect (RWalk.walk RWalk.idWalk {RWalk.walkType = visit})
-  where
-    visit children ty =
-      case ty of
-        R.TVar name -> ty <$ RWalk.collected [R.unqualifiedNameText name]
-        _ -> children ty
-
--- | The variables that the foralls of a type bind.
-forallTypeVariables :: R.Type -> Set Text
-forallTypeVariables = Set.fromList . RWalk.runCollect (RWalk.walk RWalk.idWalk {RWalk.walkType = visit})
-  where
-    visit children ty =
-      case ty of
-        R.TForall telescope _ -> RWalk.collected (map R.tyVarBinderName (R.forallTelescopeBinders telescope)) *> children ty
-        _ -> children ty
-
--- | The variables that a signature quantifies with no forall. A signature
--- with a splice has none here: the type of the splice can use a variable of
--- the signature by its occurrence name.
-implicitTypeVariables :: QuoteBinders -> R.Type -> [Text]
-implicitTypeVariables binders ty
-  | hasSplice = []
-  | otherwise = Set.toList (typeVariables ty `Set.difference` (forallTypeVariables ty <> quoteScopedTypeVariables binders))
-  where
-    hasSplice = or (RWalk.runCollect (RWalk.walk RWalk.idWalk {RWalk.walkType = visit}) ty)
-    visit children inner =
-      case inner of
-        R.TSplice _ -> inner <$ RWalk.collected [True]
-        _ -> children inner
 
 -- | The expressions that build the syntax tree of one declaration, with the
 -- binders that are in scope in it.
@@ -2199,7 +1432,7 @@ quotedDeclaration dynamic binders = declaration
     -- local @rev :: [a] -> [a] -> [a]@ in @singletons@ needs this: one type
     -- family gets the types of @l@ and of the arguments of @rev@.
     signatures names ty = do
-      let variables = [(name, "aihcQuoteTyVar" <> T.pack (show index)) | (index, name) <- zip [0 :: Int ..] (implicitTypeVariables binders ty)]
+      let variables = [(name, "aihcQuoteTyVar" <> T.show index) | (index, name) <- zip [0 :: Int ..] (implicitTypeVariables binders ty)]
       ty' <- quotedTypeIn (typeVariableScope variables) False dynamic binders ty
       pure [foldr bindFreshName (call "sigD" [binderName name, ty']) variables | name <- names]
     classItemValue item =
@@ -2266,118 +1499,6 @@ joinEquations view build = go
                in (matches : more, others)
         _ -> ([], items)
 
--- | The syntax tree of a literal pattern. When the flag is true, the
--- literal is negative. A literal of a sized primitive type, as @1#Int8@,
--- has no syntax tree in Template Haskell.
-patternLiteral :: Bool -> Literal -> Maybe Expr
-patternLiteral negative literal' =
-  case literal' of
-    LitSourceSpan _ inner -> patternLiteral negative inner
-    LitInt number TInteger _ -> Just (pattern' "integerL" (integer (sign number)))
-    LitInt number TIntHash _ -> Just (pattern' "intPrimL" (integer (sign number)))
-    LitInt number TWordHash _ | not negative -> Just (pattern' "wordPrimL" (integer number))
-    LitFloat value floatType source
-      | negative -> Just (pattern' (fractionalLiteralFunction floatType) (ENegate (rationalExpression value source)))
-      | otherwise -> Just (pattern' (fractionalLiteralFunction floatType) (rationalExpression value source))
-    LitChar char source | not negative -> Just (pattern' "charL" (EChar char source))
-    LitCharHash char _ | not negative -> Just (pattern' "charPrimL" (EChar char (T.pack (show char))))
-    LitString string _ | not negative -> Just (pattern' "stringL" (stringLiteral string))
-    LitStringHash string _ | not negative -> Just (pattern' "stringPrimL" (byteList string))
-    _ -> Nothing
-  where
-    sign number = if negative then negate number else number
-    pattern' constructor value = call "litP" [call constructor [value]]
-
--- | The function of the library that makes a literal of a fractional
--- type.
-fractionalLiteralFunction :: FloatType -> Text
-fractionalLiteralFunction floatType =
-  case floatType of
-    TFractional -> "rationalL"
-    TFloatHash -> "floatPrimL"
-    TDoubleHash -> "doublePrimL"
-
--- | An expression of the type @Rational@ with the value of a fractional
--- literal. The source text of the literal has the exact value, with no
--- suffix of a primitive literal.
-rationalExpression :: FloatValue -> Text -> Expr
-rationalExpression value source = EFloat value TFractional (T.dropWhileEnd (== '#') source)
-
--- | The list of the bytes of a primitive string literal. The literal has
--- one character for each byte.
-byteList :: Text -> Expr
-byteList = EList . map (integer . toInteger . fromEnum) . T.unpack
-
--- | A non-empty list, as @NonEmpty@ of the base library.
-nonEmpty :: [Expr] -> Expr
-nonEmpty items =
-  case items of
-    first : rest -> EInfix first (mkName (Just quoteBaseAlias) NameConSym ":|") (EList rest)
-    [] -> EList []
-
--- | The Template Haskell name of a built-in data constructor of a
--- pattern, as 'builtinDataName' gives it.
-builtinConstructorName :: BuiltinCon -> Maybe Expr
-builtinConstructorName builtin =
-  case builtin of
-    BuiltinTuple Boxed size | size /= 1 -> Just (call "tupleDataName" [integer (toInteger size)])
-    BuiltinList -> Just (call "mkNameG_d" (map stringLiteral ["ghc-prim", "GHC.Types", "[]"]))
-    BuiltinCons -> Just (call "mkNameG_d" (map stringLiteral ["ghc-prim", "GHC.Types", ":"]))
-    _ -> Nothing
-
--- | The Template Haskell name of a top-level term.
-globalName :: Name -> GlobalName -> Expr
-globalName name = globalNameOfType (nameType name)
-
--- | The Template Haskell name of a top-level term of a resolved name.
-resolvedGlobalName :: R.Name -> GlobalName -> Expr
-resolvedGlobalName name = globalNameOfType (R.nameType name)
-
-globalNameOfType :: NameType -> GlobalName -> Expr
-globalNameOfType nameType' global =
-  call (if isConstructorType nameType' then "mkNameG_d" else "mkNameG_v") (globalNameParts global)
-
--- | The package, the module, and the text of a top-level name, as the
--- arguments of the functions that make a bound Template Haskell name.
-globalNameParts :: GlobalName -> [Expr]
-globalNameParts global =
-  map stringLiteral [packageIdText (globalNamePackage global), globalNameModule global, globalNameText global]
-
--- | Whether a name is a variable with no qualifier in the set of names. A
--- binder around a splice can bind such a variable.
-isDynamicName :: Set Text -> Name -> Bool
-isDynamicName dynamic name =
-  isNothing (nameQualifier name) && not (isConstructorType (nameType name)) && nameText name `Set.member` dynamic
-
--- | Whether a resolved name is a variable with no qualifier in the set of
--- names, as 'isDynamicName' tells for a parsed name.
-isDynamicResolvedName :: Set Text -> R.Name -> Bool
-isDynamicResolvedName dynamic name =
-  isNothing (R.nameQualifier name) && not (isConstructorType (R.nameType name)) && R.nameText name `Set.member` dynamic
-
--- | The Template Haskell name of a variable that the quote binds.
-dynamicName :: Text -> Expr
-dynamicName text = call "mkName" [stringLiteral text]
-
-builder :: NameType -> Text
-builder nameType'
-  | isConstructorType nameType' = "conE"
-  | otherwise = "varE"
-
-isConstructorType :: NameType -> Bool
-isConstructorType nameType' = nameType' `elem` [NameConId, NameConSym]
-
-literal :: Text -> Expr -> Expr
-literal constructor value = call "litE" [call constructor [value]]
-
-integer :: Integer -> Expr
-integer number
-  | number < 0 = ENegate (EInt (negate number) TInteger (T.pack (show (negate number))))
-  | otherwise = EInt number TInteger (T.pack (show number))
-
-stringLiteral :: Text -> Expr
-stringLiteral string = EString string (T.pack (show (T.unpack string)))
-
 -- | The monad of the change of a quote body. The state has the parsed
 -- splice bodies of the quote. A construct outside the subset gives a
 -- description of the construct for the message of 'unsupportedQuote'.
@@ -2386,28 +1507,3 @@ type QuoteM = StateT [Expr] (Either Text)
 -- | Stop the change of a quote at a construct outside the subset.
 notInSubset :: Text -> QuoteM value
 notInSubset = lift . Left
-
--- | The name of the constructor of a syntax tree, for a message.
-constructorText :: (Show syntax) => syntax -> Text
-constructorText = T.pack . takeWhile (not . isSpace) . dropWhile (== '(') . show
-
--- | An application of a function of the Template Haskell library.
-call :: Text -> [Expr] -> Expr
-call function = foldl EApp (library function)
-
-library :: Text -> Expr
-library function = EVar (mkName (Just quoteAlias) NameVarId function)
-
--- | A data constructor of @Maybe@.
-maybeConstructor :: Text -> Expr
-maybeConstructor name = EVar (mkName (Just quoteMaybeAlias) NameConId name)
-
--- | A data constructor of the Template Haskell library.
-libraryConstructor :: Text -> Expr
-libraryConstructor name = EVar (mkName (Just quoteAlias) NameConId name)
-
-withoutAnnotations :: R.Expr -> R.Expr
-withoutAnnotations expr =
-  case expr of
-    R.ESourceSpan _ inner -> withoutAnnotations inner
-    _ -> expr

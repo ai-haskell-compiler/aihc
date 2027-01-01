@@ -122,9 +122,9 @@ renderMix :: FilePath -> CoverageModule -> Text
 renderMix path coverage =
   T.concat
     [ "Mix ",
-      T.pack (show path),
+      T.show path,
       " 1970-01-01 00:00:00 UTC ",
-      T.pack (show (coverageHash coverage)),
+      T.show (coverageHash coverage),
       " 8 ",
       renderEntries (coverageBoxes coverage),
       "\n"
@@ -136,24 +136,24 @@ renderEntries boxes = "[" <> T.intercalate "," (map entry boxes) <> "]"
     entry box =
       T.concat
         [ "(",
-          T.pack (show (boxStartLine box)),
+          T.show (boxStartLine box),
           ":",
-          T.pack (show (boxStartColumn box)),
+          T.show (boxStartColumn box),
           "-",
-          T.pack (show (boxEndLine box)),
+          T.show (boxEndLine box),
           ":",
-          T.pack (show (boxEndColumn box)),
+          T.show (boxEndColumn box),
           ",",
           label (boxLabel box),
           ")"
         ]
     label boxLabel' =
       case boxLabel' of
-        ExpBox alternative -> "ExpBox " <> T.pack (show alternative)
+        ExpBox alternative -> "ExpBox " <> T.show alternative
         TopLevelBox names -> "TopLevelBox " <> names' names
         LocalBox names -> "LocalBox " <> names' names
-        BinBox kind result -> "BinBox " <> T.pack (show kind) <> " " <> T.pack (show result)
-    names' names = T.pack (show (map T.unpack names))
+        BinBox kind result -> "BinBox " <> T.show kind <> " " <> T.show result
+    names' names = T.show (map T.unpack names)
 
 -- | The file of the @.mix@ data of a module, as the @hpc@ tool finds it in
 -- its @--hpcdir@ directory.

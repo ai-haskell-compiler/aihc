@@ -542,7 +542,7 @@ data FloatState = FloatState
 freshFloatName :: Name -> State FloatState Name
 freshFloatName owner = do
   st <- get
-  let candidate index = owner {nameText = nameText owner <> "$error$" <> T.pack (show index), nameSort = SortValue}
+  let candidate index = owner {nameText = nameText owner <> "$error$" <> T.show index, nameSort = SortValue}
       name = candidate (until (\index -> Set.notMember (candidate index) (floatNames st)) (+ 1) (0 :: Int))
   put st {floatNames = Set.insert name (floatNames st)}
   pure name

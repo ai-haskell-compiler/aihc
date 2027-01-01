@@ -96,13 +96,13 @@ packageStampKey context modules runtimes = do
     local <- fileState (packageStampPath root)
     digests <- fileState (packageDigestsPath root)
     identity <- maybe (pure "") (const (knownFileDigest (stampRootsDigests (taskStampRoots context)) (packageStampPath root))) local
-    pure (T.intercalate " " [packageIdText package, T.pack (takeFileName root), identity, T.pack (show digests), Map.findWithDefault "" package foreignCode])
+    pure (T.intercalate " " [packageIdText package, T.pack (takeFileName root), identity, T.show digests, Map.findWithDefault "" package foreignCode])
   pure . T.pack . stableHash $
     map
       TE.encodeUtf8
       ( [ taskFrontendOptionsKey context,
           taskBackendOptionsKey context,
-          T.pack (show (compileNoCode config, compileModuleInterfaces config, taskWarnings context)),
+          T.show (compileNoCode config, compileModuleInterfaces config, taskWarnings context),
           packageIdText own,
           modules
         ]

@@ -220,12 +220,12 @@ passName pass =
     PassSuperSpecialise -> "super-specialise"
     PassTopSpecialise -> "specialise top"
     PassSpecialise -> "specialise"
-    PassCallPatterns phase _ -> "call patterns [" <> T.pack (show phase) <> "]"
+    PassCallPatterns phase _ -> "call patterns [" <> T.show phase <> "]"
     PassRecursivePatterns -> "recursive patterns"
     PassEtaExpand -> "eta expand"
     PassStripImported -> "strip imported"
-    PassInline policy _ phase -> "inline " <> policyName policy <> " [" <> T.pack (show phase) <> "]"
-    PassSimplify phase -> "simplify [" <> T.pack (show phase) <> "]"
+    PassInline policy _ phase -> "inline " <> policyName policy <> " [" <> T.show phase <> "]"
+    PassSimplify phase -> "simplify [" <> T.show phase <> "]"
 
 -- | The stable unfolding of each @INLINE@ value. Only the inliner reads
 -- them. A site of such a value gets a copy of the unfolding, while the
@@ -323,7 +323,7 @@ runPassWith offers env pass state@(PassState program unfoldings known) =
                   { reportPass = passName pass,
                     reportBefore = fromMaybe (programSize primPackage program) known,
                     reportAfter = after,
-                    reportDetail = T.intercalate ", " [T.pack (show n) <> " " <> what | (n, what) <- counts],
+                    reportDetail = T.intercalate ", " [T.show n <> " " <> what | (n, what) <- counts],
                     reportPhase = passPhase pass,
                     reportRemarks = remarks
                   }

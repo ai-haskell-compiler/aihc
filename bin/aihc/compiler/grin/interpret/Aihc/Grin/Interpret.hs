@@ -373,7 +373,7 @@ interpretProgramBindingWith enterValue streams name program = withMachine stream
       pure $
         case renderResult of
           Right rendered -> Left (InterpretRaisedException rendered)
-          Left _ -> Left (InterpretRaisedException (T.pack (show exception)))
+          Left _ -> Left (InterpretRaisedException (T.show exception))
   where
     action = do
       globals <- getsMachine machineGlobals
@@ -3090,7 +3090,7 @@ callForeign foreignCall arguments
   | symbol == "aihc_io_raise_error",
     [errorValue] <- arguments = do
       errorNumber <- expectForeignInt symbol errorValue
-      throwInterpret (InterpretRaisedException (T.pack (show errorNumber)))
+      throwInterpret (InterpretRaisedException (T.show errorNumber))
   | symbol == "aihc_io_take_result",
     [request] <- arguments =
       (: []) <$> takeIOResult symbol request
@@ -3527,7 +3527,7 @@ renderRawValueM value = do
   exposed <- exposeWhnfValue value
   case exposed of
     RuntimeLit literal -> pure (renderLiteral literal)
-    RuntimeAddress address -> pure (T.pack (show address))
+    RuntimeAddress address -> pure (T.show address)
     RuntimeArray {} -> pure "<array>"
     RuntimeIOHandle {} -> pure "<io-handle>"
     RuntimeByteArray {} -> pure "<byte-array>"
@@ -3578,15 +3578,15 @@ exposeWhnfValue value = do
 renderLiteral :: GrinLiteral -> Text
 renderLiteral literal =
   case literal of
-    GrinLitInt _ value -> T.pack (show value)
-    GrinLitChar _ value -> T.pack (show value) <> "#"
-    GrinLitAddr value -> T.pack (show (map (Char.chr . fromIntegral) (BS.unpack value))) <> "#"
+    GrinLitInt _ value -> T.show value
+    GrinLitChar _ value -> T.show value <> "#"
+    GrinLitAddr value -> T.show (map (Char.chr . fromIntegral) (BS.unpack value)) <> "#"
 
 renderBoxedChar :: RuntimeValue -> EvalM Text
 renderBoxedChar value = do
   forced <- forceValue value
   case forced of
-    RuntimeLit (GrinLitChar _ charValue) -> pure (T.pack (show charValue))
+    RuntimeLit (GrinLitChar _ charValue) -> pure (T.show charValue)
     other -> throwInterpret (InterpretPrimitiveTypeError "C#" other)
 
 -- | Whether a constructor prints as a tuple. A boxed tuple carries its source
@@ -3595,7 +3595,7 @@ isTupleConstructor :: Text -> Int -> Bool
 isTupleConstructor name arity =
   arity >= 2
     && ( name == "(" <> T.replicate (arity - 1) "," <> ")"
-           || name == "Tuple" <> T.pack (show arity) <> "#"
+           || name == "Tuple" <> T.show arity <> "#"
        )
 
 -- | The name to show for one constructor. A tag names its package and its

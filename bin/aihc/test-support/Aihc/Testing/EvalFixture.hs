@@ -433,7 +433,7 @@ parseInputs tc = do
     (moduleName, textBefore) =
       case reverse (evalCaseModules tc) of
         [] -> (expressionName, "")
-        input : _ -> (T.unpack (T.takeWhile (/= '\n') input), input <> "\n{-# LINE 1 " <> T.pack (show expressionName) <> " #-}\n")
+        input : _ -> (T.unpack (T.takeWhile (/= '\n') input), input <> "\n{-# LINE 1 " <> T.show expressionName <> " #-}\n")
     parseOneExpr input =
       case parseExpr (config expressionName) input of
         ParseOk expr -> Right expr

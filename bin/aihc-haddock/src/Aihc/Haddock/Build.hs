@@ -82,7 +82,7 @@ buildModuleDoc input =
       moduleDocSections = sections,
       moduleDocInstances = reverse (stInstances finalState),
       moduleDocNamedChunks = chunks,
-      moduleDocExtensions = map (T.pack . show) (buildExtensions input),
+      moduleDocExtensions = map T.show (buildExtensions input),
       moduleDocDiagnostics = buildDiagnostics input <> reverse (stDiagnostics finalState) <> unattached
     }
   where
@@ -218,7 +218,7 @@ startColumn msp = do
 renderSpanStart :: ModuleSource -> Maybe SourceSpan -> Text
 renderSpanStart source msp =
   case msp >>= spanLocation source of
-    Just at -> T.pack (show (Source.locationStartLine at)) <> ":" <> T.pack (show (Source.locationStartCol at))
+    Just at -> T.show (Source.locationStartLine at) <> ":" <> T.show (Source.locationStartCol at)
     Nothing -> "<unknown>"
 
 -- Module header ----------------------------------------------------------------
@@ -400,7 +400,7 @@ buildTopDecl decl = do
     DeclClass classDecl -> classDeclDoc msp col loc classDecl
     DeclInstance instanceDecl -> do
       (doc, ()) <- documented 0 msp (pure ())
-      let overlap = listToMaybe [T.pack (show o) | PragmaInstanceOverlap o <- map pragmaType (instanceDeclPragmas instanceDecl)]
+      let overlap = listToMaybe [T.show o | PragmaInstanceOverlap o <- map pragmaType (instanceDeclPragmas instanceDecl)]
       recordInstance
         InstanceDoc
           { instanceClass = fromMaybe "?" (typeHeadName (instanceDeclHead instanceDecl)),

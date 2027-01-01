@@ -431,7 +431,7 @@ exprKey self = go
         GrinCatch rep action handler state -> node 27 [pure (KeyRep rep), valueKey action, valueKey handler, values state]
         -- A foreign call has no order. Its printed form identifies it, and
         -- foreign calls are rare.
-        GrinForeignCallExpr call arguments -> node 28 [pure (KeyText (T.pack (show call))), values arguments]
+        GrinForeignCallExpr call arguments -> node 28 [pure (KeyText (T.show call)), values arguments]
     alternativeKey (GrinAlt con binders rhs) = node 0 [altConKey con, vars binders, go rhs]
     altConKey con =
       case con of

@@ -27,6 +27,7 @@ module Aihc.Th.Flatten
     spliceResultTypes,
     signSpliceResults,
     plainStars,
+    bindGroupNames,
     exactNames,
     HiddenName (..),
     hiddenNames,
@@ -40,7 +41,10 @@ where
 import Aihc.Parser.Instances.Data ()
 import Aihc.Parser.Pretty ()
 import Aihc.Parser.Syntax
-import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace (..), decodeExactText, exactNameText)
+import Aihc.Resolve.Syntax qualified as Resolved
+import Aihc.Resolve.Syntax.Traverse (collected, runCollect)
+import Aihc.Resolve.Syntax.Traverse qualified as ResolvedWalk
+import Aihc.Resolve.Types (Entity (EntityGlobal), GlobalName (..), PackageId (..), ResolutionNamespace (..), ResolutionResult (..), Resolved (..), decodeExactText, exactNameText)
 import Aihc.Tc.Annotations (TcOccurrence (..))
 import Aihc.Tc.Syntax qualified as Tc
 import Aihc.Tc.Syntax.Traverse qualified as TcWalk
@@ -49,8 +53,8 @@ import Aihc.Th.Convert (typeResultFromTree)
 import Aihc.Th.Quote (moduleHasQuote, qualifiedImport, quoteImports)
 import Aihc.Th.Reify (typeTree)
 import Aihc.Th.Scope (ScopeWalk (..), bindOccurrences, declBinders, valueBinders, walkScope)
-import Aihc.Th.Walk (gmapQ, gmapT)
-import Control.Monad.Trans.State.Strict (State, execState, get, put)
+import Aihc.Th.Walk (gmapM, gmapQ, gmapT)
+import Control.Monad.Trans.State.Strict (State, evalState, execState, get, put)
 import Data.Char (isDigit)
 import Data.Data (Data)
 import Data.Functor.Identity (Identity (..))
@@ -433,6 +437,79 @@ plainStars prim modu
         _ -> gmapT nameStars value
     kindType = GlobalName {globalNameText = "Type", globalNamePackage = prim, globalNameModule = "GHC.Types", globalNameNamespace = ResolutionNamespaceType}
 
+-- | Bind the names that the declaration groups of a module keep apart. A
+-- top-level splice divides the declarations into groups, and a declaration
+-- does not see the groups below it. The flat text has no splices, thus it
+-- has only one group. There, a declaration of a lower group can make an
+-- imported name ambiguous, or can hide a constructor in a type. Such a name
+-- gets its definition, and 'flattenModule' then writes it with its module.
+--
+-- The first argument resolves the module with the given starts of the
+-- declaration groups. The function resolves the module with its groups and
+-- with one group, and it compares the two results of each name. Thus it
+-- does not need the rules for the scope of a local variable. An error in
+-- the second result is also a difference.
+--
+-- The resolver finds the field of a record pattern or of a record
+-- construction through its constructor. Thus a lower declaration does not
+-- make such a field ambiguous, and it keeps its plain name.
+bindGroupNames :: ([Int] -> Module -> [Resolved.Module]) -> [Int] -> Module -> Module
+bindGroupNames _ [] modu = modu
+bindGroupNames resolve starts modu
+  | Map.null changed = modu
+  | otherwise = modu {moduleDecls = plainPuns (numberNames bound (moduleDecls modu))}
+  where
+    numbered = modu {moduleDecls = numberNames (\number name -> name {nameSourceSpan = numberSpan number}) (moduleDecls modu)}
+    changed = Map.differenceWith (\own whole -> if own == whole then Nothing else Just own) (globals starts) (globals [])
+    bound number name =
+      case Map.lookup number changed of
+        Just global -> name {nameQualifier = Nothing, nameText = exactNameText global}
+        Nothing -> name
+    -- The resolver keeps the span of each name, thus the span can hold the
+    -- number of the name. The span is empty, and no syntax has such a span.
+    numberSpan number = SourceSpan number number
+    globals groupStarts =
+      Map.fromList
+        [ (number, global)
+        | (SourceSpan number end, global) <- runCollect (ResolvedWalk.walk ResolvedWalk.idWalk {ResolvedWalk.walkName = collectName}) (concatMap Resolved.moduleDecls (resolve groupStarts numbered)),
+          number == end
+        ]
+    collectName children name =
+      children name
+        <* collected
+          [ (Resolved.nameSourceSpan name, global)
+          | Just (ResolutionOk resolved) <- [Resolved.nameResolution name],
+            EntityGlobal global <- [resolutionTarget resolved]
+          ]
+
+-- | Change each 'Name' of a syntax tree. The function gets the number of the
+-- name in the order of the tree, from 1.
+numberNames :: (Data syntax) => (Int -> Name -> Name) -> syntax -> syntax
+numberNames change syntax = evalState (go syntax) 1
+  where
+    go :: forall value. (Data value) => value -> State Int value
+    go value =
+      case eqT @value @Name of
+        Just Refl -> do
+          number <- get
+          put (number + 1)
+          pure (change number value)
+        Nothing -> gmapM go value
+
+-- | Write a record pun @r {x}@ as @r {x = x}@ when the field is bound to its
+-- package and its module. The variable then keeps its name.
+plainPuns :: (Data syntax) => syntax -> syntax
+plainPuns = go
+  where
+    go :: forall value. (Data value) => value -> value
+    go value
+      | Just Refl <- eqT @value @(RecordField Expr) = plain (gmapT go value)
+      | Just Refl <- eqT @value @(RecordField Pattern) = plain (gmapT go value)
+      | otherwise = gmapT go value
+    plain field
+      | isJust (decodeExactText (nameText (recordFieldName field))) = field {recordFieldPun = False}
+      | otherwise = field
+
 -- | True when a type or the head of a declaration has the operator @*@
 -- without a qualifier. An expression can always have this operator.
 hasStarOperator :: (Data syntax) => syntax -> Bool
@@ -683,7 +760,7 @@ uniqueRenames modu =
     fresh :: (Text, (Text, Text, Text)) -> State (Set Text, Map Text Text) ()
     fresh (text, (base, hashes, _)) = do
       (used, known) <- get
-      let candidate number = base <> "_" <> T.pack (show number) <> hashes
+      let candidate number = base <> "_" <> T.show number <> hashes
           pick number
             | candidate number `Set.member` used = pick (number + 1)
             | otherwise = candidate number

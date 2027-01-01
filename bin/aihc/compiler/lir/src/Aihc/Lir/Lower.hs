@@ -135,7 +135,7 @@ lowerEntry = lowerEntryFor IndirectEntries
 
 lowerEntryFor :: EntryCalls -> LowerTarget -> Bool -> [Text] -> Either LowerError Module
 lowerEntryFor calls target profileCostCentres runtimeOptions = do
-  gcProgram <- either (Left . LowerCpsError . T.pack . show) Right entryGcProgram
+  gcProgram <- either (Left . LowerCpsError . T.show) Right entryGcProgram
   lowerProgramWithEntry calls LowerOptions {lowerUnitKind = ExecutableUnit, lowerExposeFunctions = False, lowerTarget = target, lowerSettings = defaultModuleSettings {moduleProfileCostCentres = profileCostCentres, moduleCopyContinuations = False}} runtimeOptions gcProgram
 
 lowerProgramWith :: LowerOptions -> GcGrinProgram -> Either LowerError Module

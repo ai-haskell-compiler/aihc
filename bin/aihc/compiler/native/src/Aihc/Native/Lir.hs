@@ -2009,6 +2009,15 @@ compileTerminator backend ctx next fused terminator =
             then pure (labelOf (switchCaseTarget switchCase))
             else freshLabel "case"
         pure (switchCase, label, moves)
+      let bodies =
+            concat
+              [ nbLabel backend label : moves <> [nbJump backend (labelOf (switchCaseTarget switchCase))]
+              | (switchCase, label, moves) <- edges,
+                not (null moves)
+              ]
+          -- The moves of the cases come between the fallback edge and the
+          -- next block. Then the edge needs its jump.
+          branchToFallback target = [nbJump backend (labelOf target) | not (isNext target && null bodies)]
       -- The tests go to the no-match label when no case matches. It is the
       -- fallback block itself when the edge to it moves no value.
       (noMatch, fallbackLines) <-
@@ -2016,20 +2025,14 @@ compileTerminator backend ctx next fused terminator =
           Just target -> do
             moves <- blockArgumentMoves backend ctx target
             if null moves
-              then pure (labelOf target, branchTo target)
+              then pure (labelOf target, branchToFallback target)
               else do
                 label <- freshLabel "switch_default"
-                pure (label, nbLabel backend label : moves <> branchTo target)
+                pure (label, nbLabel backend label : moves <> branchToFallback target)
           Nothing -> do
             stub <- trapLabel "switch without a matching case"
             pure (stub, [nbJump backend stub])
       checks <- switchChecks backend ctx ty register noMatch [(canonicalInteger ty (resolvedSwitchCaseValue switchCase), label) | (switchCase, label, _) <- edges]
-      let bodies =
-            concat
-              [ nbLabel backend label : moves <> [nbJump backend (labelOf (switchCaseTarget switchCase))]
-              | (switchCase, label, moves) <- edges,
-                not (null moves)
-              ]
       pure (loads <> checks <> fallbackLines <> bodies)
     Return values -> do
       when (length values > length (nbResultRegisters backend)) $ unsupported backend "return of more than eight values"
