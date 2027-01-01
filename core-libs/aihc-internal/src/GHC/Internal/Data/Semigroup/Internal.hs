@@ -38,6 +38,8 @@ class Semigroup a where
   -- The number must be positive.
   stimes :: (Integral b) => b -> a -> a
 
+  {-# MINIMAL (<>) | sconcat #-}
+  left <> right = sconcat (left :| [right])
   sconcat (value :| values) = sconcatList value values
   stimes = stimesDefault
 
@@ -53,6 +55,8 @@ class (Semigroup a) => Monoid a where
   -- | Combine a list of values with '<>'. An empty list gives 'mempty'.
   mconcat :: [a] -> a
 
+  {-# MINIMAL mempty | mconcat #-}
+  mempty = mconcat []
   mappend = (<>)
   mconcat = foldMonoid
 
