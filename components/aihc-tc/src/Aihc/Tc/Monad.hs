@@ -185,6 +185,7 @@ module Aihc.Tc.Monad
     lookupSearchRules,
     recordSearchRules,
     GivenClosure (..),
+    ClosureReductions (..),
     lookupGivenClosure,
     lookupGivenNormalRules,
     lookupHeadReduction,
@@ -213,10 +214,14 @@ module Aihc.Tc.Monad
     recordFailedGivenProof,
     lookupGivenRewrites,
     recordGivenRewrites,
-    lookupGivenEqualities,
+    GivenSet (..),
+    GivenSearch (..),
+    numberGivens,
+    lookupGivenSet,
+    lookupLargestGivenSubset,
+    recordGivenSet,
     lookupGivenParts,
     recordGivenParts,
-    recordGivenEqualities,
     recordFailedDict,
     clearFailedDicts,
     recordReductionOverflow,
@@ -328,7 +333,7 @@ import Aihc.Tc.Error
 import Aihc.Tc.Evidence
 import Aihc.Tc.FamilyOverlap (FamilyInstance, FamilyInstanceIndex)
 import Aihc.Tc.Interface (FactEnv, ModuleOrigin, TcInterface (..), factEnvExtra, emptyFactEnv, termKeysNamed, factEnvClass, factEnvClasses, factEnvDataType, factEnvDataTypes, factEnvFamilyInstances, factEnvFamilyPairs, factEnvInstancesOfModule, factEnvModuleDataTypes, factEnvPatSyn, factEnvPatSyns, factEnvTerm, factEnvTermPackages, factEnvTyCon, factEnvKindPolymorphicTyCon, factEnvTyCons, factEnvTypeFamily, factEnvTypeSynonym)
-import Aihc.Tc.Solve.ProofGraph (Components, ProofGraph)
+import Aihc.Tc.Solve.ProofGraph (Components, ProofGraph, VertexKeys)
 import Aihc.Tc.Syntax (Name (..), SourceSpan, TupleFlavor (..), UnqualifiedName (..), binderResolved, nameText, termResolved, typeResolved, unqualifiedNameText)
 import Aihc.Tc.TypeScheme (equivalentTypeSchemes)
 import Aihc.Tc.Types
@@ -959,11 +964,11 @@ data TcTables = TcTables
     -- subterms of the givens, by the given equalities and the subterm.
     -- No key has meta variables. See 'lookupGivenReductions'.
     tcsGivenReductions :: !(MonoidMap [(TcType, TcType, Coercion)] (Map (Exact TcType) [(TcType, TcType, Coercion)])),
-    -- | The congruence closure of the given equalities alone, with the
-    -- family reductions of their subterms, by the given equalities. Each
-    -- value is a 'GivenClosure'. No key has meta variables. See
+    -- | The congruence closure of the given equalities alone, by the given
+    -- equalities. The key tells whether the closure has the family
+    -- reductions of the subterms. No key has meta variables. See
     -- 'lookupGivenClosure'.
-    tcsGivenClosures :: !(Map [(TcType, TcType, Coercion)] GivenClosure),
+    tcsGivenClosures :: !(Map (ClosureReductions, [(TcType, TcType, Coercion)]) GivenClosure),
     -- | The normal form rules of the given equalities, by the equalities.
     -- See 'lookupGivenNormalRules'.
     tcsGivenNormalRules :: !(Map [(TcType, TcType, Coercion)] (Maybe [(TcType, TcType, Coercion)])),
@@ -1008,13 +1013,18 @@ data TcTables = TcTables
     -- of each given equality, then the two sides of the wanted, all
     -- zonked. See 'isFailedGivenProof'.
     tcsFailedGivenProofs :: !(Set (Exact [TcType])),
+    -- | The set of each list of givens that the solver used before in the
+    -- current declaration. See 'numberGivens'.
+    tcsGivenLists :: !(Map (Exact [Pred]) IntSet),
+    -- | The number of each given in 'tcsGivenLists'.
+    tcsGivenNumbers :: !(Map (Exact Pred) Int),
     -- | The rewrites of 'Aihc.Tc.Solve.Equality.givenRewrites' in the
-    -- current declaration, by the givens. No key has meta variables. See
+    -- current declaration, by the set of the givens. See
     -- 'lookupGivenRewrites'.
-    tcsGivenRewrites :: !(Map (Exact [Pred]) [(TcType, TcType)]),
-    -- | The equalities of the givens that the solver found before in the
-    -- current declaration. See 'lookupGivenEqualities'.
-    tcsGivenEqualities :: !(Map (Exact [Pred]) [(TcType, TcType, Coercion)]),
+    tcsGivenRewrites :: !(Map IntSet [(TcType, TcType)]),
+    -- | The equalities of each set of givens that the solver found before in
+    -- the current declaration. See 'lookupGivenSet'.
+    tcsGivenSets :: !(Map IntSet GivenSet),
     -- | The equalities and the stuck constraints that each given alone
     -- gives. See 'lookupGivenParts'.
     tcsGivenParts :: !(Map (Exact Pred) ([(TcType, TcType, Coercion)], [(TcType, EvTerm)]))
@@ -1175,8 +1185,10 @@ initTcState =
             tcsKindArgumentsRecords = Map.empty,
             tcsFailedDicts = Set.empty,
             tcsFailedGivenProofs = Set.empty,
+            tcsGivenLists = Map.empty,
+            tcsGivenNumbers = Map.empty,
             tcsGivenRewrites = Map.empty,
-            tcsGivenEqualities = Map.empty,
+            tcsGivenSets = Map.empty,
             tcsGivenParts = Map.empty
           },
       tcsDeclarations =
@@ -1517,7 +1529,7 @@ depthLimitHitsUsed = getsTables ((>= depthLimitHits) . tcsDepthLimitHits)
 -- dictionaries, the given reductions, the failed given proofs, and the
 -- given rewrites of an earlier declaration.
 resetFunDepFuel :: TcM ()
-resetFunDepFuel = modifyTables (\s -> s {tcsFunDepFuel = funDepFuel, tcsInjectivityOrigins = IntMap.empty, tcsInjectivityUses = IntMap.empty, tcsReductionOverflow = [], tcsSolvedDicts = Map.empty, tcsGivenReductions = MonoidMap.empty, tcsGivenClosures = Map.empty, tcsGivenNormalRules = Map.empty, tcsSearchRules = Map.empty, tcsFailedGivenProofs = Set.empty, tcsGivenRewrites = Map.empty, tcsGivenEqualities = Map.empty, tcsGivenParts = Map.empty, tcsHeadReductions = Map.empty, tcsPlainSuperClasses = Map.empty, tcsReachesFunDep = Map.empty})
+resetFunDepFuel = modifyTables (\s -> s {tcsFunDepFuel = funDepFuel, tcsInjectivityOrigins = IntMap.empty, tcsInjectivityUses = IntMap.empty, tcsReductionOverflow = [], tcsSolvedDicts = Map.empty, tcsGivenReductions = MonoidMap.empty, tcsGivenClosures = Map.empty, tcsGivenNormalRules = Map.empty, tcsSearchRules = Map.empty, tcsFailedGivenProofs = Set.empty, tcsGivenLists = Map.empty, tcsGivenNumbers = Map.empty, tcsGivenRewrites = Map.empty, tcsGivenSets = Map.empty, tcsGivenParts = Map.empty, tcsHeadReductions = Map.empty, tcsPlainSuperClasses = Map.empty, tcsReachesFunDep = Map.empty})
 
 -- | The family reductions of subterms that the congruence solver found
 -- before with the same given equalities. The solver proves many wanteds
@@ -1685,25 +1697,34 @@ recordKindArgumentsRecord :: TcType -> TcType -> TcM ()
 recordKindArgumentsRecord ty result =
   modifyTables (\s -> s {tcsKindArgumentsRecords = Map.insert (Exact ty) result (tcsKindArgumentsRecords s)})
 
--- | The congruence closure of the given equalities alone: the closed
--- graph and its components.
+-- | The congruence closure of the given equalities alone: the closed graph,
+-- its components, and the tables that add the subterms of a wanted to it.
 data GivenClosure = GivenClosure
   { givenClosureGraph :: !ProofGraph,
-    givenClosureComponents :: !Components
+    givenClosureComponents :: !Components,
+    -- | The types that the closure compared.
+    givenClosureVertices :: ![TcType],
+    -- | The vertices by the constructor and the roots of their parts. Only
+    -- vertices with an equal key can be congruent.
+    givenClosureKeys :: VertexKeys
   }
   deriving (Show)
+
+-- | Whether a closure has the family reductions of the subterms.
+data ClosureReductions = WithoutReductions | WithReductions
+  deriving (Eq, Ord, Show)
 
 -- | The congruence closure of the given equalities that the congruence
 -- solver made before in the current declaration. The solver proves many
 -- wanteds from one set of givens. The closure of the givens alone is the
 -- same for each wanted, and the closure for a wanted can start from it.
-lookupGivenClosure :: [(TcType, TcType, Coercion)] -> TcM (Maybe GivenClosure)
-lookupGivenClosure equalities = getsTables (Map.lookup equalities . tcsGivenClosures)
+lookupGivenClosure :: ClosureReductions -> [(TcType, TcType, Coercion)] -> TcM (Maybe GivenClosure)
+lookupGivenClosure reductions equalities = getsTables (Map.lookup (reductions, equalities) . tcsGivenClosures)
 
 -- | Record the closure of the given equalities for 'lookupGivenClosure'.
-recordGivenClosure :: [(TcType, TcType, Coercion)] -> GivenClosure -> TcM ()
-recordGivenClosure equalities closure =
-  modifyTables (\s -> s {tcsGivenClosures = Map.insert equalities closure (tcsGivenClosures s)})
+recordGivenClosure :: ClosureReductions -> [(TcType, TcType, Coercion)] -> GivenClosure -> TcM ()
+recordGivenClosure reductions equalities closure =
+  modifyTables (\s -> s {tcsGivenClosures = Map.insert (reductions, equalities) closure (tcsGivenClosures s)})
 
 -- | The rules that rewrite a type to its normal form for the given
 -- equalities. The outer 'Nothing' is for equalities that the solver did not
@@ -1776,28 +1797,99 @@ recordFailedGivenProof key =
 -- In @matrixMatrix@ of @lapack@, the solver made the rewrites of the same
 -- 84 given equalities more than 2000 times. The givens of a key have no
 -- meta variables, thus a later solution cannot change the rewrites.
-lookupGivenRewrites :: [Pred] -> TcM (Maybe [(TcType, TcType)])
-lookupGivenRewrites givens = getsTables (Map.lookup (Exact givens) . tcsGivenRewrites)
+lookupGivenRewrites :: IntSet -> TcM (Maybe [(TcType, TcType)])
+lookupGivenRewrites givens = getsTables (Map.lookup givens . tcsGivenRewrites)
 
 -- | Record a result for 'lookupGivenRewrites'.
-recordGivenRewrites :: [Pred] -> [(TcType, TcType)] -> TcM ()
+recordGivenRewrites :: IntSet -> [(TcType, TcType)] -> TcM ()
 recordGivenRewrites givens rewrites =
-  modifyTables (\s -> s {tcsGivenRewrites = Map.insert (Exact givens) rewrites (tcsGivenRewrites s)})
+  modifyTables (\s -> s {tcsGivenRewrites = Map.insert givens rewrites (tcsGivenRewrites s)})
 
--- | The equalities that some givens with no meta variable gave before in
--- the current declaration. The solver proves many wanteds from one set of
--- givens, and the equalities of the set are the same each time.
+-- | The set of some givens, as the numbers of the givens in the current
+-- declaration. Two equal givens have one number.
+--
+-- The solver gets the givens of one scope in different orders, and it gets
+-- some givens two times. The givens of a branch come before the givens of
+-- the scope, after them, or in both places. In @matrixMatrix@ of @lapack@,
+-- 462 lists of givens have only 131 sets. The facts that the givens imply
+-- depend only on the set.
+numberGivens :: [Pred] -> TcM IntSet
+numberGivens givens = do
+  known <- getsTables (Map.lookup (Exact givens) . tcsGivenLists)
+  case known of
+    Just set -> pure set
+    Nothing -> do
+      numbers <- getsTables tcsGivenNumbers
+      let (numbers', found) = List.mapAccumL number numbers givens
+          set = IntSet.fromList found
+      modifyTables (\s -> s {tcsGivenNumbers = numbers', tcsGivenLists = Map.insert (Exact givens) set (tcsGivenLists s)})
+      pure set
+  where
+    number numbers given =
+      case Map.lookup (Exact given) numbers of
+        Just found -> (numbers, found)
+        Nothing -> let next = Map.size numbers in (Map.insert (Exact given) next numbers, next)
+
+-- | The equalities that a set of givens implies, and the search that found
+-- them.
+data GivenSet = GivenSet
+  { givenSetEqualities :: ![(TcType, TcType, Coercion)],
+    -- | The state that a larger set continues from. 'Nothing' when a larger
+    -- set must not use this search.
+    givenSetSearch :: !(Maybe GivenSearch)
+  }
+  deriving (Show)
+
+-- | The state of the search for the equalities that the givens imply only
+-- after a rewrite. See 'Aihc.Tc.Solve.Congruence.collectGivenEqualities'.
+data GivenSearch = GivenSearch
+  { -- | The two sides of each rewrite rule of the search.
+    searchedRules :: !(Set (KindedShape, KindedShape)),
+    -- | The equalities from the stuck constraints.
+    searchedConstraints :: ![(TcType, TcType, Coercion)],
+    -- | The equalities from the stuck sides of the rules.
+    searchedSides :: ![(TcType, TcType, Coercion)],
+    -- | The reductions of each constraint, and the largest fuel of its
+    -- expansions. Reductions with a fresh kind are 'Nothing', because each
+    -- use of them needs its own kind.
+    searchedReductions :: !(Map KindedShape (Int, Maybe [(TcType, TcType, Coercion)])),
+    -- | The constraints that are still stuck, with the fuel of their
+    -- expansions. A new rule can let them reduce.
+    searchedOpen :: ![(TcType, EvTerm, Int)],
+    -- | The sides of the rules that are not stuck any more. The flag tells
+    -- whether the side is the left one.
+    searchedSettled :: !(Set (KindedShape, KindedShape, Bool))
+  }
+  deriving (Show)
+
+-- | The equalities that a set of givens with no meta variable gave before
+-- in the current declaration. The solver proves many wanteds from one set
+-- of givens, and the equalities of the set are the same each time.
 --
 -- No type or kind in the givens, the equalities, or their proofs has a
 -- meta variable.
 -- Thus a later solution cannot change an entry.
-lookupGivenEqualities :: [Pred] -> TcM (Maybe [(TcType, TcType, Coercion)])
-lookupGivenEqualities givens = getsTables (Map.lookup (Exact givens) . tcsGivenEqualities)
+lookupGivenSet :: IntSet -> TcM (Maybe GivenSet)
+lookupGivenSet givens = getsTables (Map.lookup givens . tcsGivenSets)
 
--- | Record a result for 'lookupGivenEqualities'.
-recordGivenEqualities :: [Pred] -> [(TcType, TcType, Coercion)] -> TcM ()
-recordGivenEqualities givens equalities =
-  modifyTables (\s -> s {tcsGivenEqualities = Map.insert (Exact givens) equalities (tcsGivenEqualities s)})
+-- | The search of the largest set of givens in the table that is a subset of
+-- these givens. A nested scope has the givens of the enclosing scope, thus
+-- this is mostly the search of the enclosing scope.
+lookupLargestGivenSubset :: IntSet -> TcM (Maybe GivenSearch)
+lookupLargestGivenSubset givens = getsTables (fmap snd . Map.foldlWithKey' larger Nothing . tcsGivenSets)
+  where
+    larger best set entry
+      | Just search <- givenSetSearch entry,
+        let size = IntSet.size set,
+        maybe True ((< size) . fst) best,
+        IntSet.isSubsetOf set givens =
+          Just (size, search)
+      | otherwise = best
+
+-- | Record a result for 'lookupGivenSet'.
+recordGivenSet :: IntSet -> GivenSet -> TcM ()
+recordGivenSet givens set =
+  modifyTables (\s -> s {tcsGivenSets = Map.insert givens set (tcsGivenSets s)})
 
 -- | The equalities and the stuck constraints that one given with no meta
 -- variable gave before in the current declaration. The result does not

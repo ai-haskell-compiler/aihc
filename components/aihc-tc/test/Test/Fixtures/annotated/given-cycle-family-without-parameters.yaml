@@ -64,7 +64,7 @@ annotated:
   └─ type: Eql F (T (F Int)) → P (F Char) → Result
   hidden :: Eql (H (F Int)) Char -> Eql F (T (H (F Int))) -> P (F Char) -> Result
   hidden first second x = case first of { Refl -> case second of { Refl -> o x } }
-  │      │     │      │   └─ type: Result │       └─ type: Result  │       └─ type: P (F Char) → Result; type-args: F Char; evidence: cast($fOTaChar @Char, sym (O app (trans (sym (given T (H (F Int)) ~ F)) (T sym (trans (given Char ~ H (F Int)) (trans (H app (sym (given T (H (F Int)) ~ F)) (refl Int)) (sym (H app (sym (given T (H (F Int)) ~ F)) (refl Int))))))) (refl Char)))
+  │      │     │      │   └─ type: Result │       └─ type: Result  │       └─ type: P (F Char) → Result; type-args: F Char; evidence: cast($fOTaChar @Char, sym (O app (sym (trans (sym (T sym (given Char ~ H (F Int)))) (given T (H (F Int)) ~ F))) (refl Char)))
   │      │     │      └─ type: P (F Char) │                        └─ type: Eql F (T (H (F Int))); type-args: Type → Type, F, T (H (F Int)); evidence: given T (H (F Int)) ~ F
   │      │     │                          └─ type: Eql (H (F Int)) Char; type-args: Type, H (F Int), Char; evidence: given Char ~ H (F Int)
   │      │     └─ type: Eql F (T (H (F Int)))

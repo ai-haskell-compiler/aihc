@@ -115,33 +115,95 @@ module Aihc.Resolve
 where
 
 import Aihc.Parser.Syntax
+import Aihc.Resolve.Binder
+  ( allocateLocalDeclBinders,
+    bindLeftToRight,
+    bindPatternVariable,
+    bindRecordWildcardFields,
+    declBinderCandidate,
+    declBinderCandidates,
+    declSignatureScope,
+    duplicateValueErrors,
+    mixedImplicitParamErrors,
+    punnedField,
+    resolveWildcardField,
+    topLevelTermDefinition,
+    wildcardFieldNames,
+  )
 import Aihc.Resolve.Boot
+import Aihc.Resolve.DoBlock (allocateDoStmtBinders, applicativeDo, doStmtUses, segmentMdoStmts)
+import Aihc.Resolve.Import (bootExportErrors, resolveModuleImports)
 import Aihc.Resolve.Infix
 import Aihc.Resolve.Location
 import Aihc.Resolve.Monad
+import Aihc.Resolve.Name
+  ( TermDefinition,
+    currentTermUse,
+    fieldOnlyCandidates,
+    flattenInfixExpr,
+    flattenInfixPattern,
+    nameWithResult,
+    openStaticOperandMessage,
+    resolveFieldEntityAtName,
+    resolveFieldLabelAtName,
+    resolveInfixChain,
+    resolveNameTo,
+    resolveScopedTypeVariableUse,
+    resolveTermDefinitionAt,
+    resolveTermUse,
+    resolveTermUseAtName,
+    resolveTermUseTo,
+    resolveTypeConstructorUse,
+    resolveTypeUseAtName,
+    resolveUnqualifiedNameTo,
+    resolvedNameTarget,
+    typePromotionNamespace,
+  )
+import Aihc.Resolve.Pragma (completePragmaNames, ignoredPragma, ruleLhsHeadIsTopLevel)
 import Aihc.Resolve.Result
 import Aihc.Resolve.Scope
 import Aihc.Resolve.Span
-import Aihc.Resolve.Syntax (primitiveFloatTypeName, primitiveLiteralTypeName, primitiveNumericTypeName)
+import Aihc.Resolve.Syntax (primitiveFloatTypeName, primitiveNumericTypeName)
 import Aihc.Resolve.Syntax qualified as R
 import Aihc.Resolve.Syntax.FromParser
 import Aihc.Resolve.Syntax.Traverse (Walk (..), Walkable (..), collectResolutions, idWalk)
+import Aihc.Resolve.SyntaxName
+  ( DoQualifier,
+    MatchSpan (..),
+    builtinSyntaxName,
+    doBindMethods,
+    doMethodName,
+    doRecMethods,
+    exprSyntaxTermName,
+    limitedFloatValue,
+    matchName,
+    monadCompSyntaxVar,
+    noMethodBindingErrorName,
+    numDecimalsIntegralValue,
+    overloadedFractionalSyntax,
+    overloadedIntegerSyntax,
+    overloadedListPattern,
+    overloadedListsTermName,
+    overloadedStringConversion,
+    primitiveOrOverloaded,
+    primitiveTypeName,
+    procMethods,
+    rebindableIfName,
+    resolveNPlusKPattern,
+    resolvePatternLiteral,
+  )
 import Aihc.Resolve.Types
 import Aihc.Resolve.Warning (WarningInput (..), moduleWarnings)
 import Control.Applicative ((<|>))
 import Control.Monad (foldM, forM, mapAndUnzipM)
-import Data.Char (isAlpha, isUpper)
-import Data.Either (partitionEithers)
 import Data.Functor.Identity (Identity (..))
 import Data.List (find, mapAccumL)
 import Data.List qualified as List
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe, mapMaybe, maybeToList)
-import Data.Ratio (denominator, numerator)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
-import Data.Traversable (mapAccumM)
 
 -- | A compilation unit that is ready for name resolution: its modules, the
 -- exports of its own modules, and all the exports that its modules can see.
@@ -667,133 +729,6 @@ moduleInfo wired extensions modu =
       moduleInfoFieldNames = Set.empty
     }
 
--- | Resolve the imports of a module, and give what they failed to name.
---
--- Import resolution runs before the module's own scope exists, so it is
--- outside 'ResolveM' and hands its errors back rather than recording them.
-resolveModuleImports :: Package -> ModuleExports -> [ImportDecl] -> ([R.ImportDecl], [ResolveError])
-resolveModuleImports package exports imports =
-  (map fst resolved, concatMap snd resolved)
-  where
-    resolved = map resolveModuleImport imports
-
-    resolveModuleImport importDecl =
-      case importMatches package exports importDecl of
-        [ImportMatch {importMatchScope = Just originScope}] -> annotateMissingImportItems originScope importDecl
-        [ImportMatch {importMatchScope = Nothing}] -> missingModule "has no boot file for a SOURCE import" importDecl
-        [] -> missingModule "not found" importDecl
-        _ -> missingModule "ambiguous" importDecl
-
-    missingModule message importDecl =
-      let resolveError = missingModuleImport message importDecl
-       in ((fromParserImportDecl importDecl) {R.importDeclError = Just resolveError}, [resolveError])
-
--- | The names that a boot file exports and that its real module does not
--- export with the same entity. A boot file only repeats what its real
--- module has. The unit of the real module makes this check, because the
--- units of the importers can come before it. The first scope is the scope
--- of the real module and the second scope is the boot scope. The errors
--- are at the name of the real module.
-bootExportErrors :: Module -> Scope -> Scope -> [ResolveError]
-bootExportErrors modu moduleScope' bootScope =
-  missing ResolutionNamespaceTerm scopeTerms <> missing ResolutionNamespaceType scopeTypes
-  where
-    span' = spanStartNameSpan (knownSourceSpan (moduleSourceSpan modu)) (moduleKey modu)
-    missing namespace select =
-      [ resolveErrorAt
-          span'
-          (IdentifierNamed name)
-          namespace
-          (T.unpack name <> " is exported by the boot file of " <> T.unpack (moduleKey modu) <> ", but not by the module")
-      | (name, entity) <- Map.toAscList (select bootScope),
-        Map.lookup name (select moduleScope') /= Just entity
-      ]
-
-missingModuleImport :: String -> ImportDecl -> ResolveError
-missingModuleImport message importDecl =
-  resolveErrorAt
-    (importModuleNameSpan importDecl)
-    (IdentifierNamed (importDeclModule importDecl))
-    ResolutionNamespaceModule
-    message
-
-annotateMissingImportItems :: Scope -> ImportDecl -> (R.ImportDecl, [ResolveError])
-annotateMissingImportItems originScope importDecl =
-  case importDeclSpec importDecl of
-    Just importSpec@ImportSpec {importSpecHiding = False, importSpecItems} ->
-      let annotated = map annotateItem importSpecItems
-       in ( resolved {R.importDeclSpec = Just (R.ImportSpec (importSpecSourceSpan importSpec) False (map fst annotated))},
-            mapMaybe snd annotated
-          )
-    _ -> (resolved, [])
-  where
-    resolved = fromParserImportDecl importDecl
-    annotateItem item =
-      case missingImportItemAnnotation originScope item of
-        Nothing -> (fromParserImportItem item, Nothing)
-        Just annotation -> (annotateImportItemError annotation item, Just annotation)
-
-annotateImportItemError :: ResolveError -> ImportItem -> R.ImportItem
-annotateImportItemError resolveError item =
-  -- Keep the diagnostic span as the carrier span for annotated-source overlays.
-  R.ImportItemError resolveError (maybe id R.ImportSourceSpan (resolveErrorSpan resolveError) (fromParserImportItem item))
-
-missingImportItemAnnotation :: Scope -> ImportItem -> Maybe ResolveError
-missingImportItemAnnotation originScope item =
-  go item
-  where
-    go current =
-      case current of
-        ImportSourceSpan _ sub -> go sub
-        ImportItemVar _ itemName ->
-          missingImportedName item ResolutionNamespaceTerm itemName (scopeTerms originScope)
-        ImportItemAbs (Just namespace) itemName
-          | isTermNamespace namespace ->
-              missingImportedName item ResolutionNamespaceTerm itemName (scopeTerms originScope)
-        ImportItemAbs _ itemName ->
-          missingImportedName item ResolutionNamespaceType itemName (scopeTypes originScope)
-        ImportItemAll _ itemName ->
-          missingImportedName item ResolutionNamespaceType itemName (scopeTypes originScope)
-        ImportItemWith _ itemName members ->
-          missingImportedName item ResolutionNamespaceType itemName (scopeTypes originScope)
-            <|> missingImportMemberAnnotation originScope item members
-        ImportItemAllWith _ itemName _ members ->
-          missingImportedName item ResolutionNamespaceType itemName (scopeTypes originScope)
-            <|> missingImportMemberAnnotation originScope item members
-
-missingImportMemberAnnotation :: Scope -> ImportItem -> [IEBundledMember] -> Maybe ResolveError
-missingImportMemberAnnotation originScope item members =
-  missingMemberAnnotation <$> find missingMember members
-  where
-    missingMember member = nameOccurrence (ieBundledMemberName member) `notElem` exportedMembers
-    exportedMembers =
-      case importItemTypeName item of
-        Nothing -> []
-        Just itemName -> allTypeMembers (unqualifiedNameOccurrence itemName) originScope
-    missingMemberAnnotation member =
-      let memberName = nameOccurrence (ieBundledMemberName member)
-       in resolveErrorAt
-            (importMemberNameSpan (peelImportItemSpan item) memberName)
-            (IdentifierNamed memberName)
-            ResolutionNamespaceTerm
-            "not exported"
-
-missingImportedName :: ImportItem -> ResolutionNamespace -> UnqualifiedName -> Map.Map Text Entity -> Maybe ResolveError
-missingImportedName item namespace itemName candidates
-  | Map.member rendered candidates = Nothing
-  | otherwise =
-      Just
-        ( resolveErrorAt
-            (spanStartNameSpan (peelImportItemSpan item) rendered)
-            (IdentifierNamed rendered)
-            namespace
-            "not exported"
-        )
-  where
-    rendered = unqualifiedNameOccurrence itemName
-
-type TermDefinition = UnqualifiedName -> Maybe Resolution
-
 resolveBindingGroup :: TermDefinition -> Map.Map Text Binders -> [Decl] -> ResolveM [R.Decl]
 resolveBindingGroup _ _ [] = pure []
 resolveBindingGroup termDefinition signatureScopes (decl : rest) = do
@@ -984,152 +919,6 @@ bindRuleBinders =
         name' <- resolveUnqualifiedNameTo sp ResolutionNamespaceTerm (Found entity) name
         pure (bindTerm key entity bound, acc <> [R.RuleBinder (ruleBinderSourceSpan binder) name' ty'])
 
--- | Whether the head of a resolved rule left-hand side is a top-level
--- variable: the function of an application chain, or the operator of an
--- infix expression.
-ruleLhsHeadIsTopLevel :: R.Expr -> Bool
-ruleLhsHeadIsTopLevel expr =
-  case expr of
-    R.ESourceSpan _ inner -> ruleLhsHeadIsTopLevel inner
-    R.EParen inner -> ruleLhsHeadIsTopLevel inner
-    R.EApp fun _ -> ruleLhsHeadIsTopLevel fun
-    R.ETypeApp fun _ -> ruleLhsHeadIsTopLevel fun
-    R.EInfix _ op _ -> isTopLevelValue op
-    R.EVar name -> isTopLevelValue name
-    _ -> False
-  where
-    isTopLevelValue name =
-      case resolvedNameTarget name of
-        Just EntityGlobal {} -> R.nameType name == NameVarId || R.nameType name == NameVarSym
-        _ -> False
-
--- | The entity of a resolved name occurrence, if it resolved.
-resolvedNameTarget :: R.Name -> Maybe Entity
-resolvedNameTarget name = resolutionTarget <$> (resolvedOf =<< R.nameResolution name)
-
--- | Pragmas that only give optimisation or documentation hints, and
--- pragmas with a keyword that GHC does not know.
--- The resolver accepts them and does not resolve their contents.
-ignoredPragma :: PragmaType -> Bool
-ignoredPragma pragma =
-  case pragma of
-    PragmaInline kind _
-      | kind == "INLINE"
-          || kind == "INLINABLE"
-          || kind == "INLINEABLE"
-          || kind == "NOINLINE"
-          || kind == "NOINLINEABLE"
-          || kind == "NOINLINABLE"
-          || kind == "CONLIKE" ->
-          True
-    PragmaDeprecated _ -> True
-    PragmaWarning _ -> True
-    -- A cost-centre pragma on a declaration is a profiler hint.
-    PragmaSCC _ -> True
-    -- GHC ignores a file-header pragma between declarations.
-    PragmaLanguage _ -> True
-    PragmaUnknown rawText ->
-      -- A phase such as @INLINE[1]@ is part of the first word.
-      case T.words (T.toUpper (T.drop 3 rawText)) of
-        keyword : _ ->
-          let name = T.takeWhile (/= '[') keyword
-           in name `elem` ignoredPragmaKeywords || name `notElem` ghcPragmaKeywords
-        [] -> False
-    _ -> False
-
--- | The names of a @COMPLETE@ pragma, such as @{-# COMPLETE P, (:>) :: T #-}@:
--- the constructors and pattern synonyms of the set, and the type if the
--- pragma gives one. The parser keeps the pragma as its source text. A
--- pragma that does not have this shape gives 'Nothing'.
-completePragmaNames :: PragmaType -> Maybe ([Name], Maybe Name)
-completePragmaNames pragma =
-  case pragma of
-    PragmaUnknown rawText -> do
-      body <- T.stripSuffix "#-}" (T.strip rawText) >>= T.stripPrefix "{-#"
-      rest <- T.stripPrefix "COMPLETE" (T.strip body)
-      let (namesText, typeText) = T.breakOn "::" rest
-      names <- mapM conLikeName (T.splitOn "," namesText)
-      typeName <-
-        case T.stripPrefix "::" typeText of
-          Nothing -> pure Nothing
-          Just text -> Just <$> conLikeName text
-      if null names then Nothing else Just (names, typeName)
-    _ -> Nothing
-  where
-    conLikeName text =
-      let trimmed = T.strip text
-          unparenthesized = fromMaybe trimmed (T.stripPrefix "(" trimmed >>= T.stripSuffix ")")
-          name = T.strip unparenthesized
-          (qualifier, local) = splitQualifier name
-       in case T.uncons local of
-            Just (first, _)
-              | first == ':' -> Just (mkName qualifier NameConSym local)
-              | isUpper first -> Just (mkName qualifier NameConId local)
-            _ -> Nothing
-    -- A qualified name such as @M.P@ has a qualifier of capitalized words.
-    splitQualifier name =
-      let parts = T.splitOn "." name
-       in case reverse parts of
-            local : qualifierParts@(_ : _)
-              | not (T.null local),
-                all (maybe False (isUpper . fst) . T.uncons) qualifierParts ->
-                  (Just (T.intercalate "." (reverse qualifierParts)), local)
-            _ -> (Nothing, name)
-
--- | The keywords of the pragmas that GHC knows. GHC ignores a pragma with a
--- different keyword, and gives only the warning -Wunrecognised-pragmas.
--- Thus, the resolver also ignores such a pragma.
-ghcPragmaKeywords :: [Text]
-ghcPragmaKeywords =
-  ignoredPragmaKeywords
-    <> [ "SOURCE",
-         "SCC",
-         "UNPACK",
-         "NOUNPACK",
-         "OVERLAPPABLE",
-         "OVERLAPPING",
-         "OVERLAPS",
-         "INCOHERENT",
-         "CTYPE",
-         "LINE",
-         "COLUMN",
-         "GENERATED",
-         "CORE"
-       ]
-
--- | Keywords of hint pragmas that do not change name resolution. The
--- file-header keywords are here because GHC ignores such a pragma between
--- declarations.
-ignoredPragmaKeywords :: [Text]
-ignoredPragmaKeywords =
-  [ "INLINE",
-    "INLINABLE",
-    "INLINEABLE",
-    "NOINLINE",
-    "NOINLINABLE",
-    "NOINLINEABLE",
-    "CONLIKE",
-    "RULES",
-    "SPECIALISE",
-    "SPECIALIZE",
-    "SPECIALISE_INLINE",
-    "SPECIALIZE_INLINE",
-    "MINIMAL",
-    "COMPLETE",
-    "ANN",
-    "OPAQUE",
-    "DEPRECATED",
-    "WARNING",
-    "CFILES",
-    "LANGUAGE",
-    "OPTIONS",
-    "OPTIONS_GHC",
-    "OPTIONS_HADDOCK",
-    "INCLUDE",
-    -- GHC ignores the pragmas of the HLint tool.
-    "HLINT"
-  ]
-
 resolveValueDecl :: TermDefinition -> ValueDecl -> ResolveM R.ValueDecl
 resolveValueDecl termDefinition valueDecl =
   case valueDecl of
@@ -1258,21 +1047,6 @@ resolveInstanceDecl instanceDecl = direct $ \() -> do
         R.instanceDeclItems = items',
         R.instanceDeclNoMethodError = noMethodError
       }
-
--- | The function that a missing instance method calls, as GHC does. Only
--- the built-in scope gives it. A module that cannot see it, such as a low
--- module of the base package, gets no name and no error here. The type
--- checker reports an error only if an instance needs the function.
-noMethodBindingErrorName :: ResolveM (Maybe R.Name)
-noMethodBindingErrorName = do
-  info <- currentModuleInfo
-  case builtinSyntaxTerm info name of
-    found@(Found _) -> do
-      at <- exprMatchSpan
-      Just . matchName at NameVarId name <$> resolution (matchResolutionSpan at) (IdentifierNamed name) ResolutionNamespaceTerm found
-    NotFound _ -> pure Nothing
-  where
-    name = "noMethodBindingError"
 
 -- | The class of a resolved instance head, with the name as written.
 instanceHeadClass :: R.Type -> Maybe (Text, Entity)
@@ -1902,262 +1676,6 @@ quoteSpliceHooks =
       hookDeclSplice = resolveExpr
     }
 
--- | An overloaded integer literal applies fromInteger to an Integer.
---
--- The literal also gets the Integer type, when the built-in scope has it.
-overloadedIntegerSyntax :: ResolveM R.LiteralSyntax
-overloadedIntegerSyntax = do
-  at <- exprMatchSpan
-  R.LiteralSyntaxOverloaded <$> integerTypeName at <*> syntaxTermName at "fromInteger"
-
--- | An overloaded fractional literal applies fromRational to a Rational.
---
--- The type of the Rational comes from the type of the method, so the
--- literal gets only the fromRational term.
-overloadedFractionalSyntax :: ResolveM R.LiteralSyntax
-overloadedFractionalSyntax = R.LiteralSyntaxOverloaded Nothing <$> exprSyntaxTermName "fromRational"
-
--- | The primitive type of a literal, if it has one. Else the literal is
--- overloaded.
-primitiveOrOverloaded :: Maybe Text -> ResolveM R.LiteralSyntax -> ResolveM R.LiteralSyntax
-primitiveOrOverloaded typeName overloaded =
-  maybe overloaded (fmap R.LiteralSyntaxPrimitive . primitiveTypeName) typeName
-
--- | The integer value of a fractional literal under NumDecimals.
---
--- GHC's renamer changes a fractional literal with an integral value, such
--- as @1e12@, into an integer literal. The literal then has the type
--- @Num a => a@. The result is 'Nothing' without the extension or for a
--- value that is not integral.
-numDecimalsIntegralValue :: FloatValue -> ResolveM (Maybe Integer)
-numDecimalsIntegralValue value = do
-  info <- currentModuleInfo
-  let rational = floatValueToRational value
-  pure $
-    if NumDecimals `elem` moduleInfoExtensions info && denominator rational == 1
-      then Just (numerator rational)
-      else Nothing
-
--- | The value of a fractional literal with the given source text. The later
--- phases compute the exact number, and its size increases with the
--- exponent. Thus, a very large exponent is an error here, and the literal
--- becomes zero.
-limitedFloatValue :: FloatValue -> Text -> ResolveM FloatValue
-limitedFloatValue value text =
-  direct $ \() -> case value of
-    FloatValue _ expo base | abs expo > maxFloatExponent -> do
-      sp <- currentSpan
-      _ <- resolveFailure sp (IdentifierNamed text) ResolutionNamespaceTerm "the exponent of the literal is too large"
-      pure (FloatValue 0 0 base)
-    _ -> pure value
-  where
-    maxFloatExponent = 100000
-
--- | A fractional literal in a pattern with the limit of
--- 'limitedFloatValue' and the NumDecimals change of
--- 'numDecimalsIntegralValue'. The annotations of the literal stay.
-numDecimalsLiteral :: Literal -> ResolveM Literal
-numDecimalsLiteral lit =
-  case lit of
-    LitSourceSpan ann inner -> LitSourceSpan ann <$> numDecimalsLiteral inner
-    LitFloat source TFractional text -> do
-      value <- limitedFloatValue source text
-      maybe (LitFloat value TFractional text) (\integer -> LitInt integer TInteger text) <$> numDecimalsIntegralValue value
-    LitFloat source floatType text -> (\value -> LitFloat value floatType text) <$> limitedFloatValue source text
-    _ -> pure lit
-
--- | OverloadedStrings applies fromString to a String literal.
---
--- The argument type comes from the type of the method, so the literal gets
--- only the fromString term. Without the extension a string literal keeps
--- its [Char] type and gets no name.
-overloadedStringConversion :: ResolveM (Maybe R.Name)
-overloadedStringConversion = do
-  info <- currentModuleInfo
-  if moduleInfoOverloadedStrings info
-    then Just <$> exprSyntaxTermName "fromString"
-    else pure Nothing
-
--- | The resolution of the Integer type in the built-in scope.
---
--- The result is 'Nothing' when the built-in scope does not have Integer.
--- A module without Integer then gives the literal only the fromInteger term.
-integerTypeAnnotation :: Maybe SourceSpan -> ResolveM (Maybe ResolutionResult)
-integerTypeAnnotation sp = do
-  info <- currentModuleInfo
-  case builtinIntegerType (moduleInfoBuiltins info) of
-    NotFound _ -> pure Nothing
-    resolved -> Just <$> resolution sp (IdentifierNamed "Integer") ResolutionNamespaceType resolved
-
--- | The name of a syntax term that the desugaring of an expression or a
--- statement applies.
---
--- The term comes from the built-in scope.
--- RebindableSyntax takes the term from the lexical scope instead.
-exprSyntaxTermName :: Text -> ResolveM R.Name
-exprSyntaxTermName name = do
-  at <- exprMatchSpan
-  syntaxTermName at name
-
--- | The spans of a syntax name of an expression: the current span for the
--- resolution and for the name.
-exprMatchSpan :: ResolveM MatchSpan
-exprMatchSpan = do
-  sp <- currentSpan
-  pure (MatchSpan sp sp)
-
--- | A syntax term that only OverloadedLists applies.
-overloadedListsTermName :: Text -> ResolveM (Maybe R.Name)
-overloadedListsTermName name = do
-  info <- currentModuleInfo
-  if moduleInfoOverloadedLists info
-    then Just <$> exprSyntaxTermName name
-    else pure Nothing
-
--- | The name of built-in list or tuple syntax.
-builtinSyntaxName :: ResolutionNamespace -> Identifier -> ResolveM R.Name
-builtinSyntaxName namespace identifier = do
-  at <- exprMatchSpan
-  matchName at NameConSym (displayIdentifier identifier)
-    <$> resolution (matchResolutionSpan at) identifier namespace (Found EntitySyntax)
-
--- | The name of the type of a primitive literal.
-primitiveTypeName :: Text -> ResolveM R.Name
-primitiveTypeName name = do
-  at <- exprMatchSpan
-  matchName at NameConId name <$> primitiveLiteralTypeAnnotation (matchResolutionSpan at) name
-
--- | The resolution that names the type of a primitive literal.
-primitiveLiteralTypeAnnotation :: Maybe SourceSpan -> Text -> ResolveM ResolutionResult
-primitiveLiteralTypeAnnotation sp name = do
-  info <- currentModuleInfo
-  resolution sp (IdentifierNamed name) ResolutionNamespaceType (builtinType name (moduleInfoBuiltins info))
-
--- | RebindableSyntax gives an if expression the in-scope ifThenElse.
--- An ordinary if expression uses the built-in Bool and gets no name.
-rebindableIfName :: ResolveM (Maybe R.Name)
-rebindableIfName = do
-  info <- currentModuleInfo
-  if moduleInfoRebindableSyntax info
-    then Just <$> exprSyntaxTermName "ifThenElse"
-    else pure Nothing
-
--- | Resolve a literal pattern, or a negated literal pattern.
---
--- An overloaded integer pattern gets the syntax terms that compare it.
--- A string pattern gets them only under OverloadedStrings.
--- A primitive literal pattern gets the resolution of its primitive type.
-resolvePatternLiteral :: Bool -> Literal -> ResolveM R.Pattern
-resolvePatternLiteral negated sourceLit = do
-  lit <- numDecimalsLiteral sourceLit
-  patternSpan <- currentSpan
-  let sp = literalSpan lit <|> patternSpan
-      at = MatchSpan sp (patternSpan <|> sp)
-  match <-
-    case primitiveLiteralTypeName lit of
-      Just typeName ->
-        R.LiteralMatchPrimitive . matchName at NameConId typeName <$> primitiveLiteralTypeAnnotation sp typeName
-      Nothing ->
-        case peelLiteralSourceSpan lit of
-          LitInt _ TInteger _ -> do
-            integerType <- integerTypeName at
-            overloaded at integerType "fromInteger"
-          LitFloat _ TFractional _ -> overloaded at Nothing "fromRational"
-          LitString _ _ -> do
-            info <- currentModuleInfo
-            if moduleInfoOverloadedStrings info
-              then overloaded at Nothing "fromString"
-              else pure R.LiteralMatchFixed
-          _ -> pure R.LiteralMatchFixed
-  pure ((if negated then R.PNegLit else R.PLit) match lit)
-  where
-    -- A negated literal pattern also negates the converted literal.
-    overloaded at literalType conversion = do
-      conversion' <- syntaxTermName at conversion
-      negation <- if negated then Just <$> syntaxTermName at "negate" else pure Nothing
-      equality <- syntaxTermName at "=="
-      pure (R.LiteralMatchOverloaded (R.OverloadedLiteralMatch literalType conversion' negation equality))
-
--- | Resolve an n+k pattern with the names that its match uses.
---
--- The Haskell 98 Report gives the match of @n+k@ against @v@ as the test
--- @v >= fromInteger k@, and then @n@ binds to @v - fromInteger k@.
-resolveNPlusKPattern :: R.UnqualifiedName -> Literal -> ResolveM R.Pattern
-resolveNPlusKPattern name sourceLit = do
-  lit <- numDecimalsLiteral sourceLit
-  patternSpan <- currentSpan
-  let sp = literalSpan lit <|> patternSpan
-      at = MatchSpan sp (patternSpan <|> sp)
-  match <-
-    R.NPlusKMatch
-      <$> integerTypeName at
-      <*> syntaxTermName at "fromInteger"
-      <*> syntaxTermName at ">="
-      <*> syntaxTermName at "-"
-  pure (R.PNPlusK match name lit)
-
--- | The spans of a syntax name that a pattern or an expression uses.
-data MatchSpan = MatchSpan
-  { -- | The span of the resolution: the literal, if it has a span.
-    matchResolutionSpan :: Maybe SourceSpan,
-    -- | The span of the name: the whole pattern or expression, which uses
-    -- the name.
-    matchNameSpan :: Maybe SourceSpan
-  }
-
--- | The name of a syntax term that a pattern or an expression uses.
-syntaxTermName :: MatchSpan -> Text -> ResolveM R.Name
-syntaxTermName at name =
-  matchName at kind name <$> syntaxTermAnnotation (matchResolutionSpan at) name
-  where
-    kind = if T.any isAlpha name then NameVarId else NameVarSym
-
--- | The name of the built-in Integer type, when the built-in scope has it.
-integerTypeName :: MatchSpan -> ResolveM (Maybe R.Name)
-integerTypeName at = fmap (matchName at NameConId "Integer") <$> integerTypeAnnotation (matchResolutionSpan at)
-
--- | A name that the resolver adds to a pattern or an expression for its
--- desugaring.
-matchName :: MatchSpan -> NameType -> Text -> ResolutionResult -> R.Name
-matchName at kind name result =
-  R.Name Nothing kind name (fromMaybe noSourceSpan (matchNameSpan at)) Nothing (Just result)
-
--- | The innermost source span a literal's annotations carry.
-literalSpan :: Literal -> Maybe SourceSpan
-literalSpan = go Nothing
-  where
-    go ambient (LitSourceSpan ann inner) = go (pushSourceSpan ambient ann) inner
-    go ambient _ = ambient
-
-syntaxTermAnnotation :: Maybe SourceSpan -> Text -> ResolveM ResolutionResult
-syntaxTermAnnotation sp name = do
-  resolved <- resolveSyntaxTerm name
-  resolution sp (IdentifierNamed name) ResolutionNamespaceTerm resolved
-
-resolveSyntaxTerm :: Text -> ResolveM Resolution
-resolveSyntaxTerm name = do
-  scope <- currentScope
-  info <- currentModuleInfo
-  pure $
-    if moduleInfoRebindableSyntax info
-      then rebindableSyntaxTerm info scope name
-      else builtinSyntaxTerm info name
-
-builtinSyntaxTerm :: ModuleInfo -> Text -> Resolution
-builtinSyntaxTerm info name =
-  fromMaybe
-    (NotFound "unknown built-in syntax term")
-    (Map.lookup name (builtinSyntaxTerms (moduleInfoBuiltins info)))
-
-rebindableSyntaxTerm :: ModuleInfo -> Scope -> Text -> Resolution
-rebindableSyntaxTerm info scope name =
-  case lookupTerm name scope of
-    Found (EntityGlobal global)
-      | globalNameModule global == "Prelude",
-        not (moduleInfoExplicitPreludeImport info) ->
-          NotFound "unbound"
-    resolved -> resolved
-
 resolveMaybeExpr :: Maybe Expr -> ResolveM (Maybe R.Expr)
 resolveMaybeExpr expr = direct (\() -> traverse resolveExpr expr)
 
@@ -2244,13 +1762,6 @@ resolveMonadCompStmt stmt =
       guardVar <- monadCompSyntaxVar "guard"
       method <- doMethodName Nothing False ">>"
       pure (noBinders, R.DoExpr method (R.EApp guardVar condition'))
-
--- | A variable that names a syntax term of a monad comprehension.
-monadCompSyntaxVar :: Text -> ResolveM R.Expr
-monadCompSyntaxVar name = do
-  sp <- currentSpan
-  ann <- syntaxTermAnnotation sp name
-  pure (R.EVar ((R.mkName Nothing NameVarId name) {R.nameResolution = Just ann}))
 
 resolveCaseAlt :: CaseAlt Expr -> ResolveM (R.CaseAlt R.Expr)
 resolveCaseAlt alt = direct (\() -> resolveCaseAltWith resolveExpr alt)
@@ -2343,15 +1854,6 @@ resolveRecordConWildcardFields sp conName fields wildcard = do
       value <- resolveTermUse (Name Nothing NameVarId fieldName (fromMaybe noSourceSpan sp))
       pure (punnedField fieldName (R.EVar value))
 
--- | A field of a record wildcard, as a pun.
-punnedField :: Text -> a -> R.RecordField a
-punnedField fieldName value =
-  R.RecordField
-    { R.recordFieldName = R.mkName Nothing NameVarId fieldName,
-      R.recordFieldValue = value,
-      R.recordFieldPun = True
-    }
-
 resolveDoStmts :: DoQualifier -> [DoStmt Expr] -> ResolveM (Binders, [R.DoStmt R.Expr])
 resolveDoStmts qualifier = resolveInOrder (resolveDoStmt qualifier)
 
@@ -2382,161 +1884,6 @@ resolveDoStmt qualifier isLast stmt =
       methods <- doRecMethods qualifier
       pure (recScope, R.DoRecStmt (Just methods) stmts')
 
--- | Rewrite a resolved do block with the Applicative methods when
--- ApplicativeDo is on. GHC does this rewrite in its renamer.
---
--- The rewrite applies only when the block has this form:
---
--- > do { p1 <- e1; ...; pn <- en; return e }
---
--- An expression statement is a bind with a wildcard pattern. Each pattern
--- is a variable, a wildcard, or a lazy pattern. No action uses a variable
--- that an earlier statement binds. The last statement applies @return@ or
--- @pure@, directly or with @$@. Then the block is
---
--- > fmap (\p1 ... pn -> e) e1 <*> ... <*> en
---
--- and it needs only a Functor or an Applicative instance. A block of a
--- different form stays a monadic do block.
---
--- The block can also have let statements between the binds. A let
--- statement must not use a variable that an earlier pattern binds. As in
--- GHC, the let statements then go around the applicative expression.
---
--- GHC also splits a block with dependencies into independent segments.
--- This rewrite does not do that.
---
--- The first list has the source statements, and the second list has the
--- resolved statements.
-applicativeDo :: [DoStmt Expr] -> [R.DoStmt R.Expr] -> ResolveM (Maybe R.Expr)
-applicativeDo sourceStmts stmts = do
-  info <- currentModuleInfo
-  fieldScope <- currentScope
-  let extensions = moduleInfoExtensions info
-      binderNames = concatMap (doStmtBinderKeys fieldScope) sourceStmts
-  if ApplicativeDo `notElem` extensions
-    || RebindableSyntax `elem` extensions
-    || length binderNames /= Set.size (Set.fromList binderNames)
-    then pure Nothing
-    else case List.unsnoc (map R.peelDoStmtSourceSpan stmts) of
-      Just (args, R.DoExpr _ final)
-        | Just parts <- traverse applicativeArg args,
-          (lets, actions@(_ : _)) <- partitionEithers parts,
-          independentActions actions,
-          independentLets parts,
-          Just result <- returnedExpr info final ->
-            Just . flip (foldr R.ELetDecls) lets <$> applicativeExpr actions result
-      _ -> pure Nothing
-  where
-    applicativeArg stmt =
-      case stmt of
-        R.DoBind _ pat action | lazyPattern pat -> Just (Right (pat, action))
-        R.DoExpr _ action -> Just (Right (R.PWildcard, action))
-        R.DoLetDecls decls -> Just (Left decls)
-        _ -> Nothing
-    lazyPattern pat =
-      case R.peelPatternSourceSpan pat of
-        R.PParen inner -> lazyPattern inner
-        R.PVar {} -> True
-        R.PWildcard -> True
-        R.PIrrefutable {} -> True
-        _ -> False
-
--- | Whether no let statement uses a variable that an earlier pattern binds.
--- As in GHC, such let statements move to the start of the block. Thus they
--- go around the applicative expression, and each action and the result can
--- use their variables.
-independentLets :: [Either [R.Decl] (R.Pattern, R.Expr)] -> Bool
-independentLets = go Set.empty
-  where
-    go _ [] = True
-    go bound (Left decls : rest) =
-      Set.disjoint (localEntities decls) bound && go bound rest
-    go bound (Right (pat, _) : rest) =
-      go (Set.union bound (localEntities pat)) rest
-
--- | Whether no action or pattern uses a variable that an earlier pattern
--- binds.
-independentActions :: [(R.Pattern, R.Expr)] -> Bool
-independentActions = go Set.empty
-  where
-    go _ [] = True
-    go bound ((pat, action) : rest) =
-      let patLocals = localEntities pat
-          uses = Set.union (localEntities action) patLocals
-       in Set.disjoint uses bound && go (Set.union bound patLocals) rest
-
--- | The local entities that the resolutions of a resolved node name.
-localEntities :: (Walkable a) => a -> Set.Set Entity
-localEntities = Set.fromList . collectResolutions localEntity
-  where
-    localEntity result =
-      case result of
-        ResolutionOk Resolved {resolutionTarget = target@EntityLocal {}} -> Just target
-        _ -> Nothing
-
--- | The argument of the last statement of an applicative do block. The
--- statement must be @return e@, @pure e@, @return $ e@, or @pure $ e@.
-returnedExpr :: ModuleInfo -> R.Expr -> Maybe R.Expr
-returnedExpr info expr =
-  case peelExpr expr of
-    R.EApp fun arg | isReturn fun -> Just arg
-    R.EInfix fun op arg | isDollar op && isReturn fun -> Just arg
-    _ -> Nothing
-  where
-    peelExpr e =
-      case e of
-        R.ESourceSpan _ inner -> peelExpr inner
-        R.EParen inner -> peelExpr inner
-        _ -> e
-    builtinTarget name =
-      case builtinTerm name (moduleInfoBuiltins info) of
-        Found entity -> Just entity
-        NotFound _ -> Nothing
-    isReturn fun =
-      case peelExpr fun of
-        R.EVar name ->
-          case resolvedNameTarget name of
-            Just target -> Just target `elem` map builtinTarget ["return", "pure"]
-            Nothing -> False
-        _ -> False
-    isDollar op =
-      case resolvedNameTarget op of
-        Just (EntityGlobal global) ->
-          globalNameText global == "$" && globalNameModule global `elem` ["GHC.Base", "GHC.Internal.Base"]
-        _ -> False
-
--- | Build @fmap (\p1 ... pn -> e) e1 <*> ... <*> en@.
-applicativeExpr :: [(R.Pattern, R.Expr)] -> R.Expr -> ResolveM R.Expr
-applicativeExpr actions result = do
-  sp <- currentSpan
-  fmapVar <- syntaxTermVar sp NameVarId "fmap"
-  apVar <- syntaxTermVar sp NameVarSym "<*>"
-  let lambda = R.EParen (R.ELambdaPats (map fst actions) result)
-  case map snd actions of
-    first : rest ->
-      pure (foldl (R.EApp . R.EApp apVar) (R.EApp (R.EApp fmapVar lambda) first) rest)
-    [] -> pure result
-  where
-    syntaxTermVar sp kind name = do
-      ann <- syntaxTermAnnotation sp name
-      pure (R.EVar ((R.mkName Nothing kind name) {R.nameResolution = Just ann}))
-
--- | Under OverloadedLists, a list pattern @[p1, ..., pn]@ matches through
--- @toList@, as in GHC. The resolver only records the syntax terms: @toList@
--- for a match, and @fromListN@ for the expression of a bidirectional
--- pattern synonym. The type checker and the desugarer do the conversion.
-overloadedListPattern :: [R.Pattern] -> ResolveM R.Pattern
-overloadedListPattern items = do
-  info <- currentModuleInfo
-  if moduleInfoOverloadedLists info
-    then do
-      sp <- currentSpan
-      let at = MatchSpan sp sp
-      match <- R.ListMatch <$> syntaxTermName at "toList" <*> syntaxTermName at "fromListN"
-      pure (R.PList (Just match) items)
-    else pure (R.PList Nothing items)
-
 -- | Resolve the statements of an @mdo@ block.
 --
 -- Each variable that a statement binds is in scope in all statements of the
@@ -2558,81 +1905,6 @@ resolveMdoStmts qualifier stmts =
         (_, final') <- resolveDoStmt qualifier True final
         segmented <- segmentMdoStmts qualifier fieldScope targets (fst (doStmtUses final')) (zip body body')
         pure (segmented <> [final'])
-
--- | Put each recursive segment of the resolved statements of an @mdo@ block
--- into a @rec@ statement. Each pair has the source statement and the
--- resolved statement. The set has the local variables that the last
--- statement of the block uses. Each @rec@ statement gets its
--- 'RecKnotVariables'.
-segmentMdoStmts :: DoQualifier -> Scope -> Map.Map Text Entity -> Set.Set Entity -> [(DoStmt Expr, R.DoStmt R.Expr)] -> ResolveM [R.DoStmt R.Expr]
-segmentMdoStmts qualifier fieldScope targets finalUses stmts = go indexed
-  where
-    indexed = zip [0 :: Int ..] (map snd stmts)
-    stmtUses = Map.fromList [(index, doStmtUses stmt) | (index, stmt) <- indexed]
-    usesOf index = maybe Set.empty fst (Map.lookup index stmtUses)
-    -- The knot of the segment from the first index to the last index. It
-    -- has each variable of the segment that a statement uses before the
-    -- segment binds it, and each variable that a later statement uses.
-    knotVariables first end =
-      let segmentIndices = [first .. end]
-          laterUses = Set.unions (finalUses : map usesOf [end + 1 .. length stmts - 1])
-          earlyUse entity definer =
-            or
-              [ Set.member entity used && (index < definer || (selfUse && index == definer))
-              | index <- segmentIndices,
-                Just (used, selfUse) <- [Map.lookup index stmtUses]
-              ]
-       in Set.fromList
-            [ entity
-            | index <- segmentIndices,
-              entity <- definitions !! index,
-              Set.member entity laterUses || earlyUse entity index
-            ]
-    definitions =
-      [ mapMaybe (`Map.lookup` targets) (doStmtBinderKeys fieldScope source)
-      | (source, _) <- stmts
-      ]
-    definingIndex =
-      Map.fromList [(entity, index) | (index, entities) <- zip [0 ..] definitions, entity <- entities]
-    -- The last statement that the statement at an index uses before it binds
-    -- the variable. A bind statement can use its own variables, but a let
-    -- statement that uses its own variables is an ordinary recursive let.
-    reach :: Int -> R.DoStmt R.Expr -> Maybe Int
-    reach index stmt =
-      let (uses, selfUse) = doStmtUses stmt
-          laterUses =
-            [ definer
-            | entity <- Set.toList uses,
-              Just definer <- [Map.lookup entity definingIndex],
-              definer > index || (selfUse && definer == index)
-            ]
-       in if null laterUses then Nothing else Just (maximum laterUses)
-    reaches = Map.fromList [(index, reach index stmt) | (index, stmt) <- indexed]
-    reachOf index = Map.findWithDefault Nothing index reaches
-    go [] = pure []
-    go remaining@((index, stmt) : rest) =
-      case reachOf index of
-        Nothing -> (stmt :) <$> go rest
-        Just firstEnd -> do
-          let end = extend index firstEnd
-              (segment, after) = splitAt (end - index + 1) remaining
-              knot = RecKnotVariables (knotVariables index end)
-          methods <- doRecMethods qualifier
-          let recStmt = R.DoRecKnot knot (R.DoRecStmt (Just methods) (map snd segment))
-          (recStmt :) <$> go after
-    -- A statement inside the segment can reach further than the segment.
-    extend index end =
-      let end' = maximum (end : mapMaybe reachOf [index .. end])
-       in if end' == end then end else extend index end'
-
--- | The local variables that a resolved statement uses, and whether the
--- statement can use its own variables recursively.
-doStmtUses :: R.DoStmt R.Expr -> (Set.Set Entity, Bool)
-doStmtUses stmt =
-  case R.peelDoStmtSourceSpan stmt of
-    R.DoBind _ _ body -> (localEntities body, True)
-    R.DoExpr _ body -> (localEntities body, False)
-    _ -> (localEntities stmt, False)
 
 -- | Resolve one statement of a recursive group. The variables of the whole
 -- group are already in scope, and each binder takes its entity from the
@@ -2754,183 +2026,6 @@ resolveCmdRecStmt targets stmt =
       R.DoRecStmt Nothing <$> mapM (resolveCmdRecStmt targets) recStmts
   where
     definition name = Found <$> Map.lookup (unqualifiedNameOccurrence name) targets
-
--- | The methods of the desugaring of a @proc@ expression. Each proc
--- expression uses @arr@, @>>>@, and @first@. The other methods are only
--- for the commands that use them, as in GHC. Thus, with RebindableSyntax,
--- a module binds only the methods that its commands use.
-procMethods :: Cmd -> ResolveM R.ProcMethods
-procMethods command =
-  R.ProcMethods
-    <$> exprSyntaxTermName "arr"
-    <*> exprSyntaxTermName ">>>"
-    <*> exprSyntaxTermName "first"
-    <*> method usesApp "app"
-    <*> choice
-    <*> method usesLoop "loop"
-  where
-    commands = subCommands command
-    choice
-      | any usesChoice commands =
-          fmap Just (R.ProcChoice <$> exprSyntaxTermName "|||" <*> choiceConstructor "Left" <*> choiceConstructor "Right")
-      | otherwise = pure Nothing
-    -- A constructor is not rebindable syntax. Thus, it comes from the
-    -- built-in scope, also with RebindableSyntax.
-    choiceConstructor name = do
-      at <- exprMatchSpan
-      info <- currentModuleInfo
-      matchName at NameConId name
-        <$> resolution (matchResolutionSpan at) (IdentifierNamed name) ResolutionNamespaceTerm (builtinTerm name (moduleInfoBuiltins info))
-    method uses name
-      | any uses commands = Just <$> exprSyntaxTermName name
-      | otherwise = pure Nothing
-    usesApp part =
-      case part of
-        CmdArrApp _ HsHigherOrderApp _ -> True
-        _ -> False
-    usesChoice part =
-      case part of
-        CmdIf {} -> True
-        CmdCase {} -> True
-        _ -> False
-    usesLoop part =
-      case part of
-        CmdDo stmts -> any (isRecStmt . peelDoStmtSourceSpan) stmts
-        _ -> False
-    isRecStmt stmt =
-      case stmt of
-        DoRecStmt {} -> True
-        _ -> False
-
--- | A command and all the commands in it. A @proc@ expression in an
--- expression of the command has its own methods, thus its command is not
--- in the list.
-subCommands :: Cmd -> [Cmd]
-subCommands command =
-  command : case command of
-    CmdSourceSpan _ inner -> subCommands inner
-    CmdArrApp {} -> []
-    CmdInfix left _ right -> subCommands left <> subCommands right
-    CmdDo stmts -> concatMap stmtCommands stmts
-    CmdIf _ thenCommand elseCommand -> subCommands thenCommand <> subCommands elseCommand
-    CmdCase _ alts -> concatMap (rhsCommands . caseAltRhs) alts
-    CmdLet _ body -> subCommands body
-    CmdLam _ body -> subCommands body
-    CmdApp inner _ -> subCommands inner
-    CmdPar inner -> subCommands inner
-    CmdArrForm _ commands -> concatMap subCommands commands
-  where
-    stmtCommands stmt =
-      case stmt of
-        DoSourceSpan _ inner -> stmtCommands inner
-        DoBind _ body -> subCommands body
-        DoExpr body -> subCommands body
-        DoLetDecls _ -> []
-        DoRecStmt stmts -> concatMap stmtCommands stmts
-    rhsCommands rhs =
-      case rhs of
-        UnguardedRhs _ body _ -> subCommands body
-        GuardedRhss _ guardedRhss _ -> concatMap (subCommands . guardedRhsBody) guardedRhss
-
--- | The methods of the desugaring of a @rec@ statement: @mfix@ ties the
--- knot, @return@ gives the tuple of the group variables, and @>>=@ binds
--- that tuple for the statements that follow.
-doRecMethods :: DoQualifier -> ResolveM R.DoRecMethods
-doRecMethods qualifier =
-  R.DoRecMethods
-    <$> doSyntaxTermName qualifier "mfix"
-    <*> doSyntaxTermName qualifier "return"
-    <*> doSyntaxTermName qualifier ">>="
-
--- | Give one entity to each variable that the statements bind.
-allocateDoStmtBinders :: [DoStmt body] -> ResolveM (Map.Map Text Entity, Binders)
-allocateDoStmtBinders stmts = do
-  fieldScope <- currentScope
-  foldM addBinder (Map.empty, noBinders) (concatMap (doStmtBinderKeys fieldScope) stmts)
-  where
-    addBinder (targets, scope) key
-      | Map.member key targets = pure (targets, scope)
-      | otherwise = do
-          entity <- freshLocal
-          pure (Map.insert key entity targets, bindTerm key entity scope)
-
--- | The names of the variables that a statement binds, in source order.
--- The record fields give the variables of a record wildcard pattern.
-doStmtBinderKeys :: Scope -> DoStmt body -> [Text]
-doStmtBinderKeys fieldScope stmt =
-  case stmt of
-    DoSourceSpan _ inner -> doStmtBinderKeys fieldScope inner
-    DoBind pat _ -> map (unqualifiedNameOccurrence . snd) (collectPatVarBinders fieldScope Nothing pat)
-    DoLetDecls decls -> map (unqualifiedNameOccurrence . snd) (concatMap (declBinderCandidates fieldScope) decls)
-    DoExpr _ -> []
-    DoRecStmt stmts -> concatMap (doStmtBinderKeys fieldScope) stmts
-
--- | The method that sequences a do statement.
---
--- A bind statement uses @>>=@ and an expression statement uses @>>@.
--- The last statement is the result of the block and gets no method.
--- Ordinary do notation uses the built-in Monad methods.
--- RebindableSyntax uses lexical lookup instead.
--- A qualified do block uses the methods of its module qualifier.
-doMethodName :: DoQualifier -> Bool -> Text -> ResolveM (Maybe R.Name)
-doMethodName qualifier isLast name
-  | isLast = pure Nothing
-  | otherwise = Just <$> doSyntaxTermName qualifier name
-
--- | The module qualifier of a qualified do block such as @M.do@. It is
--- 'Nothing' for an unqualified do block.
-type DoQualifier = Maybe Text
-
--- | The name of a method of a do statement. An unqualified do block gets
--- the syntax term. QualifiedDo gives the block @M.do@ the term @M.name@
--- of the lexical scope, as in GHC. RebindableSyntax does not change this.
-doSyntaxTermName :: DoQualifier -> Text -> ResolveM R.Name
-doSyntaxTermName qualifier name =
-  case qualifier of
-    Nothing -> exprSyntaxTermName name
-    Just moduleQualifier -> do
-      at <- exprMatchSpan
-      scope <- currentScope
-      let resolved = resolveTermName scope (mkName (Just moduleQualifier) kind name)
-      result <- resolution (matchResolutionSpan at) (IdentifierNamed name) ResolutionNamespaceTerm resolved
-      pure (matchName at kind name result) {R.nameQualifier = Just moduleQualifier}
-  where
-    kind = if T.any isAlpha name then NameVarId else NameVarSym
-
--- | The methods of a bind statement. The statement gets the @fail@ method
--- when its pattern can fail to match. The type checker drops the method
--- when the constructors of the pattern make it irrefutable.
-doBindMethods :: DoQualifier -> Bool -> R.Pattern -> ResolveM (Maybe R.DoBindMethods)
-doBindMethods qualifier isLast pat
-  | isLast = pure Nothing
-  | otherwise = do
-      failure <-
-        if patternMayFail pat
-          then Just <$> doSyntaxTermName qualifier "fail"
-          else pure Nothing
-      method <- doSyntaxTermName qualifier ">>="
-      pure (Just (R.DoBindMethods method failure))
-
--- | Whether a pattern can fail to match, as far as its syntax tells. A
--- constructor pattern can fail here; the type checker knows the other
--- constructors of its type and makes the final decision.
-patternMayFail :: R.Pattern -> Bool
-patternMayFail pat =
-  case pat of
-    R.PSourceSpan _ inner -> patternMayFail inner
-    R.PParen inner -> patternMayFail inner
-    R.PAs _ inner -> patternMayFail inner
-    R.PStrict inner -> patternMayFail inner
-    R.PTypeSig inner _ -> patternMayFail inner
-    R.PView _ inner -> patternMayFail inner
-    R.PVar {} -> False
-    R.PWildcard -> False
-    R.PIrrefutable {} -> False
-    R.PTypeBinder {} -> False
-    R.PTypeSyntax {} -> False
-    R.PTuple _ items -> any patternMayFail items
-    R.PBuiltinCon (BuiltinTuple _ _) _ items -> any patternMayFail items
-    _ -> True
 
 resolveArithSeq :: ArithSeq -> ResolveM R.ArithSeq
 resolveArithSeq arithSeq =
@@ -3100,103 +2195,6 @@ resolveClosedBindingGroup scope binderTargets definition signatureScopes decls =
       failure <- resolveFailure span' (IdentifierNamed name) ResolutionNamespaceTerm (openStaticOperandMessage name)
       pure ((localId, span'), failure)
 
--- | The message for a local variable that is not closed in the operand of
--- a @static@ form.
-openStaticOperandMessage :: Text -> String
-openStaticOperandMessage name =
-  "the operand of a static form must be closed, but it uses the local variable " <> T.unpack name
-
--- | The error of each implicit-parameter binding in a group that also has
--- other declarations, in the order of the declarations.
---
--- GHC does not permit a @let@ or @where@ group with both kinds of binding.
-mixedImplicitParamErrors :: [Decl] -> ResolveM [Maybe ResolveError]
-mixedImplicitParamErrors decls
-  | any isImplicitParamDecl decls && not (all isImplicitParamDecl decls) = mapM mark decls
-  | otherwise = pure (map (const Nothing) decls)
-  where
-    isImplicitParamDecl decl =
-      case snd (peelDeclSpan decl) of
-        DeclImplicitParam {} -> True
-        _ -> False
-    mark decl =
-      case peelDeclSpan decl of
-        (declSpan, DeclImplicitParam name _ _) -> do
-          ambient <- currentSpan
-          Just
-            <$> resolveFailure
-              (spanStartNameSpan (declSpan <|> ambient) name)
-              (IdentifierNamed name)
-              ResolutionNamespaceTerm
-              "implicit-parameter binding in a group with other bindings"
-        _ -> pure Nothing
-
--- | The error of each value binding that defines a name again, in the
--- order of the declarations.
---
--- The parser gives each equation of a function as one binding. The
--- adjacent equations of a function with arguments are one definition.
--- Other bindings of one group that define the same name are two
--- definitions. GHC does not permit this. The field scope gives the record
--- fields that a pattern binding can pun.
-duplicateValueErrors :: Scope -> [Decl] -> ResolveM [Maybe ResolveError]
-duplicateValueErrors fieldScope decls
-  -- Almost no group has a repeated name.
-  | not (repeatsName Set.empty Nothing decls) = pure (Nothing <$ decls)
-  | otherwise = traverse (traverse duplicateError) (repeatedBinders Set.empty Nothing decls)
-  where
-    -- Whether 'repeatedBinders' finds a name. Most bindings are functions.
-    repeatsName _ _ [] = False
-    -- The first declaration of a group repeats no name. Many local groups
-    -- have only one declaration.
-    repeatsName defined _ [_] | Set.null defined = False
-    repeatsName defined previous (decl : rest) =
-      case snd (peelDeclSpan decl) of
-        DeclValue value@(FunctionBind name _)
-          | isJust equation && equation == previous -> repeatsName defined previous rest
-          | otherwise -> Set.member key defined || repeatsName (Set.insert key defined) equation rest
-          where
-            !equation = functionEquation value
-            !key = unqualifiedNameOccurrence name
-        DeclValue _ ->
-          let names = map (unqualifiedNameOccurrence . snd) (declBinderCandidates fieldScope decl)
-           in any (`Set.member` defined) names || repeatsName (List.foldl' (flip Set.insert) defined names) Nothing rest
-        _ -> repeatsName defined Nothing rest
-    -- The first binder of each declaration that repeats a name.
-    repeatedBinders _ _ [] = []
-    repeatedBinders defined previous (decl : rest) =
-      case snd (peelDeclSpan decl) of
-        DeclValue value
-          | isJust equation && equation == previous -> Nothing : repeatedBinders defined equation rest
-          | otherwise -> find (\(_, name) -> unqualifiedNameOccurrence name `Set.member` defined) binders : repeatedBinders defined' equation rest
-          where
-            equation = functionEquation value
-            binders = declBinderCandidates fieldScope decl
-            !defined' = List.foldl' (\acc (_, name) -> Set.insert (unqualifiedNameOccurrence name) acc) defined binders
-        _ -> Nothing : repeatedBinders defined Nothing rest
-    duplicateError (span', name) = do
-      ambient <- currentSpan
-      resolveFailure
-        (span' <|> ambient)
-        (IdentifierNamed (unqualifiedNameOccurrence name))
-        ResolutionNamespaceTerm
-        "duplicate definition of a value"
-    -- The name of an equation that the next equation can continue. An
-    -- equation without arguments is a full definition, as in GHC.
-    functionEquation value =
-      case value of
-        FunctionBind name matches
-          | not (null matches),
-            all (not . null . matchPats) matches ->
-              Just (unqualifiedNameOccurrence name)
-        _ -> Nothing
-
-declSignatureScope :: Decl -> Map.Map Text Binders -> Maybe Binders
-declSignatureScope decl signatureScopes =
-  case declBinderCandidate decl of
-    Just (_, name) -> Map.lookup (unqualifiedNameOccurrence name) signatureScopes
-    Nothing -> Nothing
-
 -- | Bind a sequence of patterns left to right. A view pattern's expression
 -- sees the variables that the patterns before it bind, so
 -- @f egr (find egr -> i)@ and @(x, f x -> y)@ resolve as GHC scopes them.
@@ -3213,17 +2211,6 @@ bindPatterns = go noBinders
           -- that binds one.
           (allBound, rest') <- go (if unbound then scope else scope `joinBinders` bound) rest
           pure (allBound, pat' : rest')
-
--- | Bind the elements of a structure left to right. Each element sees the
--- variables that the elements before it bind. The result is the union of
--- all the bound variables.
-bindLeftToRight :: (Traversable t) => (a -> ResolveM (Binders, b)) -> t a -> ResolveM (Binders, t b)
-bindLeftToRight bind = mapAccumM step noBinders
-  where
-    step bound item = do
-      (scope, item') <- extendBinders bound (bind item)
-      -- Most binding structures have one element or bind few variables.
-      pure (if isNoBinders bound then scope else scope `joinBinders` bound, item')
 
 bindPattern :: Pattern -> ResolveM (Binders, R.Pattern)
 bindPattern pat =
@@ -3328,15 +2315,6 @@ bindPattern pat =
       _ <- unhandledSyntax ResolutionNamespaceTerm "PQuasiQuote"
       pure (noBinders, fromParserPattern pat)
 
--- | Bind a variable of a pattern, and give a warning if it shadows a name.
-bindPatternVariable :: Maybe SourceSpan -> UnqualifiedName -> ResolveM (Binders, R.UnqualifiedName)
-bindPatternVariable sp name = do
-  entity <- freshLocal
-  let key = unqualifiedNameOccurrence name
-  warnShadowing (knownSourceSpan (unqualifiedNameSourceSpan name) <|> sp) key
-  name' <- resolveUnqualifiedNameTo sp ResolutionNamespaceTerm (Found entity) name
-  pure (termBinder key entity, name')
-
 resolvePatternDefinition :: TermDefinition -> Pattern -> ResolveM R.Pattern
 resolvePatternDefinition termDefinition pat =
   direct $ \() -> case pat of
@@ -3398,32 +2376,6 @@ resolvePatternDefinition termDefinition pat =
       R.PTypeSig <$> resolvePatternDefinition termDefinition inner <*> resolveType ty
     PSplice expr ->
       R.PSplice <$> resolveExpr expr
-
--- | A record wildcard in a pattern binds each remaining field to a variable
--- with the field name. The pattern lists these fields as puns, so a later
--- phase sees an ordinary record pattern. The first argument is the
--- constructor, and the second argument resolves the variable.
-resolveWildcardField :: R.Name -> (Maybe SourceSpan -> UnqualifiedName -> ResolveM R.UnqualifiedName) -> Text -> ResolveM (R.RecordField R.Pattern)
-resolveWildcardField conName resolveVariable fieldName = do
-  ambient <- currentSpan
-  let sp = knownSourceSpan (R.nameSourceSpan conName) <|> ambient
-  punnedField fieldName . R.PVar
-    <$> resolveVariable sp (mkUnqualifiedName NameVarId fieldName) {unqualifiedNameSourceSpan = fromMaybe noSourceSpan sp}
-
-bindRecordWildcardFields :: Name -> [RecordField Pattern] -> Bool -> ResolveM [(Text, Entity)]
-bindRecordWildcardFields conName fields wildcard =
-  mapM bindField =<< wildcardFieldNames conName fields wildcard
-  where
-    bindField fieldName = do
-      entity <- freshLocal
-      pure (fieldName, entity)
-
--- | The field names that a record wildcard binds, taken from the
--- constructor in the current scope.
-wildcardFieldNames :: Name -> [RecordField Pattern] -> Bool -> ResolveM [Text]
-wildcardFieldNames conName fields wildcard = do
-  scope <- currentScope
-  pure (recordWildcardFieldNames scope conName fields wildcard)
 
 resolveDataDecl :: Text -> DataDecl -> ResolveM R.DataDecl
 resolveDataDecl keyword dataDecl = do
@@ -3819,228 +2771,6 @@ bindTyVarBinders binders =
       let boundScope' = bindType (tyVarBinderName binder) entity boundScope
       pure (boundScope', acc <> [binder'])
 
-allocateLocalDeclBinders :: [Decl] -> ResolveM (Map.Map Text Entity, Binders)
-allocateLocalDeclBinders decls = do
-  fieldScope <- currentScope
-  -- A signature names a binder of the group. Only a binding gives a
-  -- warning, at the binder.
-  mapM_
-    (\(span', name) -> warnShadowing span' (unqualifiedNameOccurrence name))
-    (concatMap (declBinderCandidates fieldScope) (filter isValueDecl decls))
-  (targets, scope) <- foldM (step fieldScope) (Map.empty, noBinders) decls
-  -- A local binder hides the fixity of an outer operator with the same
-  -- name. Thus, each local binder gets its local fixity or the default.
-  let declared = Map.unions (map localDeclFixities decls)
-      fixities = Map.union declared (Map.map (const defaultOperatorFixity) targets)
-  pure (targets, scope {binderFixities = Map.restrictKeys fixities (Map.keysSet targets)})
-  where
-    isValueDecl decl =
-      case snd (peelDeclSpan decl) of
-        DeclValue _ -> True
-        _ -> False
-    step fieldScope acc decl = foldM addBinder acc (declBinderCandidates fieldScope decl)
-    addBinder (targets, scope) (_, name) = do
-      entity <- freshLocal
-      let key = unqualifiedNameOccurrence name
-      pure (Map.insert key entity targets, bindTerm key entity scope)
-
--- | The term operator fixities that a local declaration group declares.
-localDeclFixities :: Decl -> Map.Map Text OperatorFixity
-localDeclFixities decl =
-  case snd (peelDeclSpan decl) of
-    DeclFixity assoc mNamespace mPrec ops
-      | mNamespace /= Just IEEntityNamespaceType ->
-          Map.fromList [(unqualifiedNameOccurrence op, OperatorFixity assoc (fromMaybe 9 mPrec)) | op <- ops]
-    _ -> Map.empty
-
--- | Collect all term binders introduced by a declaration (handles tuple patterns etc.)
-declBinderCandidates :: Scope -> Decl -> [(Maybe SourceSpan, UnqualifiedName)]
-declBinderCandidates fieldScope decl =
-  let (outerSp, innerDecl) = peelDeclSpan decl
-   in case innerDecl of
-        DeclValue valueDecl ->
-          case valueDecl of
-            FunctionBind name _ ->
-              let loc = outerSp
-               in [(spanStartNameSpan loc (unqualifiedNameOccurrence name), name)]
-            PatternBind _ pat _ ->
-              let loc = peelPatternSpan pat <|> outerSp
-               in collectPatVarBinders fieldScope loc pat
-        DeclTypeSig [name] _ ->
-          [(spanStartNameSpan outerSp (unqualifiedNameOccurrence name), name)]
-        _ -> []
-
-declBinderCandidate :: Decl -> Maybe (Maybe SourceSpan, UnqualifiedName)
-declBinderCandidate decl =
-  let (outerSp, innerDecl) = peelDeclSpan decl
-   in case innerDecl of
-        DeclValue valueDecl ->
-          case valueDecl of
-            FunctionBind name _ ->
-              let loc = outerSp
-               in Just (spanStartNameSpan loc (unqualifiedNameOccurrence name), name)
-            PatternBind _ pat _ ->
-              case peelPatternSourceSpan pat of
-                PVar name ->
-                  let loc =
-                        peelPatternSpan pat <|> outerSp
-                   in Just (spanStartNameSpan loc (unqualifiedNameOccurrence name), name)
-                _ -> Nothing
-        DeclTypeSig [name] _ ->
-          Just (spanStartNameSpan outerSp (unqualifiedNameOccurrence name), name)
-        _ -> Nothing
-
-topLevelTermDefinition :: Scope -> TermDefinition
-topLevelTermDefinition scope name =
-  Just (lookupTermDefinition (unqualifiedNameOccurrence name) scope)
-
-resolveTermDefinitionAt :: Maybe SourceSpan -> TermDefinition -> UnqualifiedName -> ResolveM R.UnqualifiedName
-resolveTermDefinitionAt span' termDefinition name =
-  case termDefinition name of
-    Just resolved ->
-      resolveUnqualifiedNameTo (spanStartNameSpan span' (unqualifiedNameOccurrence name)) ResolutionNamespaceTerm resolved name
-    Nothing -> pure (fromParserUnqualifiedName name)
-
-resolveUnqualifiedNameTo :: Maybe SourceSpan -> ResolutionNamespace -> Resolution -> UnqualifiedName -> ResolveM R.UnqualifiedName
-resolveUnqualifiedNameTo span' namespace resolved name =
-  withResolution span' (IdentifierNamed (R.unqualifiedNameText copy)) namespace resolved $
-    \result -> copy {R.unqualifiedNameResolution = Just result}
-  where
-    -- The text of the copy is the occurrence.
-    !copy = fromParserUnqualifiedName name
-
-resolveNameTo :: Maybe SourceSpan -> ResolutionNamespace -> Resolution -> Name -> ResolveM R.Name
-resolveNameTo span' namespace resolved name =
-  withResolution span' (IdentifierNamed (R.nameText copy)) namespace resolved $
-    \result -> copy {R.nameResolution = Just result}
-  where
-    -- The text of the copy is the occurrence.
-    !copy = fromParserName name
-
--- | A name occurrence with its resolution result.
-nameWithResult :: Name -> ResolutionResult -> R.Name
-nameWithResult name result =
-  (fromParserName name) {R.nameResolution = Just result}
-
-resolveTermUse :: Name -> ResolveM R.Name
-resolveTermUse name = do
-  target <- currentTermUse name
-  resolveTermUseTo target name
-
--- | 'resolveTermUse' for a name with a known resolution in the scope.
-resolveTermUseTo :: Resolution -> Name -> ResolveM R.Name
-resolveTermUseTo target name = do
-  sp <- currentSpan
-  resolved <- closedTermUse sp name target
-  resolveNameTo sp ResolutionNamespaceTerm resolved name
-
--- | Refuse a use of a local binder from outside the operand of the
--- innermost @static@ form. Also refuse a use, in the arrow of a command,
--- of a local binder of the @proc@ expression.
-closedTermUse :: Maybe SourceSpan -> Name -> Resolution -> ResolveM Resolution
-closedTermUse span' name resolved =
-  case resolved of
-    Found (EntityLocal localId) -> do
-      restricted <- localUsesRestricted
-      if restricted then localUse localId else pure resolved
-    _ -> pure resolved
-  where
-    localUse localId = do
-      outside <- isStaticOuterLocal localId
-      commandLocal <- isCommandLocal (nameOccurrence name) localId
-      -- A closed binder from outside the operand is permitted.
-      use <- if outside then staticLocalUse span' localId else pure StaticLocalClosed
-      pure $
-        case use of
-          StaticLocalOpen -> NotFound (openStaticOperandMessage (nameOccurrence name))
-          _
-            | commandLocal -> NotFound ("the arrow of a command cannot use the variable " <> T.unpack (nameOccurrence name) <> ", because the proc expression binds it")
-            | otherwise -> resolved
-
--- | The resolution of a term occurrence: the term of its exact mark, or the
--- term that the scope gives for its name. See 'exactName'.
-currentTermUse :: Name -> ResolveM Resolution
-currentTermUse name =
-  direct $ \() -> case exactName name of
-    -- The occurrence of a name without a mark is its full text.
-    Nothing -> lookupCurrentTerm (nameQualifier name) (nameText name)
-    Just global
-      | globalNameNamespace global == ResolutionNamespaceTerm -> pure (Found (EntityGlobal global))
-      | otherwise -> lookupCurrentTerm (nameQualifier name) (nameOccurrence name)
-
--- | The span of the token of a name. A name without a span takes the start
--- of the syntax around it, which has the given span.
-nameTokenSpan :: Maybe SourceSpan -> Name -> Maybe SourceSpan
-nameTokenSpan enclosing name =
-  case knownSourceSpan (nameSourceSpan name) of
-    Nothing -> spanStartNameSpan enclosing (nameOccurrence name)
-    known -> known
-
--- | Resolve a term name that has its own place in the source, such as an
--- infix operator. The parser gives the name the span of its token. A name
--- without a span takes the start of the enclosing syntax.
-resolveTermUseAtName :: Name -> ResolveM R.Name
-resolveTermUseAtName name = do
-  sp <- currentSpan
-  let !nameSpan = nameTokenSpan sp name
-  target <- currentTermUse name
-  resolved <- closedTermUse nameSpan name target
-  resolveNameTo nameSpan ResolutionNamespaceTerm resolved name
-
--- | Resolve the label of a record field in a record update. A field
--- without a selector function has no term with its label, so the label
--- names it before any term. A local binder cannot be a field, thus the
--- label skips the local binders, as in GHC. For example, the label in
--- @g s\@S { f } = s { f = f }@ names the field and not the pun binder.
---
--- With DuplicateRecordFields, two imported or declared record types can
--- give a label two selectors. GHC then selects the field from the type of
--- the record, as the @_code@ of @go x\@(ResponseError ..) = x { _code = ..
--- }@ in lsp-types, where an import also gives the @_code@ field of
--- @Diagnostic@. The label then gets no resolution, and the type checker
--- selects the data type from the type of the record.
---
--- The same rule applies to two fields that modules declare with
--- NoFieldSelectors. The @value@ fields of @TxOut@ and @SigInput@ in
--- haskoin-core are an example. The resolver does not select one of them.
-resolveFieldLabelAtName :: Name -> ResolveM R.Name
-resolveFieldLabelAtName name = do
-  scope <- currentScope
-  info <- currentModuleInfo
-  case fieldOnlyCandidates scope name of
-    [] -> do
-      moduleScope' <- currentModuleScope
-      if DuplicateRecordFields `elem` moduleInfoExtensions info && ambiguousTermName moduleScope' name
-        then pure (fromParserName name)
-        else withScope moduleScope' (resolveTermUseAtName name)
-    candidates@((_, entity) : _)
-      | all ((== entity) . snd) candidates -> resolveFieldEntityAtName name entity
-      | otherwise -> pure (fromParserName name)
-
--- | Whether a term name can name more than one entity of a scope.
-ambiguousTermName :: Scope -> Name -> Bool
-ambiguousTermName scope name =
-  case nameQualifier name of
-    Nothing -> ambiguousIn scope
-    Just qualifier -> maybe False ambiguousIn (Map.lookup qualifier (scopeQualifiedModules scope))
-  where
-    ambiguousIn names = maybe False ((> 1) . Set.size) (Map.lookup (nameOccurrence name) (scopeTermConflicts names))
-
--- | The fields with the label of a name that modules declare with
--- NoFieldSelectors. A qualified name looks in the scope of its qualifier.
-fieldOnlyCandidates :: Scope -> Name -> [(Text, Entity)]
-fieldOnlyCandidates scope name =
-  case nameQualifier name of
-    Nothing -> lookupFieldOnlyCandidates (nameOccurrence name) scope
-    Just qualifier -> maybe [] (lookupFieldOnlyCandidates (nameOccurrence name)) (Map.lookup qualifier (scopeQualifiedModules scope))
-
--- | Resolve a record field label to a field that the scope gives.
-resolveFieldEntityAtName :: Name -> Entity -> ResolveM R.Name
-resolveFieldEntityAtName name entity = do
-  sp <- currentSpan
-  let !nameSpan = nameTokenSpan sp name
-  resolveNameTo nameSpan ResolutionNamespaceTerm (Found entity) name
-
 resolveInfixExpr :: Expr -> ResolveM R.Expr
 resolveInfixExpr expr = do
   scope <- currentScope
@@ -4068,40 +2798,6 @@ resolveInfixExpr expr = do
         ESourceSpan _ inner -> isInfixOperand inner
         EInfix {} -> True
         _ -> False
-
--- | Check fixities before resolving the operators. Each operator gets one
--- resolution. An ambiguous chain keeps its left-nested tree and marks the
--- selected operator.
-resolveInfixChain :: (a -> R.Name -> a -> a) -> InfixChain Name a -> ResolveM a
--- Most chains have one operator, and its fixity does not change the tree.
-resolveInfixChain build (InfixChain left [(op, right)]) =
-  (\name -> build left name right) <$> resolveTermUseAtName op
-resolveInfixChain build chain = do
-  scope <- currentScope
-  ambient <- currentSpan
-  let ops = prepareInfix (resolveFixityName scope) chain
-  case ambiguousInfixOp ops of
-    Nothing -> rebuildInfix build <$> traverseOperators resolveOperator ops
-    Just ambiguous ->
-      buildLeftInfix build <$> traverseOperators (resolveAmbiguousOperator ambient ambiguous) ops
-  where
-    resolveOperator op = do
-      name <- resolveTermUseAtName (resolvedInfixName op)
-      pure op {resolvedInfixName = name}
-    resolveAmbiguousOperator ambient ambiguous op
-      | resolvedInfixIndex op == resolvedInfixIndex ambiguous =
-          ambiguousFixityName ambient (resolvedInfixName op)
-      | otherwise = resolveTermUseAtName (resolvedInfixName op)
-
-ambiguousFixityName :: Maybe SourceSpan -> Name -> ResolveM R.Name
-ambiguousFixityName ambient name = do
-  result <-
-    resolution
-      (knownSourceSpan (nameSourceSpan name) <|> spanStartNameSpan ambient (nameOccurrence name))
-      (IdentifierNamed (nameOccurrence name))
-      ResolutionNamespaceTerm
-      (NotFound "ambiguous fixity")
-  pure (nameWithResult name result)
 
 -- | Apply operator fixities to a type chain and keep each promotion.
 resolveInfixType :: Type -> ResolveM R.Type
@@ -4150,81 +2846,6 @@ resolveInfixType ty = direct $ \() -> do
               (NotFound "ambiguous fixity")
           pure (nameWithResult name result, promotion)
       | otherwise = resolvedInfixName <$> resolveOperator operator
-
-flattenInfixExpr :: Expr -> InfixChain Name Expr
-flattenInfixExpr = flattenInfix split
-  where
-    split (EInfix left op right) = Just (left, op, right)
-    split _ = Nothing
-
-flattenInfixPattern :: Pattern -> InfixChain Name Pattern
-flattenInfixPattern = flattenInfix split
-  where
-    split (PInfix left op right) = Just (left, op, right)
-    split _ = Nothing
-
-resolveTypeConstructorUse :: TypePromotion -> Name -> ResolveM R.Name
-resolveTypeConstructorUse promotion name =
-  direct $ \() -> case promotion of
-    Unpromoted ->
-      case exactName name of
-        -- The occurrence of a name without a mark is its full text.
-        Nothing -> lookupCurrentType (nameQualifier name) (nameText name) >>= resolveUnpromoted
-        Just global -> case globalNameNamespace global of
-          -- A splice can give a data constructor with no promotion mark, as
-          -- singletons-th does for @SBox (Box n)@. As in GHC, the
-          -- constructor of its exact mark is the use, also if a type has
-          -- the same name.
-          ResolutionNamespaceTerm -> do
-            sp <- currentSpan
-            resolveNameTo sp ResolutionNamespaceTerm (Found (EntityGlobal global)) name
-          ResolutionNamespaceType -> resolveUnpromoted (Found (EntityGlobal global))
-          ResolutionNamespaceModule -> lookupCurrentType (nameQualifier name) (nameOccurrence name) >>= resolveUnpromoted
-    -- A promoted constructor of a splice result has an exact mark.
-    Promoted -> do
-      sp <- currentSpan
-      target <- currentTermUse name
-      resolveNameTo sp ResolutionNamespaceTerm target name
-  where
-    resolveUnpromoted target = do
-      sp <- currentSpan
-      info <- currentModuleInfo
-      case target of
-        unresolved@(NotFound _)
-          | DataKinds `elem` moduleInfoExtensions info -> do
-              promoted <- currentTermUse name
-              case promoted of
-                NotFound _ -> resolveNameTo sp ResolutionNamespaceType unresolved name
-                resolved -> resolveNameTo sp ResolutionNamespaceTerm resolved name
-        -- A constructor of a type data declaration is a type name with an
-        -- entity of the term namespace. Its use is a promoted constructor.
-        resolved@(Found (EntityGlobal global))
-          | globalNameNamespace global == ResolutionNamespaceTerm ->
-              resolveNameTo sp ResolutionNamespaceTerm resolved name
-        resolved -> resolveNameTo sp ResolutionNamespaceType resolved name
-
-typePromotionNamespace :: TypePromotion -> ResolutionNamespace
-typePromotionNamespace promotion =
-  case promotion of
-    Unpromoted -> ResolutionNamespaceType
-    Promoted -> ResolutionNamespaceTerm
-
-resolveTypeUseAtName :: Name -> ResolveM R.Name
-resolveTypeUseAtName name = do
-  sp <- currentSpan
-  let !nameSpan = nameTokenSpan sp name
-  target <- lookupCurrentType (nameQualifier name) (nameOccurrence name)
-  resolveNameTo nameSpan ResolutionNamespaceType target name
-
-resolveScopedTypeVariableUse :: UnqualifiedName -> ResolveM R.UnqualifiedName
-resolveScopedTypeVariableUse name = do
-  sp <- currentSpan
-  resolved <- lookupCurrentType Nothing (unqualifiedNameOccurrence name)
-  -- A type variable the scope does not know is left alone: the binder that
-  -- would give it a meaning may be implicit, so this is no error.
-  case resolved of
-    NotFound _ -> pure (fromParserUnqualifiedName name)
-    _ -> resolveUnqualifiedNameTo sp ResolutionNamespaceType resolved name
 
 -- | Resolve the constructor names and the field selectors of a constructor
 -- declaration, after 'resolveDataConDecl' resolved its types.

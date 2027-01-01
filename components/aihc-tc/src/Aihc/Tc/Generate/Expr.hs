@@ -14,31 +14,101 @@ module Aihc.Tc.Generate.Expr
   )
 where
 
-import Aihc.Resolve (RecKnotVariables (..), Resolved (..), displayIdentifier, resolvedOf)
-import Aihc.Tc.Annotations (TcAbstraction (..), TcAnnotated (..), TcAnnotation (..), TcOccurrence (..), TcRecStmt (..), TcWrapped (..), TcWrapper (..), abstractionWrapper, composeWrappers, instantiationWrapper, pendingAnnotation, pendingCast, CastDirection (..), pendingTypeLambdaAnnotation)
+import Aihc.Resolve (RecKnotVariables (..), Resolved (..), displayIdentifier)
+import Aihc.Tc.Annotations (TcAnnotated (..), TcAnnotation (..), TcRecStmt (..), pendingAnnotation)
 import Aihc.Tc.Condition (anyM)
 import Aihc.Tc.Constraint
-import Aihc.Tc.Env (DataConFieldInfo (..), DataConInfo (..), DataTypeInfo (..), PatSynDirection (..), PatSynInfo (..), RecordHead (..), TyConInfo (..))
+import Aihc.Tc.Env (DataConFieldInfo (..), DataConInfo (..), RecordHead (..), TyConInfo (..))
 import Aihc.Tc.Error (TcErrorKind (..))
-import Aihc.Tc.Evidence (EvTerm (..), EvVar)
-import Aihc.Tc.Generate.Bind (checkGuardedRhss, checkLocalDecls, freeVarsCompStmts, freeVarsExpr, inferGuardQualifiers, inferGuardedRhss, inferLocalDecls, localSigToScheme, prepareScrutinee)
+import Aihc.Tc.Generate.Bind
+  ( checkGuardedRhss,
+    checkLocalDecls,
+    freeVarsCompStmts,
+    freeVarsExpr,
+    inferGuardQualifiers,
+    inferGuardedRhss,
+    inferLocalDecls,
+    localSigToScheme,
+    prepareScrutinee,
+  )
+import Aihc.Tc.Generate.Expr.Name
+  ( annotateOperatorCast,
+    annotatePendingName,
+    checkSyntaxMethod,
+    inferFieldSelection,
+    inferGetFieldProjection,
+    inferImplicitParam,
+    inferNameOccurrence,
+    inferOperator,
+    inferOverloadedLabel,
+    inferOverloadedLiteral,
+    inferPrimitiveLiteral,
+    inferVar,
+    instantiateExprAt,
+    instantiateListConstructor,
+    isVariableLabel,
+    literalResult,
+    primitiveLiteralTypeName,
+    recordConApplication,
+    resolvedListTyCon,
+    setLiteralTc,
+  )
+import Aihc.Tc.Generate.Expr.Spine
+  ( ArgPlan (..),
+    ArgState (..),
+    SpineFrame (..),
+    SpineHead (..),
+    SpineStep (..),
+    checksExpectedResult,
+    collectSpine,
+    frameNeedsExpectedType,
+    guidedArgument,
+    hasQualifiedGivens,
+    instantiatedTypeArgs,
+    isBareVariable,
+    isConstructorArgument,
+    isGuardedArgument,
+    isMonadicDoFlavor,
+    isSectionArgument,
+    isTypeArgFrame,
+    isVariableApplication,
+    mentionsOpenFamily,
+    mentionsPolyType,
+    nameTypeArgs,
+    pendingTypeArgs,
+    prefixOperatorHead,
+    qualifiedArgument,
+    requiredTypeFrames,
+    spineHasQualifiedParameter,
+    spineResultType,
+    syntaxResolution,
+    uniqueKey,
+    visibleTypeArgs,
+  )
+import Aihc.Tc.Generate.Expr.Subsume
+  ( atSpan,
+    checkInferredHigherRankArgument,
+    contextGivesEquality,
+    finishHigherRankArgument,
+    givenEqualityArgumentScope,
+    instantiateSigmaType,
+    skolemizeSigmaType,
+    subsumeToExpected,
+  )
 import Aihc.Tc.Generate.Pattern
 import Aihc.Tc.Generate.PatternBranch (solvePatternBranch)
-import Aihc.Tc.Generate.Record (lookupRecordHead, orderRecordFields, recordFieldLabel, recordHeadNameSyntax, recordUpdateHeads, synthesizedRecordLocal)
-import Aihc.Tc.Instantiate (Instantiation (..), instantiateWithArgs)
+import Aihc.Tc.Generate.Record (recordFieldLabel, recordHeadNameSyntax, recordUpdateHeads, synthesizedRecordLocal)
+import Aihc.Tc.Instantiate (Instantiation (..))
 import Aihc.Tc.Kind (checkSurfaceType, explicitForallNames, scopedSigTyVars, tcTypeKind, unboxedSumType)
 import Aihc.Tc.Monad
 import Aihc.Tc.QuickLook (metaVariables, quickLookUnify)
 import Aihc.Tc.Solve (SolveResult (..), solveTree, typeTyVars, unifyWithoutGivens)
-import Aihc.Tc.Solve.Dict (DictResult (..), MatchableGivens (..), reduceByInstance, solveDictWithGivens)
-import Aihc.Tc.Solve.Equality (residualEquality)
 import Aihc.Tc.Solve.Family (isTypeFamilyTyCon, reduceTypeFamilies, typeMentionsFamily)
-import Aihc.Tc.Solve.FunDep (improveFunDeps)
 import Aihc.Tc.Solve.InertSet (InertSet (..))
 import Aihc.Tc.Syntax
-  ( noSourceSpan, SourceSpan, mkUnqualifiedName, nameResolved,
+  ( noSourceSpan,
+    SourceSpan,
     ArithSeq (..),
-    ArrowKind (..),
     TyVarBinder (..),
     CaseAlt (..),
     Cmd (..),
@@ -49,32 +119,24 @@ import Aihc.Tc.Syntax
     DoRecMethods (..),
     DoStmt (..),
     Expr (..),
-    ExprTc (..),
     FloatType (..),
     GuardedRhs (..),
     LambdaCaseAlt (..),
     LiteralSyntax (..),
     Name (..),
-    NameType (..),
     NumericType (..),
     Pattern (..),
     PatternTc (..),
-    Pragma,
     ProcChoice (..),
     ProcMethods (..),
     RecordField (..),
     Rhs (..),
-    SourceSpan,
     TcCmd (..),
     TcCmdTop (..),
     TcProc (..),
     TupleFlavor (..),
     Type (..),
-    TypeLiteral (..),
-    TypePromotion (..),
     UnqualifiedName (..),
-    addNameCast,
-    addNameTc,
     annotateBranchCast,
     annotateGeneratorCast,
     annotateTransformCast,
@@ -88,22 +150,20 @@ import Aihc.Tc.Syntax
     peelExprSourceSpan,
     qualifyName,
     setCompStmtTc,
-    renderName,
   )
 import Aihc.Tc.Syntax.Traverse (Walk (..), Walkable, collected, idWalk, runCollect, walk)
 import Aihc.Tc.TypeScheme (schemeToType)
 import Aihc.Tc.Types
-import Aihc.Tc.Unify (unifyDeferring, unifyDeferringUnderGivens, unifyTypes)
-import Aihc.Tc.Zonk (zonkImplicitParamPred, zonkPred, zonkType)
+import Aihc.Tc.Unify (unifyDeferring, unifyDeferringUnderGivens)
+import Aihc.Tc.Zonk (zonkType)
 import Control.Applicative ((<|>))
 import Control.Monad (forM, forM_, mfilter, when, zipWithM)
 import Data.Bifunctor qualified as Bifunctor
-import Data.Char (isLower, isUpper)
 import Data.IntSet (IntSet)
 import Data.IntSet qualified as IntSet
-import Data.List (nubBy, partition)
+import Data.List (nubBy)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe, maybeToList)
+import Data.Maybe (fromMaybe, isJust, isNothing, maybeToList)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -327,117 +387,6 @@ quoteBodySplices =
           }
     )
 
-literalResult :: Expr -> TcM TcType -> TcM (Expr, TcType, WantedConstraints)
-literalResult expr typeAction = do
-  ty <- typeAction
-  pure (setLiteralTc (pendingAnnotation ty [] [] []) expr, ty, mempty)
-
--- | Infer the type of a variable reference.
-inferVar :: Maybe SourceSpan -> Name -> TcM (Expr, TcType, WantedConstraints)
-inferVar ambient nameSyntax = do
-  (mPending, ty, cts) <- inferNameOccurrence ambient nameSyntax
-  -- The name of the variable holds the annotation of the occurrence.
-  let annotated = EVar nameSyntax {nameTc = fromTcAnnotation <$> mPending}
-      expr =
-        case mPending of
-          Just _ -> atSpan (knownSourceSpan (nameSourceSpan nameSyntax)) annotated
-          Nothing -> annotated
-  pure (expr, ty, simpleWanteds cts)
-
--- | Infer the type of an implicit-parameter use such as @?x@.
---
--- The use has a fresh type and wants @?x@ at that type. The solver connects
--- the wanted constraint to a binding, and the evidence is the bound value.
-inferImplicitParam :: Maybe SourceSpan -> Text -> TcM (Expr, TcType, WantedConstraints)
-inferImplicitParam sp name = do
-  ty <- freshMetaTv
-  ct <- newWanted (ImplicitParamOrigin name) sp (IParamPred name ty)
-  let expr = atSpan sp (EImplicitParam (Just (fromTcAnnotation (pendingAnnotation ty [] [ctEvVar ct] []))) name)
-  pure (expr, ty, simpleWanted ct)
-
-inferOperator :: Maybe SourceSpan -> Name -> TcM (Name, TcType, [Ct])
-inferOperator ambient nameSyntax = do
-  (mPending, ty, cts) <- inferNameOccurrence ambient nameSyntax
-  let name' =
-        case mPending of
-          Just pending -> annotatePendingName pending nameSyntax
-          Nothing -> nameSyntax
-  pure (name', ty, cts)
-
-inferNameOccurrence :: Maybe SourceSpan -> Name -> TcM (Maybe TcAnnotation, TcType, [Ct])
-inferNameOccurrence ambient nameSyntax = do
-  let sp = knownSourceSpan (nameSourceSpan nameSyntax) <|> ambient
-      name = renderName nameSyntax
-  target <- resolvedTermTarget nameSyntax
-  mBinder <- lookupResolvedTerm name target
-  -- Only a constructor name can be a pattern synonym.
-  when (isConstructorName nameSyntax) $
-    rejectUnidirectionalPatSyn sp name target
-  case mBinder of
-    Just (TcIdBinder scheme _) -> do
-      inst <- instantiateWithArgs scheme
-      -- A wanted from a nested context keeps the depth of the context.
-      -- The application that holds the occurrence decreases the depth by
-      -- the number of its value arguments.
-      cts <- zipWith (\depth ct -> ct {ctNestedDepth = depth}) (instPredDepths inst) <$> mapM (newWanted (OccurrenceOf name) sp) (instPreds inst)
-      let typeArgs = instTypeArgs inst
-          inferredCount = length typeArgs - length (instSpecifiedArgs inst)
-          evidenceVars = map ctEvVar cts
-          pending = occurrenceAnnotation (instType inst) typeArgs inferredCount evidenceVars
-      pure (pending, instType inst, cts)
-    Just (TcMonoIdBinder ty) -> do
-      (instantiatedTy, typeArgs, predicates) <- instantiateSigmaType ty
-      cts <- mapM (newWanted (OccurrenceOf name) sp) predicates
-      let evidenceVars = map ctEvVar cts
-      pure (occurrenceAnnotation instantiatedTy typeArgs 0 evidenceVars, instantiatedTy, cts)
-    Nothing -> do
-      -- A record field whose type has an existential variable has no
-      -- selector function. Record construction, record patterns, and
-      -- record wildcards can still name it, but a use as a function is an
-      -- error, as in GHC.
-      existentialField <- isExistentialRecordField name target
-      if existentialField
-        then do
-          emitError sp (OtherError ("Cannot use record selector " <> T.unpack name <> " as a function due to escaped type variables"))
-          ty <- freshMetaTv
-          pure (Nothing, ty, [])
-        else abortTc ("resolved term missing from type environment: " <> show name <> " resolved as " <> show target)
-
--- | Whether a term is a record field of a constructor of the same module
--- that has no selector function, because its type has an existential
--- variable.
-isExistentialRecordField :: Text -> Entity -> TcM Bool
-isExistentialRecordField name target =
-  case target of
-    EntityGlobal global -> do
-      dataTypes <- getModuleDataTypes (globalNameModule global, globalNamePackage global)
-      pure $
-        or
-          [ True
-          | dataType <- dataTypes,
-            constructor <- dtiConstructors dataType,
-            moduleIdentityName (dciOrigin constructor) == globalNameModule global,
-            field <- dciFields constructor,
-            dcfiLabel field == Just name || dcfiLabel field == Just (globalNameText global)
-          ]
-    _ -> pure False
-
--- | A unidirectional pattern synonym has no builder. An expression cannot
--- use it.
-rejectUnidirectionalPatSyn :: Maybe SourceSpan -> Text -> Entity -> TcM ()
-rejectUnidirectionalPatSyn sp name target = do
-  mPatSyn <- lookupPatSynTarget target
-  case mPatSyn of
-    Just info
-      | psiDirection info == PatSynUnidirectionalInfo ->
-          emitError sp (OtherError ("unidirectional pattern synonym " <> T.unpack name <> " cannot be used as an expression"))
-    _ -> pure ()
-
-occurrenceAnnotation :: TcType -> [TcType] -> Int -> [EvVar] -> Maybe TcAnnotation
-occurrenceAnnotation ty typeArgs inferredCount evidenceVars
-  | null typeArgs && null evidenceVars = Nothing
-  | otherwise = Just (pendingAnnotation ty typeArgs evidenceVars []) {tcAnnInferredTypeArgs = inferredCount}
-
 -- | Quantify free variables in an expression signature. Each name denotes
 -- one variable. Keep variables from the enclosing scope unchanged.
 -- 'sigToScheme' also permits a result of any @TYPE r@ kind.
@@ -505,119 +454,6 @@ inferMonoTypeSig sp inner tyAnn sigTy = do
   -- the cast the proof carries. The annotation is dropped again when the
   -- proof is reflexivity.
   pure (annotateSigCast sigTy ev (ETypeSig inner' tyAnn), sigTy, cts <> simpleWanted sigCt)
-
--- | Infer an overloaded literal that a class method converts.
---
--- @literalResolutions@ holds the resolution of the type of the argument of
--- the method, when the resolver gives it. The argument type of the method
--- must then equal that type. An integer literal is
--- @fromInteger (n :: Integer)@.
---
--- The literal gets one annotation: the result type, with the type
--- arguments and the evidence of the method.
-inferOverloadedLiteral :: Maybe SourceSpan -> Text -> [Resolved] -> Resolved -> Expr -> TcM (Expr, TcType, WantedConstraints)
-inferOverloadedLiteral ambient methodName literalResolutions resolution literalExpr = do
-  let sp = resolutionSpan resolution <|> ambient
-  (methodTy, typeArgs, methodCts) <- inferResolvedSyntaxMethod sp methodName resolution
-  resultTy <- freshMetaTv
-  ev <- freshEvVar
-  literalArgTy <-
-    case methodTy of
-      TcFunTy argumentTy _ -> pure argumentTy
-      _ -> abortTc (T.unpack methodName <> " does not have a function type")
-  literalCts <- concat <$> mapM (\literalResolution -> resolvedLiteralCts sp literalResolution literalArgTy) literalResolutions
-  let expectedMethodTy = TcFunTy literalArgTy resultTy
-      methodEq =
-        mkWantedEqCt
-          TypeTrace
-            { typeTraceType = methodTy,
-              typeTraceRole = ActualType,
-              typeTraceOrigin = ConstraintTypeOrigin (OccurrenceOf methodName)
-            }
-          TypeTrace
-            { typeTraceType = expectedMethodTy,
-              typeTraceRole = ExpectedType,
-              typeTraceOrigin = ConstraintTypeOrigin (LitOrigin sp)
-            }
-          ev
-          (LitOrigin sp)
-          sp
-      pending =
-        pendingAnnotation
-          resultTy
-          typeArgs
-          (map ctEvVar methodCts)
-          []
-  pure (atSpan sp (setLiteralTc pending literalExpr), resultTy, simpleWanteds (methodCts <> [methodEq] <> literalCts))
-
-inferPrimitiveLiteral :: Resolved -> Expr -> TcM (Expr, TcType, WantedConstraints)
-inferPrimitiveLiteral resolution literalExpr = do
-  maybeInfo <- lookupResolvedTypeSyntax resolution
-  case maybeInfo of
-    Just info ->
-      literalResult literalExpr (pure (TcTyCon (tciTyCon info) []))
-    Nothing ->
-      abortTc ("resolved primitive literal type missing from type environment: " <> show (resolutionTarget resolution))
-
--- | The name of the type of a primitive literal expression.
-primitiveLiteralTypeName :: Expr -> Maybe Name
-primitiveLiteralTypeName expr =
-  case expr of
-    EInt _ (LiteralSyntaxPrimitive typeName) _ _ _ -> Just typeName
-    EFloat _ (LiteralSyntaxPrimitive typeName) _ _ _ -> Just typeName
-    ECharHash _ typeName _ _ -> Just typeName
-    EStringHash _ typeName _ _ -> Just typeName
-    _ -> Nothing
-
--- | The resolution of a syntax name, when the resolver found it.
-syntaxResolution :: Name -> Maybe Resolved
-syntaxResolution name = nameResolution name >>= resolvedOf
-
--- | Give a literal, a quasi-quote, or a Template Haskell quote its
--- annotation. A quote has only a type.
-setLiteralTc :: TcAnnotation -> Expr -> Expr
-setLiteralTc annotation expr =
-  case expr of
-    EInt _ syntax value numericType text -> EInt occurrence syntax value numericType text
-    EFloat _ syntax value floatType text -> EFloat occurrence syntax value floatType text
-    EChar _ value text -> EChar occurrence value text
-    ECharHash _ typeName value text -> ECharHash occurrence typeName value text
-    EString _ conversion value text -> EString occurrence conversion value text
-    EStringHash _ typeName value text -> EStringHash occurrence typeName value text
-    EQuasiQuote _ quoter body -> EQuasiQuote quoteType quoter body
-    ETHExpQuote _ inner -> ETHExpQuote quoteType inner
-    ETHTypedQuote _ inner -> ETHTypedQuote quoteType inner
-    ETHDeclQuote _ decls -> ETHDeclQuote quoteType decls
-    ETHTypeQuote _ ty -> ETHTypeQuote quoteType ty
-    ETHPatQuote _ pat -> ETHPatQuote quoteType pat
-    ETHNameQuote _ inner -> ETHNameQuote quoteType inner
-    ETHTypeNameQuote _ ty -> ETHTypeNameQuote quoteType ty
-    _ -> expr
-  where
-    quoteType = Just (tcAnnType annotation)
-    occurrence = Just (fromTcAnnotation annotation)
-
--- | Give an expression its source span, if it has one.
-atSpan :: Maybe SourceSpan -> Expr -> Expr
-atSpan Nothing = id
-atSpan (Just sp) = ESourceSpan sp
-
--- | Wrap an expression with its instantiation, at a source span.
-instantiateExprAt :: Maybe SourceSpan -> TcAnnotation -> Expr -> Expr
-instantiateExprAt sp annotation = atSpan sp . ETc (ExprInst (fromTcAnnotation annotation))
-
-annotatePendingName :: TcAnnotation -> Name -> Name
-annotatePendingName ann name =
-  addNameTc (fromTcAnnotation ann) name
-
--- | Cast the operator of a section onto the arrow type that the section
--- uses. The operator is equated as @actual ~ arrow@, so the proof runs
--- forwards. A given equality can prove it: with the given @v ~ Diff p@,
--- the operator of @(.-. z)@ has the result type @Diff p@, but the
--- section can have the result type @v@.
-annotateOperatorCast :: TcType -> EvVar -> Name -> Name
-annotateOperatorCast ty evidence name =
-  addNameCast ty evidence name
 
 -- | Infer the type of a lambda expression.
 inferLambda :: Maybe SourceSpan -> [Pattern] -> Expr -> TcM (Expr, TcType, WantedConstraints)
@@ -787,196 +623,6 @@ checkExpr expected expression = case expression of
       EInfix {} -> True
       _ -> False
 
--- | Make an inferred expression fit its expected type, where the two
--- types are not equal but the expression is more polymorphic. This is the
--- deep subsumption of GHC, which Haskell98 and Haskell2010 turn on.
---
--- 'subsume' finds the wrapper. The expression gets a cast to the source
--- type of the wrapper, and then the wrapper. The 'ExprWrap' annotation
--- holds the wrapper, and the desugarer applies it.
---
--- When the wrapper changes nothing, the expression stays as it is. The
--- caller then relates the two types by an equality, as before.
-subsumeToExpected :: Maybe SourceSpan -> TcType -> (Expr, TcType, WantedConstraints) -> TcM (Expr, TcType, WantedConstraints)
-subsumeToExpected sp expected result@(expr, actualTy, cts) = do
-  expectedZonked <- zonkType expected
-  actualZonked <- zonkType actualTy
-  (sourceTy, wrapper, wrapperCts) <- subsume sp actualZonked expectedZonked
-  case wrapper of
-    WpHole -> pure result
-    _ -> do
-      equality <- wantedEq sp sourceTy actualTy
-      let expr' = atSpan sp (ETc (ExprWrap (TcWrapped expectedZonked wrapper)) (annotateExprCast sourceTy (ctEvVar equality) expr))
-      pure (expr', expectedZonked, cts <> wrapperCts <> simpleWanted equality)
-
--- | Find the wrapper that changes an expression of the actual type to
--- the expected type. The two types are zonked. The result has the source
--- type of the wrapper, the wrapper, and its wanted constraints. An
--- equality must relate the source type to the actual type. The source
--- type is the expected type where the wrapper changes nothing.
---
--- The rules look only at the structure that the two types have now. A
--- meta variable that gets a function type later has no rule. GHC has the
--- same limit.
---
--- Two function types give an eta expansion. With @gcast1 :: c (t a) ->
--- Maybe (c (t' a))@, the method equation @dataCast1 = gcast1@ has the
--- expected type @(forall d. Data d => c (t d)) -> Maybe (c a)@. The
--- expression becomes @\x -> gcast1 (x \@d0)@ with a wanted @Data d0@.
---
--- An actual polytype where a type without a quantifier is expected is
--- instantiated. This also applies to the result of a function type. With
--- the field @declaration :: forall l. D l s@ of a record @T s@, the
--- selector has the type @T s -> forall l. D l s@. Where @T s -> D l0 s@
--- is expected, the expression becomes @\x -> declaration x \@l0@.
-subsume :: Maybe SourceSpan -> TcType -> TcType -> TcM (TcType, TcWrapper, WantedConstraints)
-subsume sp actual expected =
-  case (actual, expected) of
-    (TcFunTy actualArg actualRes, TcFunTy expectedArg expectedRes) -> do
-      (argSource, argWrapper, argCts) <- subsumeArgument sp expectedArg actualArg
-      (resSource, resWrapper, resCts) <- subsume sp actualRes expectedRes
-      let wrapper = case (argWrapper, resWrapper) of
-            (WpHole, WpHole) -> WpHole
-            _ -> WpFun expectedArg argWrapper resWrapper
-      pure (TcFunTy argSource resSource, wrapper, argCts <> resCts)
-    _
-      | isPolyType actual && not (isPolyType expected) -> do
-          (instanceTy, typeArgs, predicates) <- instantiateSigmaType actual
-          predicateCts <- mapM (newWanted (OccurrenceOf "<expression>") sp) predicates
-          (sourceTy, wrapper, cts) <- subsume sp instanceTy expected
-          equality <- wantedEq sp sourceTy instanceTy
-          let instantiation = instantiationWrapper typeArgs (map (EvVarTerm . ctEvVar) predicateCts)
-              cast = WpCast (pendingCast CastToLeft sourceTy (ctEvVar equality))
-          pure (actual, wrapper `composeWrappers` cast `composeWrappers` instantiation, simpleWanteds predicateCts <> cts <> simpleWanted equality)
-      | otherwise -> pure (expected, WpHole, mempty)
-
--- | Find the wrapper for one binder of an eta expansion. The binder has
--- the expected argument type, and the expression takes the actual
--- argument type. The result has the type of the argument that the
--- expression gets, the wrapper that changes the binder to that type, and
--- its wanted constraints.
---
--- A binder with a polytype is instantiated where the expression takes a
--- type without a quantifier.
---
--- An argument whose actual type is a meta variable is also instantiated,
--- as GHC does. In @withC = id@ with @withC :: (C T => r) -> r@, the binder
--- gets the type @r@ and a wanted @C T@. Then the meta variable of @id@ takes
--- @r@. An actual polytype that is the expected polytype gets no
--- instantiation. The equality of the two function types then relates that
--- argument as before.
---
--- An actual polytype can have a different context, with the same type
--- variables and the same body. In @withC \@ShowOrd@ with @withC :: (forall
--- a. c a => Proxy a -> r) -> r@ and @class (Show a, Ord a) => ShowOrd a@,
--- the expected argument type can be @forall a. (Show a, Ord a) => Proxy a
--- -> r@. The binder is then instantiated under the skolems and the givens
--- of the actual polytype, as an argument of a higher-rank application is.
--- The givens @ShowOrd a@ prove the wanteds @Show a@ and @Ord a@.
---
--- The body of the actual type can have a meta variable, as in the use @w xs@
--- of @w :: Rec as -> (C as => r) -> r@ at the expected type @(C (a : as1) =>
--- r) -> r@. The bodies then unify first. If the contexts also unify, the
--- equality of the function types relates the argument. Here they do not, and
--- the given @C as1@ must prove the wanted @C (a : as1)@.
-subsumeArgument :: Maybe SourceSpan -> TcType -> TcType -> TcM (TcType, TcWrapper, WantedConstraints)
-subsumeArgument sp binderTy actualArg
-  -- The actual argument type has only a context, and the binder has no
-  -- quantifier. The two bodies can still have meta variables, as the
-  -- existential @t0@ of a constructor field @(t0 -> m r) -> m ()@ against
-  -- @(HasCallStack => intro -> m r) -> m ()@. Unify the bodies first, as
-  -- the deep skolemization of GHC does. A failed unification changes
-  -- nothing, and the equality of the function types reports it.
-  --
-  -- A binder that is a meta variable gets no unification here. In @apply
-  -- (join o1)@ with @apply :: (a -> b) -> a -> b@ and @join o1 :: (x ~ y
-  -- => r) -> r@, the meta variable of @a@ must take the qualified type.
-  | contextOnly,
-    not (isMetaVariable binderTy),
-    (_, _, actualBody) <- sigmaParts actualArg,
-    actualBody /= binderTy = do
-      saved <- getTcState
-      unified <- unifyTypes binderTy actualBody
-      case unified of
-        Right () -> do
-          binderTy' <- zonkType binderTy
-          actualArg' <- zonkType actualArg
-          if snd3 (sigmaParts actualArg') == [] || third3 (sigmaParts actualArg') /= binderTy'
-            then pure (binderTy, WpHole, mempty)
-            else subsumeArgument sp binderTy' actualArg'
-        _ -> do
-          putTcState saved
-          pure (binderTy, WpHole, mempty)
-  | ([], expectedPredicates@(_ : _), expectedBody) <- sigmaParts binderTy,
-    ([], actualPredicates@(_ : _), actualBody) <- sigmaParts actualArg,
-    actualBody /= expectedBody = do
-      saved <- getTcState
-      bodies <- unifyTypes expectedBody actualBody
-      related <- getTcState
-      contexts <- unifyTypes (TcQualTy expectedPredicates expectedBody) (TcQualTy actualPredicates actualBody)
-      case (bodies, contexts) of
-        (Right (), Left _) -> do
-          putTcState related
-          binderTy' <- zonkType binderTy
-          actualArg' <- zonkType actualArg
-          if third3 (sigmaParts actualArg') == third3 (sigmaParts binderTy')
-            then subsumeArgument sp binderTy' actualArg'
-            else pure (binderTy, WpHole, mempty)
-        _ -> do
-          putTcState saved
-          pure (binderTy, WpHole, mempty)
-  | otherContext = do
-      boundary <- getUniqueBoundary
-      skolemized <- pushTcLevel (skolemizeSigmaType actualArg)
-      (instanceTy, typeArgs, predicates) <- instantiateSigmaType binderTy
-      predicateCts <- mapM (newWanted (OccurrenceOf "<eta>") sp) predicates
-      (abstracted, residual) <- finishHigherRankArgument sp boundary actualArg skolemized etaPlaceholder instanceTy (simpleWanteds predicateCts)
-      case peelSourceSpan abstracted of
-        ETc (ExprAbs abstraction) inner
-          | isEtaPlaceholder inner ->
-              pure (actualArg, composeWrappers (abstractionWrapper (tcAbsTypeBinders abstraction) (tcAbsEvidenceBinders abstraction)) (instantiationWrapper typeArgs (map (EvVarTerm . ctEvVar) predicateCts)), residual)
-        -- A cast under the givens has no place in an eta
-        -- argument. The equality of the function types then
-        -- relates the argument as before.
-        _ -> pure (binderTy, WpHole, mempty)
-  | isPolyType binderTy && not (isPolyType actualArg) = do
-      (instanceTy, typeArgs, predicates) <- instantiateSigmaType binderTy
-      predicateCts <- mapM (newWanted (OccurrenceOf "<eta>") sp) predicates
-      pure (instanceTy, instantiationWrapper typeArgs (map (EvVarTerm . ctEvVar) predicateCts), simpleWanteds predicateCts)
-  | otherwise = pure (binderTy, WpHole, mempty)
-  where
-    -- The two polytypes have the same type variables and the same body,
-    -- but not the same context.
-    otherContext =
-      case (sigmaParts binderTy, sigmaParts actualArg) of
-        ((expectedBinders, expectedPredicates, expectedBody), (actualBinders, actualPredicates, actualBody)) ->
-          let renaming = Map.fromList [(tvUnique actualBinder, TcTyVar expectedBinder) | (expectedBinder, actualBinder) <- zip expectedBinders actualBinders]
-              rename = applySubst renaming
-           in isPolyType actualArg
-                && length expectedBinders == length actualBinders
-                && rename actualBody == expectedBody
-                && rename (TcQualTy actualPredicates actualBody) /= TcQualTy expectedPredicates expectedBody
-    contextOnly =
-      case sigmaParts actualArg of
-        ([], _ : _, _) -> not (isPolyType binderTy)
-        _ -> False
-    isMetaVariable ty = case ty of
-      TcMetaTv _ -> True
-      _ -> False
-    snd3 (_, middle, _) = middle
-    third3 (_, _, final) = final
-    sigmaParts ty = case ty of
-      TcForAllTy binder body -> let (binders, predicates, inner) = sigmaParts body in (binder : binders, predicates, inner)
-      TcQualTy predicates body -> let (binders, more, inner) = sigmaParts body in (binders, predicates <> more, inner)
-      _ -> ([], [], ty)
-    peelSourceSpan inner = case inner of
-      ESourceSpan _ rest -> peelSourceSpan rest
-      _ -> inner
-    -- The argument of 'finishHigherRankArgument' only carries its
-    -- abstraction back. The desugarer never sees it.
-    etaPlaceholder = EQuasiQuote Nothing "" "<eta>"
-    isEtaPlaceholder inner = inner == etaPlaceholder
-
 -- | Give lambda parameters their expected types before the body check.
 checkLambda :: TcType -> Maybe SourceSpan -> [Pattern] -> Expr -> TcM (Expr, TcType, WantedConstraints)
 checkLambda expected sp patterns body = do
@@ -1069,25 +715,6 @@ checkRhs expected rhs = case rhs of
       checkLocalDecls inferExpr expected declarations (checkGuardedRhss inferExpr (checkExpr expected) expected guardedRhss)
     pure (GuardedRhss annotations rhsInfos guardedRhss' (Just declarations'), ty, constraints)
 
--- | Whether 'checkExpr' gives the expected type to this expression.
--- Keep this list of constructors the same as the list in 'checkExpr'.
-checksExpectedResult :: Expr -> Bool
-checksExpectedResult expression = case expression of
-  ESourceSpan _ inner -> checksExpectedResult inner
-  ETc _ inner -> checksExpectedResult inner
-  EParen inner -> checksExpectedResult inner
-  EPragma _ inner -> checksExpectedResult inner
-  ECase {} -> True
-  EMultiWayIf {} -> True
-  ELetDecls {} -> True
-  EDo _ _ flavor -> isMonadicDoFlavor flavor
-  ELambdaPats {} -> True
-  ELambdaCase {} -> True
-  ELambdaCases {} -> True
-  -- An overloaded list does not give the expected type to its list.
-  EList _ _ method _ -> isNothing method
-  _ -> False
-
 -- | Split an expected type into the given number of argument types and a
 -- result type. The result is 'Nothing' if the zonked type has fewer arrows.
 splitExpectedFunction :: Int -> TcType -> TcM (Maybe ([TcType], TcType))
@@ -1114,32 +741,6 @@ inferCase sp scrutinee alts = do
 inferRecordCon :: Maybe SourceSpan -> Name -> [RecordField Expr] -> Bool -> TcM (Expr, TcType, WantedConstraints)
 inferRecordCon sp name fields wildcard =
   recordConApplication sp name fields wildcard >>= inferExprAt sp
-
--- | The application of a constructor that a record construction is. The
--- arguments are the fields in the order of the constructor.
-recordConApplication :: Maybe SourceSpan -> Name -> [RecordField Expr] -> Bool -> TcM Expr
-recordConApplication sp name fields wildcard = do
-  -- The resolver expands a record wildcard into puns, so one that survives
-  -- means the constructor's fields were not in scope.
-  when wildcard $
-    abortTc ("the fields of the record wildcard construction of " <> T.unpack (nameText name) <> " are not in scope at " <> show sp)
-  -- A record pattern synonym builds through its builder, which is bound
-  -- under the synonym's own name, so both heads expand the same way.
-  head' <- lookupRecordHead name
-  args <- orderRecordFields sp head' fields missingField
-  pure (foldl EApp (EVar name) args)
-  where
-    -- GHC rejects a construction that leaves out a strict field. A lazy
-    -- field that the construction leaves out is bottom. An empty case
-    -- expression is bottom of each type. Its scrutinee is the character
-    -- @\\0@ with the name of the field as its source text, and the
-    -- desugarer makes it a call of @recConError@, as in GHC. The span of the
-    -- construction gives the location of the error.
-    missingField label strict
-      | strict =
-          abortTc ("record construction of " <> T.unpack (nameText name) <> " does not give the strict field " <> show (fromMaybe "<positional>" label) <> " at " <> show sp)
-      | otherwise =
-          pure (maybe id ESourceSpan sp (ECase Nothing (EChar Nothing '\0' (fromMaybe "<positional>" label)) []))
 
 -- | A record update is a case expression. Each alternative matches one
 -- head that has every updated field and rebuilds it with the new field
@@ -1271,13 +872,6 @@ recordUpdateAt expected sp record fields = do
           body = foldl EApp (EVar conSyntax) (zipWith argument labels binders)
       pure (CaseAlt noSourceSpan (PCon conSyntax [] (map PVar binders)) (UnguardedRhs noSourceSpan [] body Nothing))
 
--- | Whether a record label is a variable identifier, and not an operator.
-isVariableLabel :: Text -> Bool
-isVariableLabel label =
-  case T.uncons label of
-    Just (first, _) -> isLower first || first == '_'
-    Nothing -> False
-
 inferLambdaCases :: Maybe SourceSpan -> [LambdaCaseAlt] -> TcM (Expr, TcType, WantedConstraints)
 inferLambdaCases sp alts = do
   argTys <- mapM (const freshMetaTv) [1 .. lambdaCasesArity alts]
@@ -1346,185 +940,6 @@ inferLambdaCaseAlt sp argTys resTy alt = do
     remainingCts <- solvePatternBranch sp patCheck (rhsCts <> simpleWanted rhsCt)
     pure (alt {lambdaCaseAltPats = pats', lambdaCaseAltRhs = annotateRhsCast resTy (ctEvVar rhsCt) rhs'}, remainingCts)
 
-
--- | An application spine is a head and the frames applied to it, from the
--- head outwards. A source span, a parenthesis, or a pragma between the
--- head and an argument is a frame, so @(f x) y@ is one spine and the
--- quick look at @y@ can use what @x@ revealed.
-data SpineFrame
-  = SpineValueArg (Maybe SourceSpan) Expr
-  | -- | The right operand of an infix operator. The frame rebuilds the
-    -- infix node, so the partial application cannot be instantiated.
-    SpineInfixRhs (Maybe SourceSpan) Expr
-  | SpineTypeArg (Maybe SourceSpan) Type
-  | SpineParen
-  | SpinePragma Pragma
-  | SpineAnn SourceSpan
-
-data SpineHead
-  = SpineHeadExpr Expr
-  | -- | An infix operator. Its operands are the first two frames.
-    SpineHeadOperator (Maybe SourceSpan) Name
-
-collectSpine :: Maybe SourceSpan -> Expr -> (SpineHead, [SpineFrame])
-collectSpine = go []
-  where
-    go frames sp expr =
-      case expr of
-        ESourceSpan ann inner
-          | Just nodeSpan <- knownSourceSpan ann ->
-              go (SpineAnn ann : frames) (Just nodeSpan) inner
-        EApp fun arg -> go (SpineValueArg sp arg : frames) sp fun
-        ETypeApp fun tyArg -> go (SpineTypeArg sp tyArg : frames) sp fun
-        EParen inner -> go (SpineParen : frames) sp inner
-        EPragma pragma inner -> go (SpinePragma pragma : frames) sp inner
-        -- GHC types @f $ x@ as the application @f x@. Thus the argument
-        -- can have an unlifted type, as in @wordToWord32# $ case ...@,
-        -- and the function can have a type of higher rank, as in @runST $
-        -- do ...@. The type of @$@ itself permits only a lifted argument.
-        EInfix lhs op rhs
-          | isDollarOperator op -> go (SpineValueArg sp rhs : frames) sp lhs
-          | otherwise ->
-              (SpineHeadOperator sp op, SpineValueArg sp lhs : SpineInfixRhs sp rhs : frames)
-        _ -> (SpineHeadExpr expr, frames)
-
--- | Change each required type argument of an application into a visible type
--- application. With @f :: forall k. forall (a :: k) -> Int@, the application
--- @f t@ is the same as @f \@_ \@t@.
---
--- The argument is a type variable, a constructor, a string, a natural
--- number, a type after the keyword @type@, or an application, a list, a
--- tuple, a function type or a kind signature of these.
---
--- An infix application with a required type argument becomes a prefix
--- application: @a =: v@ is @(=:) \@a v@.
-requiredTypeFrames :: SpineHead -> [SpineFrame] -> TcM (SpineHead, [SpineFrame])
-requiredTypeFrames spineHead frames =
-  case spineHead of
-    SpineHeadExpr (EVar name) -> namedFrames name frames
-    SpineHeadOperator _ name -> namedFrames name (map prefixFrame frames)
-    _ -> unchanged
-  where
-    unchanged = pure (spineHead, frames)
-    prefixFrame frame =
-      case frame of
-        SpineInfixRhs sp argument -> SpineValueArg sp argument
-        _ -> frame
-    namedFrames name prefixFrames =
-      case nameResolved name of
-        Just resolved -> do
-          required <- headRequiredTypeArguments name (resolutionTarget resolved)
-          if null required then unchanged else (SpineHeadExpr (EVar name),) . typeArgumentsFirst <$> go required 0 0 prefixFrames
-        Nothing -> unchanged
-    -- Each frame has a mark: 'True' for a type argument that comes from a
-    -- required type argument.
-    -- A visible type application of a data constructor gives the visible
-    -- binders of the constructor, which can be other binders than the
-    -- specified binders of its scheme (see 'visibleTypeArgs'). Thus the
-    -- type index of a required argument is its place between them.
-    headRequiredTypeArguments name target
-      | nameType name `elem` [NameConId, NameConSym] = do
-          binder <- lookupResolvedTerm (renderName name) target
-          case binder of
-            Just (TcIdBinder scheme@(ForAll _ _ body) _) -> do
-              visible <- constructorVisibleTyVars target body
-              pure [(slot, index) | (index, tyVar) <- zip [0 ..] (fromMaybe (typeSchemeSpecified scheme) visible), Just slot <- [tvRequiredSlot tyVar]]
-            _ -> pure []
-      | otherwise = lookupRequiredTypeArguments target
-    go _ _ _ [] = pure []
-    go required position typeIndex (frame : rest) =
-      case frame of
-        SpineTypeArg {} -> ((False, frame) :) <$> go required position (typeIndex + 1) rest
-        SpineValueArg sp argument
-          | Just index <- lookup position required -> do
-              ty <- maybe (TWildcard <$ emitError sp unsupported) pure (typeOfArgument argument)
-              (map (True,) (replicate (index - typeIndex) (SpineTypeArg sp TWildcard) <> [SpineTypeArg sp ty]) <>)
-                <$> go required (position + 1) (index + 1) rest
-          | otherwise -> ((False, frame) :) <$> go required (position + 1) typeIndex rest
-        SpineInfixRhs {} -> ((False, frame) :) <$> go required (position + 1) typeIndex rest
-        _ -> ((False, frame) :) <$> go required position typeIndex rest
-    -- The scheme of the function has all its binders at the front. Thus
-    -- the type argument of @Int -> forall a -> a@ comes before the value
-    -- argument: @f 1 t@ is @f \@t 1@.
-    typeArgumentsFirst marked =
-      let (front, back) = break (isValueFrame . snd) marked
-       in map snd front <> [frame | (True, frame) <- back] <> [frame | (False, frame) <- back]
-    isValueFrame frame =
-      case frame of
-        SpineValueArg {} -> True
-        SpineInfixRhs {} -> True
-        _ -> False
-    unsupported = OtherError "unsupported: a required type argument can only be a name, a literal, a type after the keyword type, or an application, a list, a tuple, a function type or a kind signature of these"
-    typeOfArgument argument =
-      case argument of
-        ESourceSpan _ inner -> typeOfArgument inner
-        EParen inner -> typeOfArgument inner
-        ETypeSyntax _ ty -> Just ty
-        -- The parser gives the arrow of @(a -> b)@ in a term as the arrow
-        -- of a view pattern.
-        EViewPat domain result -> TFun ArrowUnrestricted <$> typeOfArgument domain <*> typeOfArgument result
-        ETypeSig inner kind -> (`TKindSig` kind) <$> typeOfArgument inner
-        EApp function inner -> TApp <$> typeOfArgument function <*> typeOfArgument inner
-        EInfix left name right | nameType name `elem` [NameConId, NameConSym] -> typeOfArgument (EApp (EApp (EVar name) left) right)
-        EList _ name _ elements -> TList name Promoted <$> mapM typeOfArgument elements
-        ETuple _ name Boxed elements -> TTuple name Boxed Promoted <$> mapM (typeOfArgument =<<) elements
-        EString _ _ value text -> Just (TTypeLit (TypeLitSymbol value text))
-        EInt _ _ value TInteger text -> Just (TTypeLit (TypeLitInteger value text))
-        EVar name | nameType name `elem` [NameConId, NameConSym] -> Just (TCon name Promoted)
-        EVar name | Nothing <- nameQualifier name -> Just (TVar (mkUnqualifiedName (nameType name) (nameText name)))
-        _ -> Nothing
-
--- | Whether an argument's type is known without inferring it: the
--- argument is a variable, an application of a variable, or an expression
--- with a type signature. The quick look reads such an argument before any
--- argument is checked, so a later rank-2 argument sees the instantiation
--- it fixes: in @gdeciding (Proxy :: Proxy Eq) (\b -> b == b)@ the given
--- @q b@ of the lambda is @Eq b@ only after the signature fixes @q@.
-isGuardedArgument :: Expr -> Bool
-isGuardedArgument expr =
-  case expr of
-    EVar {} -> True
-    ETypeSig {} -> True
-    EApp fun _ -> isGuardedArgument fun
-    ETypeApp fun _ -> isGuardedArgument fun
-    EInfix {} -> True
-    ESectionL {} -> True
-    ESectionR {} -> True
-    EParen inner -> isGuardedArgument inner
-    EPragma _ inner -> isGuardedArgument inner
-    ESourceSpan ann inner
-      | Just _ <- knownSourceSpan ann -> isGuardedArgument inner
-    _ -> False
-
--- | A value argument after the quick look, before it is checked.
-data ArgState
-  = ArgDeferred Expr
-  | -- | The argument was inferred by the quick look. The unique boundary
-    -- was taken before the inference, for the escape check.
-    ArgInferred Unique Expr TcType WantedConstraints
-
-data ArgPlan = ArgPlan
-  { argPlanSpan :: Maybe SourceSpan,
-    -- | The instantiation of the function's polymorphic type before this
-    -- argument, with its wanted constraints.
-    argPlanInstantiation :: Maybe (TcAnnotation, [Ct]),
-    -- | The wanted equality that gives an unknown function type an arrow.
-    argPlanArrowCts :: [Ct],
-    -- | The arrow type the function is cast to, and the evidence of the
-    -- equality that proves the cast. Only set when the function's type was
-    -- not already an arrow.
-    argPlanArrowCast :: Maybe (TcType, EvVar),
-    argPlanExpected :: TcType,
-    argPlanArgument :: ArgState,
-    argPlanIsInfixRhs :: Bool
-  }
-
-data SpineStep
-  = StepArg ArgPlan
-  | StepTypeArg Type [Ct]
-  | StepParen
-  | StepPragma Pragma
-  | StepAnn SourceSpan
 
 -- | Infer an application spine.
 --
@@ -1642,161 +1057,6 @@ qualifiedBody :: TcType -> TcType
 qualifiedBody ty = case ty of
   TcQualTy _ body -> qualifiedBody body
   _ -> ty
-
-guidedArgument :: SpineStep -> Bool
-guidedArgument (StepArg plan) = case argPlanArgument plan of
-  ArgDeferred argument -> checksExpectedResult argument
-  ArgInferred {} -> False
-guidedArgument _ = False
-
-frameNeedsExpectedType :: SpineFrame -> Bool
-frameNeedsExpectedType (SpineValueArg _ argument) = containsCheckedArgument argument
-frameNeedsExpectedType (SpineInfixRhs _ argument) = containsCheckedArgument argument
-frameNeedsExpectedType _ = False
-
--- | Whether an argument checks against its expected type, or is an
--- application that has such an argument. In @Comp . (\ns -> case ns of Z
--- fx -> Some fx) . unK@, the operand @(\ns -> ...) . unK@ is an
--- application, but its lambda checks a case under the givens of @Z@.
--- Thus the result type must fix the types before that lambda.
-containsCheckedArgument :: Expr -> Bool
-containsCheckedArgument expression
-  | checksExpectedResult expression = True
-  | otherwise = case expression of
-      EInfix lhs _ rhs -> containsCheckedArgument lhs || containsCheckedArgument rhs
-      EApp function argument -> containsCheckedArgument function || containsCheckedArgument argument
-      EParen inner -> containsCheckedArgument inner
-      EPragma _ inner -> containsCheckedArgument inner
-      ESourceSpan _ inner -> containsCheckedArgument inner
-      ETc _ inner -> containsCheckedArgument inner
-      _ -> False
-
-spineResultType :: TcType -> [SpineFrame] -> Maybe TcType
-spineResultType ty [] = Just ty
-spineResultType ty (frame : rest) = case frame of
-  SpineTypeArg {} -> Nothing
-  SpineValueArg {} -> resultAfterArgument
-  SpineInfixRhs {} -> resultAfterArgument
-  _ -> spineResultType ty rest
-  where
-    resultAfterArgument = case ty of
-      TcFunTy _ result -> spineResultType result rest
-      _ -> Nothing
-
--- | Whether a value argument of the spine has a qualified parameter type,
--- as the @a ~ b => OrderingF c d@ of @joinOrderingF@. The planning pass
--- can infer such an argument, as the nested call of @joinOrderingF o1
--- (joinOrderingF o2 EQF)@, under the givens of the parameter. The result
--- type must fix @c@ and @d@ first. If not, the inner @EQF@ makes them
--- equal under the givens, and the outer result then does not hold.
-spineHasQualifiedParameter :: TcType -> [SpineFrame] -> Bool
-spineHasQualifiedParameter ty frames = case frames of
-  [] -> False
-  frame : rest -> case frame of
-    SpineTypeArg {} -> False
-    SpineValueArg {} -> parameter rest
-    SpineInfixRhs {} -> parameter rest
-    _ -> spineHasQualifiedParameter ty rest
-  where
-    parameter rest = case ty of
-      TcFunTy argument result -> hasQualifiedGivens argument || spineHasQualifiedParameter result rest
-      _ -> False
-
--- | Whether an argument gives its fresh type variables to the quick look of
--- the spine: a bare data constructor, as @Comp@, or an operator section,
--- as @(<$ ctx)@. In @(<$ ctx) <$> case accum of Add w -> ...@ of
--- @fused-effects@, the section fixes the element type of @<$>@ at the
--- type @a@ of the result before the GADT branches are checked. The name
--- of a data constructor starts with an upper-case letter or a colon.
-isConstructorArgument :: Expr -> Bool
-isConstructorArgument expr =
-  case expr of
-    EVar name -> isConstructorName name
-    ESectionL {} -> True
-    ESectionR {} -> True
-    EParen inner -> isConstructorArgument inner
-    EPragma _ inner -> isConstructorArgument inner
-    ESourceSpan _ inner -> isConstructorArgument inner
-    ETc _ inner -> isConstructorArgument inner
-    _ -> False
-
--- | Whether a name has the form of a constructor name.
-isConstructorName :: Name -> Bool
-isConstructorName name =
-  case T.uncons (nameText name) of
-    Just (first, _) -> isUpper first || first == ':'
-    Nothing -> False
-
--- | Whether a name is the operator @$@ of the base library. It is in
--- @GHC.Internal.Base@, and a test can declare it in @GHC.Base@.
-isDollarOperator :: Name -> Bool
-isDollarOperator name =
-  case syntaxResolution name of
-    Just Resolved {resolutionTarget = EntityGlobal global} ->
-      globalNameText global == "$" && globalNameModule global `elem` ["GHC.Base", "GHC.Internal.Base"]
-    _ -> False
-
--- | Whether an argument is an operator section.
-isSectionArgument :: Expr -> Bool
-isSectionArgument expr =
-  case expr of
-    ESectionL {} -> True
-    ESectionR {} -> True
-    EParen inner -> isSectionArgument inner
-    EPragma _ inner -> isSectionArgument inner
-    ESourceSpan _ inner -> isSectionArgument inner
-    ETc _ inner -> isSectionArgument inner
-    _ -> False
-
--- | Whether a type has a type family application with an unknown type in
--- its arguments, as @Element t@ with an unsolved @t@. A later unification
--- can make such an application reducible.
-mentionsOpenFamily :: (TyCon -> Bool) -> TcType -> Bool
-mentionsOpenFamily family = go
-  where
-    go ty = case ty of
-      TcTyCon tyCon arguments
-        | family tyCon -> any (not . null . metaVariables) arguments
-        | otherwise -> any go arguments
-      TcFunTy argument result -> go argument || go result
-      TcAppTy function argument -> go function || go argument
-      TcForAllTy _ body -> go body
-      TcQualTy _ body -> go body
-      _ -> False
-
--- | Whether a polytype is part of a type.
-mentionsPolyType :: TcType -> Bool
-mentionsPolyType ty = case ty of
-  TcForAllTy {} -> True
-  TcQualTy {} -> True
-  TcFunTy argument result -> mentionsPolyType argument || mentionsPolyType result
-  TcAppTy function argument -> mentionsPolyType function || mentionsPolyType argument
-  TcTyCon _ arguments -> any mentionsPolyType arguments
-  _ -> False
-
--- | Whether a step is an argument whose expected type has givens.
-qualifiedArgument :: SpineStep -> TcM Bool
-qualifiedArgument step =
-  case step of
-    StepArg plan -> hasQualifiedGivens <$> zonkType (argPlanExpected plan)
-    _ -> pure False
-
--- | Whether a type has givens, under its quantifiers.
-hasQualifiedGivens :: TcType -> Bool
-hasQualifiedGivens ty =
-  case ty of
-    TcForAllTy _ body -> hasQualifiedGivens body
-    TcQualTy (_ : _) _ -> True
-    _ -> False
-
-uniqueKey :: Unique -> Int
-uniqueKey (Unique key) = key
-
-nameTypeArgs :: Name -> [TcType]
-nameTypeArgs name =
-  case nameTc name of
-    Just pending -> tcOccTypeArgs pending
-    Nothing -> []
 
 -- | The first pass over the frames. The remaining type arguments are the
 -- instantiation's type arguments that visible type applications have not
@@ -2064,21 +1324,6 @@ checkSpineSteps = go Nothing
           (expr', moreCts) <- go operand' node steps
           pure (expr', simpleWanteds (instantiationCts <> argPlanArrowCts plan) <> argCts <> argEqCts <> moreCts)
 
--- | Give the operator at the head of an application the form of a prefix
--- variable. The instantiation annotation of the operator name moves to an
--- expression annotation on the variable.
-prefixOperatorHead :: Expr -> Expr
-prefixOperatorHead expr =
-  case expr of
-    EApp fun arg -> EApp (prefixOperatorHead fun) arg
-    ESourceSpan ann inner -> ESourceSpan ann (prefixOperatorHead inner)
-    ETc ann inner -> ETc ann (prefixOperatorHead inner)
-    EVar name ->
-      case nameTc name of
-        Just _ -> atSpan (knownSourceSpan (nameSourceSpan name)) expr
-        Nothing -> expr
-    _ -> expr
-
 -- | Check an argument against a polytype. The argument is inferred and
 -- its type unified with the skolemized polytype.
 --
@@ -2191,312 +1436,6 @@ sigmaTypeContext ty =
     TcForAllTy _ body -> sigmaTypeContext body
     TcQualTy predicates body -> predicates <> sigmaTypeContext body
     _ -> []
-
--- | The scope of an argument that is checked against a polytype. When the
--- context of the polytype gives an equality, the argument is an
--- implication with a given equality, as in GHC. Then the scope has a new
--- level, and each meta variable of the enclosing scope is untouchable in
--- it (see 'isUntouchableMeta'). The given can prove an equality that
--- mentions such a meta variable, thus only the enclosing scope can fix it.
--- In @withRefl t x :: r@ with @withRefl :: T w v -> (w ~ v => r) -> r@ and
--- @x :: v@, the argument must not fix @r := v@. The enclosing scope can
--- fix @r := w@, and the given then proves @v ~ w@.
-givenEqualityArgumentScope :: Bool -> TcM a -> TcM a
-givenEqualityArgumentScope givesEquality
-  | givesEquality = pushTcLevel . withGivenEqualityScope
-  | otherwise = id
-
--- | Whether a context gives an equality. An equality of a type with
--- itself gives no equality.
-contextGivesEquality :: [Pred] -> TcM Bool
-contextGivesEquality predicates = any isNontrivialEqualityPred <$> mapM zonkPred predicates
-
--- | Check an already inferred argument against a polytype. The boundary
--- was taken before the inference: a meta-variable older than it must not
--- mention the skolems.
---
--- The inferred type can be more polymorphic than the body of the
--- polytype. 'subsumeToExpected' then changes the argument to that body.
--- With the field @label :: forall t. L t@ of a record @B s@ and the
--- constructor @Map :: (forall s. v s -> w s) -> Map v w@, the argument of
--- @Map label@ becomes @\x -> label x \@s@.
-checkInferredHigherRankArgument :: Maybe SourceSpan -> Unique -> TcType -> Expr -> TcType -> WantedConstraints -> TcM (Expr, WantedConstraints)
-checkInferredHigherRankArgument sp boundary expectedTy arg' actualTy argCts = do
-  skolemized@(_, _, expectedBody) <- skolemizeSigmaType expectedTy
-  (arg'', actualTy', argCts') <- subsumeToExpected sp expectedBody (arg', actualTy, argCts)
-  finishHigherRankArgument sp boundary expectedTy skolemized arg'' actualTy' argCts'
-
--- | Tie an argument of a higher-rank application to the skolemized
--- polytype it was checked or inferred against.
-finishHigherRankArgument :: Maybe SourceSpan -> Unique -> TcType -> ([TyVarId], [Pred], TcType) -> Expr -> TcType -> WantedConstraints -> TcM (Expr, WantedConstraints)
-finishHigherRankArgument sp boundary expectedTy (skolems, predicates, expectedBody) arg' actualTy argCts = do
-  -- An equality that a stuck type family application leaves undecided
-  -- becomes a wanted: the meta variable that blocks the reduction may
-  -- only be solved by a later part of the enclosing binding.
-  --
-  -- A given of the enclosing scope can also be necessary. In @instance
-  -- (pty ~ Basic) => Mask (Program pty n)@, the argument @f :: forall b.
-  -- Program Basic n b -> ...@ of @mb :: (forall a. Program pty n a -> ...)
-  -- -> ...@ needs the given @pty ~ Basic@.
-  outerGivens <- getGivenPredicates
-  -- A local given can still be an unknown constraint, as the @c@ of
-  -- @(\\) :: HasDict c e => (c => r) -> e -> r@ is until the functional
-  -- dependency of @HasDict@ fixes it. Its equalities can then rewrite the
-  -- type of the argument: with the given @Sel r ~ f@, the result @Sel r@
-  -- is @f@. When the expected type still holds a meta variable, as the
-  -- type of a @case@ scrutinee does, a unification now would fix it without
-  -- the givens. Thus the argument and all its wanteds wait for the given.
-  unknownGivenTypes <- any isUnknownConstraint <$> mapM zonkPred predicates
-  unknownGivens <-
-    if unknownGivenTypes
-      then typeMentionsMeta <$> zonkType expectedBody
-      else pure False
-  let underGivens = not (null predicates) || any isEqualityPred outerGivens
-  givesEquality <- contextGivesEquality predicates
-  -- An argument can be inferred before its expected type is known. Its
-  -- own meta variables are not older than the boundary, and they belong
-  -- to the scope of the argument. Thus they get the level of that scope
-  -- and stay touchable in it.
-  when givesEquality $ do
-    ownTy <- zonkType (TcQualTy (map ctPred (wcSimple argCts)) actualTy)
-    let Unique boundaryKey = boundary
-        own = [meta | meta@(Unique key) <- metaVariables ownTy, key >= boundaryKey]
-    givenEqualityArgumentScope True (adoptMetaLevels own)
-  deferred <-
-    if unknownGivens
-      then pure [(actualTy, expectedBody)]
-      else
-        if underGivens
-          then givenEqualityArgumentScope givesEquality (unifyDeferringUnderGivens sp actualTy expectedBody)
-          else unifyDeferring sp (AppOrigin sp) actualTy expectedBody
-  -- Under givens, a deferred equality can need them, as @StM m a ~ a@
-  -- needs the given @Pure m a@. Then the argument gets a cast to the
-  -- expected type, and the proof of the cast can use the givens.
-  (castArg, deferredCts) <-
-    if not underGivens || null deferred
-      then (arg',) <$> mapM deferredConstraint deferred
-      else do
-        bodyCt <- wantedEq sp expectedBody actualTy
-        pure (annotateExprCast expectedBody (ctEvVar bodyCt) arg', [bodyCt])
-  reduceEscapingFamilySolutions boundary skolems (TcFunTy actualTy expectedBody)
-  rejectEscapingHigherRankMetas sp boundary skolems actualTy
-  givenCts <- mapM (newGiven (AppOrigin sp) sp) predicates
-  let (equalityCts, dictionaryCts) =
-        if unknownGivens
-          then ([], wcSimple argCts <> deferredCts)
-          else partition (isEqualityPred . ctPred) (wcSimple argCts <> deferredCts)
-  residualEqualities <- givenEqualityArgumentScope givesEquality (concat <$> mapM (withGivenPredicates predicates . residualEquality) equalityCts)
-  -- A functional dependency of a local given can fix a meta variable of
-  -- the given: in @coerce (Magic k)@ of the reflection trick, the given
-  -- @Reifies Skolem a0@ of the field of @Magic@ and the wanted @Reifies
-  -- Skolem a@ of @k@ give @a0 := a@ by the dependency @s -> a@.
-  _ <- improveFunDeps predicates dictionaryCts
-  -- The improvement can give a meta variable of the enclosing scope a type
-  -- with a skolem of the polytype: the given @Reifies Skolem a0@ and the
-  -- wanted @Reifies Skolem (Proxy s)@ give @a0 := Proxy s@. The skolem
-  -- then escapes, as GHC reports. Thus the escape check runs again, also
-  -- over the givens, where such a meta variable can be.
-  rejectEscapingHigherRankMetas sp boundary skolems (TcQualTy predicates actualTy)
-  residualDictionaries <-
-    if unknownGivens
-      then pure dictionaryCts
-      else concat <$> mapM (solveDictionary predicates) dictionaryCts
-  -- A wanted that the local givens do not solve can need them and the
-  -- givens of the enclosing scope together, as an instance context does.
-  -- A given can also wait on a meta variable that a later argument
-  -- solves, as the @c@ of @(c => r) -> e -> r@ waits on @e@. The wanted
-  -- leaves with the local givens, as a wanted that leaves a pattern
-  -- branch does.
-  let withArgumentGivens ct = ct {ctBranchGivens = givenCts <> ctBranchGivens ct}
-      annotatedArg = atSpan sp (ETc (ExprAbs (fromTcAnnotation (pendingTypeLambdaAnnotation expectedTy skolems (map ctEvVar givenCts)))) castArg)
-  -- The implications of the argument are under the local givens too. The
-  -- implication has no skolems: the check of the argument type reports an
-  -- escape of its skolems, and the escape message of an implication is
-  -- about a pattern.
-  level <- getTcLevel
-  let underArgument
-        | null (wcImplications argCts) = []
-        | otherwise =
-            [ Implication
-                { implLevel = level,
-                  implSkolems = [],
-                  implGivens = givenCts,
-                  implWanted = mempty {wcImplications = wcImplications argCts},
-                  implStatus = Unsolved,
-                  implSpan = sp
-                }
-            ]
-  pure (annotatedArg, WantedConstraints {wcSimple = map withArgumentGivens (residualEqualities <> residualDictionaries), wcImplications = underArgument})
-  where
-    deferredConstraint = uncurry (wantedEq sp)
-
-    solveDictionary = solveDictionaryWithin (20 :: Int)
-
-    solveDictionaryWithin fuel givens ct = do
-      result <- solveDictWithGivens givens ct
-      case result of
-        DictSolved -> pure []
-        DictStuck stuck -> reduceEscapingDictionary fuel givens stuck
-
-    -- A stuck wanted that mentions a skolem of the polytype cannot leave
-    -- the argument. When one instance matches it, that instance reduces
-    -- it, and only the context of the instance can leave.
-    reduceEscapingDictionary fuel givens stuck = do
-      overflowed <- depthLimitReached
-      predicate <- zonkPred (ctPred stuck)
-      if fuel > 0 && not overflowed && any (`predMentionsTyVar` predicate) skolems
-        then do
-          reduced <- reduceByInstance WaitForGivens givens stuck
-          case reduced of
-            Just parts -> concat <$> mapM (solveDictionaryWithin (fuel - 1) givens) parts
-            Nothing -> pure [stuck]
-        else pure [stuck]
-
-    predMentionsTyVar tyVar predicate =
-      case predicate of
-        ClassPredApp _ classKindArguments args -> any (typeMentionsTyVar tyVar) (classKindArguments <> args)
-        _ -> False
-
-instantiateSigmaType :: TcType -> TcM (TcType, [TcType], [Pred])
-instantiateSigmaType = go []
-  where
-    go arguments (TcForAllTy binder body) = do
-      argument <- freshMetaTvOfKind (tvKind binder)
-      go (arguments <> [argument]) (applySubst (Map.singleton (tvUnique binder) argument) body)
-    -- Consecutive contexts are one context: @Pro p => Str p => t@, which a
-    -- synonym such as @type Optic_ k p = Constraints k p => ...@ gives
-    -- under another context, is @(Pro p, Str p) => t@. The dictionaries
-    -- are arguments in the same order in both forms.
-    go arguments (TcQualTy predicates body) = pure (inner, arguments, predicates <> nested)
-      where
-        (nested, inner) = consecutiveContexts body
-    go arguments ty = pure (ty, arguments, [])
-    consecutiveContexts (TcQualTy predicates body) =
-      let (nested, inner) = consecutiveContexts body in (predicates <> nested, inner)
-    consecutiveContexts ty = ([], ty)
-
--- | Replace the quantified variables of a polytype with skolems. The
--- skolems are in scope only in the expression that has this type. Thus the
--- caller must run this function one level below the enclosing scope. Then an
--- enclosing binding group does not abstract over a constraint that mentions
--- the skolems (see 'Aihc.Tc.Solve.partitionTrappedCts'). An argument of a
--- polytype already has this level (see 'checkHigherRankArgument').
-skolemizeSigmaType :: TcType -> TcM ([TyVarId], [Pred], TcType)
-skolemizeSigmaType = go [] []
-  where
-    go skolems predicates (TcForAllTy binder body) = do
-      skolem <- setTyVarKind (tvKind binder) <$> freshSkolemTv (tvName binder)
-      go (skolems <> [skolem]) predicates (applySubst (Map.singleton (tvUnique binder) (TcTyVar skolem)) body)
-    go skolems predicates (TcQualTy morePredicates body) = do
-      -- The given @IP "x" a@ of @bindIP \@"x"@ is the implicit parameter
-      -- @?x :: a@, so it binds @?x@ in the argument.
-      givens <- mapM zonkImplicitParamPred morePredicates
-      go skolems (predicates <> givens) body
-    go skolems predicates ty = pure (skolems, predicates, ty)
-
-rejectEscapingHigherRankMetas :: Maybe SourceSpan -> Unique -> [TyVarId] -> TcType -> TcM ()
-rejectEscapingHigherRankMetas sp (Unique boundaryInt) skolems actualTy = do
-  let olderMetas = filter (isOlderThan boundaryInt) (metaVariables actualTy)
-  escaped <- anyM (metaMentionsAnySkolem skolems) olderMetas
-  when escaped $
-    emitError sp (OtherError "higher-rank type variable escapes its argument")
-  where
-    isOlderThan threshold (Unique metaInt) = metaInt < threshold
-
--- | Reduce the type families in the solution of an older meta variable
--- when the solution mentions a skolem of the polytype.
---
--- The unification can give an older meta variable a type family
--- application with a skolem. In @pure (D anyToken)@ with @data D s r = D
--- (forall g. P g s r)@, the meta variable @r0@ gets @ParserInput (P g
--- s0)@. The equation @ParserInput (P g s) = s@ reduces it to @s0@, so the
--- skolem @g@ does not escape. Without the reduction, the type of the
--- enclosing expression mentions @g@ outside its binder.
-reduceEscapingFamilySolutions :: Unique -> [TyVarId] -> TcType -> TcM ()
-reduceEscapingFamilySolutions (Unique boundaryInt) skolems ty =
-  mapM_ reduceSolution (filter isOlder (metaVariables ty))
-  where
-    isOlder (Unique metaInt) = metaInt < boundaryInt
-    mentionsSkolem solution = any (`typeMentionsTyVar` solution) skolems
-    reduceSolution meta = do
-      solution <- zonkType (TcMetaTv meta)
-      case solution of
-        TcMetaTv {} -> pure ()
-        _
-          | mentionsSkolem solution -> do
-              reduced <- reduceTypeFamilies solution
-              if mentionsSkolem reduced || reduced == solution
-                then pure ()
-                else writeMetaTv meta reduced
-          | otherwise -> pure ()
-
-metaMentionsAnySkolem :: [TyVarId] -> Unique -> TcM Bool
-metaMentionsAnySkolem skolems meta = do
-  ty <- zonkType (TcMetaTv meta)
-  pure (any (`typeMentionsTyVar` ty) skolems)
-
-isTypeArgFrame :: SpineFrame -> Bool
-isTypeArgFrame frame = case frame of
-  SpineTypeArg {} -> True
-  _ -> False
-
--- | The type arguments that the visible type applications of a spine head
--- instantiate, in order. For most heads these are the arguments of the
--- specified binders ('pendingTypeArgs'). A GADT constructor can have
--- other visible binders (see 'Aihc.Tc.Env.dciVisibleTyVars').
-visibleTypeArgs :: Expr -> TcM [TcType]
-visibleTypeArgs expr =
-  case occurrenceName expr of
-    Just (name, pending) -> do
-      let typeArgs = tcOccTypeArgs pending
-          defaultArgs = drop (tcOccInferredTypeArgs pending) typeArgs
-      target <- resolvedTermTarget name
-      binder <- lookupResolvedTerm (renderName name) target
-      case binder of
-        Just (TcIdBinder (ForAll tyVars _ body) _)
-          | length tyVars == length typeArgs -> do
-              visible <- constructorVisibleTyVars target body
-              let argumentOf = Map.fromList (zip (map tvUnique tyVars) typeArgs)
-              pure $ case visible of
-                Just visibleTyVars -> mapMaybe ((`Map.lookup` argumentOf) . tvUnique) visibleTyVars
-                Nothing -> defaultArgs
-        _ -> pure defaultArgs
-    Nothing -> pure (pendingTypeArgs expr)
-  where
-    occurrenceName current = case current of
-      ESourceSpan _ inner -> occurrenceName inner
-      ETc (ExprCast _) inner -> occurrenceName inner
-      EVar name -> (name,) <$> nameTc name
-      EParen inner -> occurrenceName inner
-      EPragma _ inner -> occurrenceName inner
-      _ -> Nothing
-
-pendingTypeArgs :: Expr -> [TcType]
-pendingTypeArgs = occurrenceTypeArgs (\pending -> drop (tcOccInferredTypeArgs pending) (tcOccTypeArgs pending))
-
--- | All the type arguments of the instantiation of an expression, with the
--- inferred arguments.
-instantiatedTypeArgs :: Expr -> [TcType]
-instantiatedTypeArgs = occurrenceTypeArgs tcOccTypeArgs
-
-occurrenceTypeArgs :: (TcOccurrence -> [TcType]) -> Expr -> [TcType]
-occurrenceTypeArgs select = go
-  where
-    go expr =
-      case expr of
-        ESourceSpan _ inner -> go inner
-        ETc info inner ->
-          case info of
-            ExprInst pending -> select pending
-            ExprAbs _ -> []
-            ExprWrap _ -> []
-            ExprCast _ -> go inner
-        -- The name of a variable holds the annotation of the occurrence.
-        EVar name -> maybe [] select (nameTc name)
-        ETypeApp fun _ -> go fun
-        EParen inner -> go inner
-        EPragma _ inner -> go inner
-        _ -> []
 
 -- | Without PostfixOperators, the left section @(e op)@ is the function
 -- @\\y -> op e y@. Its annotation records the type of @y@.
@@ -2681,91 +1620,6 @@ inferGetField sp method resolution record field = do
       recordCts <> simpleWanteds fieldCts
     )
 
--- | A record dot projection such as @(.x.y)@ is a function. It applies
--- getField at each label in turn, first @x@ and then @y@. The checked
--- argument type of the annotation is the record type.
-inferGetFieldProjection :: Maybe SourceSpan -> Name -> Resolved -> [Name] -> TcM (Expr, TcType, WantedConstraints)
-inferGetFieldProjection sp method resolution fields = do
-  argumentTy <- freshMetaTv
-  (fields', resultTy, cts) <- selectFields argumentTy fields
-  let projectionTy = TcFunTy argumentTy resultTy
-      pending = pendingAnnotation projectionTy [] [] [argumentTy]
-  pure
-    ( atSpan sp (EGetFieldProjection (Just (fromTcAnnotation pending)) method fields'),
-      projectionTy,
-      simpleWanteds cts
-    )
-  where
-    selectFields recordTy [] = pure ([], recordTy, [])
-    selectFields recordTy (field : rest) = do
-      (field', fieldTy, fieldCts) <- inferFieldSelection sp resolution recordTy field
-      (rest', resultTy, restCts) <- selectFields fieldTy rest
-      pure (field' : rest', resultTy, fieldCts <> restCts)
-
--- | Apply getField at the label of one field to a value of the record type.
---
--- The first specified type argument of getField is the label, as in
--- @getField \@"x"@. The label is a type-level symbol. The field name gets
--- the occurrence annotation of getField, with its type arguments and its
--- evidence. The field name also gets the cast onto the type that the
--- selection uses: a given equality can be what makes getField fit the
--- record. The result is the type of the field.
-inferFieldSelection :: Maybe SourceSpan -> Resolved -> TcType -> Name -> TcM (Name, TcType, [Ct])
-inferFieldSelection ambient resolution recordTy field = do
-  let sp = knownSourceSpan (nameSourceSpan field) <|> ambient
-  instantiated <- instantiateAtLabel sp "getField" resolution (nameText field)
-  resultTy <- freshMetaTv
-  (annotateMethod, methodCts) <- useSyntaxMethodAt sp "getField" (TcFunTy recordTy resultTy) instantiated
-  pure (annotateMethod field, resultTy, methodCts)
-
--- | An overloaded label applies the fromLabel syntax term at the label, as
--- GHC does. The expression @#x@ is @fromLabel \@"x"@. The type of fromLabel
--- is @IsLabel x a => a@, thus the label has the type @a@.
---
--- The method name gets the method annotation, and the expression gets the
--- result annotation.
-inferOverloadedLabel :: Maybe SourceSpan -> Name -> Resolved -> Text -> Text -> TcM (Expr, TcType, WantedConstraints)
-inferOverloadedLabel sp method resolution label text = do
-  (methodTy, typeArgs, methodCts) <- instantiateAtLabel sp "fromLabel" resolution label
-  let pending = pendingAnnotation methodTy typeArgs (map ctEvVar methodCts) []
-  pure
-    ( atSpan sp (EOverloadedLabel (Just methodTy) (annotatePendingName pending method) label text),
-      methodTy,
-      simpleWanteds methodCts
-    )
-
--- | Instantiate a resolved method at a label. The first specified type
--- argument of the method is the label, as in @getField \@"x"@ or
--- @fromLabel \@"x"@. The label is a type-level symbol. The result has the
--- type of the method, its type arguments, and its constraints.
-instantiateAtLabel :: Maybe SourceSpan -> Text -> Resolved -> Text -> TcM (TcType, [TcType], [Ct])
-instantiateAtLabel sp methodName resolution labelText = do
-  let label = TcTyLit (TyLitSymbol labelText)
-  mBinder <- lookupResolvedTerm methodName (resolutionTarget resolution)
-  (methodTy, typeArgs, specifiedArgs, predicates) <-
-    case mBinder of
-      Just (TcIdBinder scheme _) -> do
-        inst <- instantiateWithArgs scheme
-        pure (instType inst, instTypeArgs inst, instSpecifiedArgs inst, instPreds inst)
-      Just (TcMonoIdBinder ty) -> pure (ty, [], [], [])
-      Nothing -> abortTc ("resolved " <> T.unpack methodName <> " is missing from the type environment: " <> show (resolutionTarget resolution))
-  methodCts <- mapM (newWanted (OccurrenceOf methodName) sp) predicates
-  labelCts <-
-    case specifiedArgs of
-      labelArg : _ -> do
-        labelKind <- tcTypeKind labelArg
-        symbolKind <- tcTypeKind label
-        kindDeferred <- unifyDeferring sp (OccurrenceOf methodName) labelKind symbolKind
-        labelDeferred <- unifyDeferring sp (OccurrenceOf methodName) labelArg label
-        mapM deferredEquality (kindDeferred <> labelDeferred)
-      [] -> do
-        emitError sp (OtherError (T.unpack methodName <> " has no type argument for a label"))
-        pure []
-  pure (methodTy, typeArgs, methodCts <> labelCts)
-  where
-    deferredEquality (left, right) =
-      newWanted (OccurrenceOf methodName) sp (EqPred left right)
-
 inferTuple :: Maybe SourceSpan -> Name -> TupleFlavor -> [Maybe Expr] -> TcM (Expr, TcType, WantedConstraints)
 inferTuple sp syntax flavor elems = do
   results <- mapM inferElem elems
@@ -2947,38 +1801,6 @@ inferResolvedArithSeq sp resolution arithSeq = do
   let annotated = mapArithSeqMethod annotateMethod arithSeq'
   pure (annotated, resultTy, argumentCts <> simpleWanteds methodCts)
 
--- | Check a resolved syntax method, such as @>>=@ or ifThenElse, against
--- the type that the syntax uses it at. The result is the annotation of the
--- method name and the constraints.
-checkSyntaxMethod :: Maybe SourceSpan -> Text -> Resolved -> TcType -> TcM (Name -> Name, [Ct])
-checkSyntaxMethod sp methodName resolution expectedTy =
-  inferResolvedSyntaxMethod sp methodName resolution >>= useSyntaxMethodAt sp methodName expectedTy
-
--- | Use an instantiated syntax method at the type that the syntax gives.
---
--- The method name gets its checked type, and the cast onto the type that
--- the syntax uses it at. The cast goes first. The method is equated as
--- @method ~ (action -> continuation -> block)@, so the proof runs forwards.
--- A given equality can be what makes the method fit the syntax.
-useSyntaxMethodAt :: Maybe SourceSpan -> Text -> TcType -> (TcType, [TcType], [Ct]) -> TcM (Name -> Name, [Ct])
-useSyntaxMethodAt sp methodName expectedTy (methodTy, typeArgs, methodCts) = do
-  equality <- newWanted (OccurrenceOf methodName) sp (EqPred methodTy expectedTy)
-  let pending = pendingAnnotation methodTy typeArgs (map ctEvVar methodCts) []
-  pure (addNameTc (fromTcAnnotation pending) . addNameCast expectedTy (ctEvVar equality), methodCts <> [equality])
-
--- | Instantiate a resolved syntax method such as enumFrom or ifThenElse.
-inferResolvedSyntaxMethod :: Maybe SourceSpan -> Text -> Resolved -> TcM (TcType, [TcType], [Ct])
-inferResolvedSyntaxMethod sp methodName resolution = do
-  mBinder <- lookupResolvedTerm methodName (resolutionTarget resolution)
-  case mBinder of
-    Just (TcIdBinder scheme _) -> do
-      inst <- instantiateWithArgs scheme
-      cts <- mapM (newWanted (OccurrenceOf methodName) sp) (instPreds inst)
-      pure (instType inst, instTypeArgs inst, cts)
-    Just (TcMonoIdBinder ty) -> pure (ty, [], [])
-    Nothing ->
-      abortTc ("resolved " <> T.unpack methodName <> " is missing from the type environment: " <> show (resolutionTarget resolution))
-
 inferArithSeqForm :: ArithSeq -> TcM (ArithSeq, [TcType], WantedConstraints)
 inferArithSeqForm arithSeq =
   case arithSeq of
@@ -3004,19 +1826,6 @@ inferArithSeqForm arithSeq =
       (first', firstTy, firstCts) <- inferExpr first
       (second', secondTy, secondCts) <- inferExpr second
       pure (constructor first' second', [firstTy, secondTy], firstCts <> secondCts)
-
--- | The identity and an instantiation of one wired list constructor.
-instantiateListConstructor :: Maybe SourceSpan -> (TcWiring -> TyCon) -> TcM (TyCon, Instantiation)
-instantiateListConstructor sp select = do
-  wired <- wiredTyConIdentity select
-  maybeBinder <- lookupWiredTerm wired
-  let name = tyConName wired
-  case maybeBinder of
-    Just (TcIdBinder scheme _) -> (,) wired <$> instantiateWithArgs scheme
-    Just TcMonoIdBinder {} ->
-      abortTc ("the wired list constructor is monomorphic at " <> show sp <> ": " <> show name)
-    Nothing ->
-      abortTc ("the wired list constructor is missing at " <> show sp <> ": " <> show name)
 
 inferListComp :: Maybe SourceSpan -> Expr -> [CompStmt] -> TcM (Expr, TcType, WantedConstraints)
 inferListComp sp body quals = do
@@ -3304,9 +2113,6 @@ inferCompQuals listTyCon' ambient0 quals0 body0 action = do
           emitError sp (OtherError "a variable before a TransformListComp statement must have a monomorphic type")
           freshMetaTv
 
-resolvedListTyCon :: TcM TyCon
-resolvedListTyCon = listTyConOfWiring
-
 inferDo :: Maybe SourceSpan -> DoFlavor -> [DoStmt Expr] -> TcM (Expr, TcType, WantedConstraints)
 inferDo sp flavor stmts
   | isMonadicDoFlavor flavor = do
@@ -3316,20 +2122,6 @@ inferDo sp flavor stmts
       emitError sp (OtherError ("unsupported do flavor in TC MVP: " ++ show flavor))
       resultTy <- freshMetaTv
       pure (EDo Nothing stmts flavor, resultTy, mempty)
-
--- | Whether a do block uses the methods that its statements name. The
--- resolver puts each recursive segment of an @mdo@ block into a @rec@
--- statement, so an @mdo@ block is the same as a plain do block here. The
--- resolver gives each statement of a qualified do block the methods of
--- its module qualifier.
-isMonadicDoFlavor :: DoFlavor -> Bool
-isMonadicDoFlavor flavor =
-  case flavor of
-    DoPlain -> True
-    DoMdo -> True
-    DoQualified _ -> True
-    DoQualifiedMdo _ -> True
-    _ -> False
 
 inferDoStmts :: Maybe SourceSpan -> [DoStmt Expr] -> TcM ([DoStmt Expr], TcType, WantedConstraints)
 inferDoStmts = inferDoStmtsWith Nothing
@@ -3648,17 +2440,6 @@ inferResolvedDoBind end expected ambient method resolution failMethod pat action
         stmt' = DoBind (Just methods') pat' action'
     remainingCts <- solvePatternBranch ambient patCheck (restCts <> simpleWanted resultEquality)
     pure (stmt' : rest', blockTy, actionCts <> remainingCts <> simpleWanteds (methodCts <> failCts))
-
--- | The constraint that equates the argument of a literal method with the
--- resolved type of the literal.
---
--- The list is empty when the built-in scope does not give that type.
-resolvedLiteralCts :: Maybe SourceSpan -> Resolved -> TcType -> TcM [Ct]
-resolvedLiteralCts sp literalResolution argumentTy = do
-  maybeInfo <- lookupResolvedTypeSyntax literalResolution
-  case maybeInfo of
-    Nothing -> pure []
-    Just info -> pure <$> newWanted (LitOrigin sp) sp (EqPred argumentTy (TcTyCon (tciTyCon info) []))
 
 -- | The types that each command of one @proc@ expression uses.
 data CmdEnv = CmdEnv
@@ -4064,27 +2845,3 @@ exprSpan expr =
       knownSourceSpan ann <|> exprSpan inner
     ETc _ inner -> exprSpan inner
     _ -> Nothing
-
--- | A variable, or an application with a variable at its head, as @flip
--- fmap m@. GHC's quick look also looks into such an argument.
-isVariableApplication :: Expr -> Bool
-isVariableApplication expr =
-  case expr of
-    EApp fun _ -> isVariableApplication fun
-    ETypeApp fun _ -> isVariableApplication fun
-    EParen inner -> isVariableApplication inner
-    EPragma _ inner -> isVariableApplication inner
-    ESourceSpan _ inner -> isVariableApplication inner
-    ETc _ inner -> isVariableApplication inner
-    _ -> isBareVariable expr
-
--- | Whether an argument is a variable, without an application.
-isBareVariable :: Expr -> Bool
-isBareVariable expr =
-  case expr of
-    EVar {} -> True
-    EParen inner -> isBareVariable inner
-    EPragma _ inner -> isBareVariable inner
-    ESourceSpan _ inner -> isBareVariable inner
-    ETc _ inner -> isBareVariable inner
-    _ -> False
