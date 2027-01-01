@@ -13,23 +13,260 @@ module Aihc.Fc.Desugar.Value.Expr
 where
 
 import Aihc.Fc.Convert
-import Aihc.Fc.Desugar.Value.Monad (Dictionary (..), RuntimeErrorFunctions (..), ValueM, ValueState (..), boolCase, boxedCharConstructor, checkedRuntimeRep, convertCheckedType, convertCheckedTypeArguments, convertRuntimeRep, convertTypeBinders, failValue, freshArgument, freshBinder, freshBinderFromType, freshUnique, joinSourceLocations, liftEither, listCase, listConstructors, listExpr, lookupLocal, nameTermKey, newtypeConstructorOf, patSynOf, peelConstraints, peelForAlls, peelFunctions, primitiveName, renderSpan, requiredBinderKey, spanSourceLocation, tupleConstructorText, valueKinds, withLocals, withTypeVariables)
-import Aihc.Fc.Desugar.Value.Evidence (constructorSubstitution, convertNewtypeAxiomArguments, desugarEvidence, desugarStringValue, familyAxiomArguments, familyAxiomName, familyInstanceArguments, familyRepresentationAxiomName, freshDictionaryBinder, nameCastProof, repIsStored, runtimeErrorCall, withAlternativeScope, withCoercion, withDictionaryScope)
-import Aihc.Fc.Desugar.Value.Reference (desugarResolvedOccurrence, desugarTermReference, foreignConstructorField, seqTermArgumentTypes)
-import Aihc.Fc.Desugar.Value.Literal (desugarOverloadedInteger, desugarOverloadedString, desugarRationalLiteral, desugarString, negatableIntegerLiteral, negateFoldsIntoLiteral, primitiveFloatLiteral, stringLiteralCharacters, syntaxResolved)
+import Aihc.Fc.Coverage (CondBox (..))
+import Aihc.Fc.Desugar.Value.Arrow
+  ( ArrowEnv (..),
+    arrowMethod,
+    arrowPairMatch,
+    arrowPairType,
+    cmdChecked,
+    cmdChoice,
+    cmdEnvironmentType,
+    cmdFunction,
+    cmdVariables,
+    recTupleSelections,
+    recTupleValue,
+    withCmdEnvironment,
+  )
 import Aihc.Fc.Desugar.Value.Constructor (barePatternBinder, freshPatternBinder, prepareRebuiltFields)
-import Aihc.Fc.Desugar.Value.Pattern (MatchColumn, MatchLocals (..), MatchWork, OverloadedLiteral (..), annotatePattern, binderEntry, castPatternScrutinee, constructorResultType, desugarNPlusKPattern, desugarOverloadedLiteralPatternTest, desugarPatSynCall, firstFamilyPattern, flattenChildren, matchBinderLocals, nameAnnotation, numericRepresentation, overloadedListView, overloadedPatternValue, patternAnnotation, patternBelowScrutineeCast, patternBelowWrapper, patternBinderAnnotations, patternBinderSchemes, patternBinderSpecs, patternChildren, patternConstructor, patternConstructorSourceName, patternDataCon, patternFieldTypes, patternGivenPredicates, patternInfoType, patternIsDefault, patternIsIrrefutable, patternKey, patternMatchBindings, patternScrutineeCast, patternType, patternTypeVariables, peelPattern, requiredPatternMethodResultType, requiredPatternType, specializeFlattened, typePattern)
-import Aihc.Fc.Desugar.Value.Occurrence (applyWrapper, desugarCastMethod, desugarFieldSelection, desugarGetFieldProjection, desugarInfixOperator, desugarVariable, familyConstructorData, requiredSyntaxAnnotation, sectionArgumentType)
-import Aihc.Fc.Desugar.Value.Coverage (binaryTicks, expressionBox, patternBindingSpan, rhsSourceSpan, withExprMatchContext, withExprSpan, withFunctionMatchContext, withMatchContext, withTick)
-import Aihc.Fc.Desugar.Value.Match (allRowsFlatten, emptyMatch, extendMatchWork, hasFixedRuntimeRep, isAtom, mergeRows, scrutineeRefinement, shareExpr, shareFailure, specializeMatchWork, takeMatchFallback, withMatchLocals)
-import Aihc.Fc.Desugar.Value.Group (CmdVariable, LocalBindingComponent (..), LocalValueGroup (..), PatternForce (..), PatternSelector (..), ValueGroup (..), cmdBranchKey, cmdBranchPrefix, exprType, groupKey, groupLocalValues, groupName, groupType, localBindingComponents, localDeclSpecs, patternHasInstantiation, patternInstantiationAnnotation, requiredExprType)
-import Aihc.Fc.Desugar.Value.Arrow (ArrowEnv (..), arrowMethod, arrowPairMatch, arrowPairType, cmdChecked, cmdChoice, cmdEnvironmentType, cmdFunction, cmdVariables, recTupleConstructor, recTupleSelections, recTupleValue, withCmdEnvironment)
+import Aihc.Fc.Desugar.Value.Coverage
+  ( binaryTicks,
+    expressionBox,
+    patternBindingSpan,
+    rhsSourceSpan,
+    withExprMatchContext,
+    withExprSpan,
+    withFunctionMatchContext,
+    withMatchContext,
+  )
+import Aihc.Fc.Desugar.Value.Evidence
+  ( convertNewtypeAxiomArguments,
+    desugarEvidence,
+    familyAxiomArguments,
+    familyAxiomName,
+    familyInstanceArguments,
+    familyRepresentationAxiomName,
+    freshDictionaryBinder,
+    nameCastProof,
+    repIsStored,
+    withAlternativeScope,
+    withCoercion,
+    withDictionaryScope,
+  )
+import Aihc.Fc.Desugar.Value.Expr.Application
+  ( annotatedVariable,
+    applyDesugared,
+    arithSeqArguments,
+    desugarOverloadedRational,
+    desugarQuasiQuote,
+    desugarStaticSite,
+    desugarTemplateHaskellQuote,
+    isApplicationExpression,
+    isGetFieldResolution,
+    isSigmaType,
+    isTemplateHaskellQuote,
+    missingFieldCall,
+    shareSectionOperand,
+    tupleConstructorName,
+  )
+import Aihc.Fc.Desugar.Value.Expr.Command
+  ( arrowArrValue,
+    arrowComposeValue,
+    arrowFirstValue,
+    arrowOfType,
+    arrowPairValue,
+    arrowUnitValue,
+    cmdEnvironmentValue,
+    cmdInputType,
+    cmdKnotSelections,
+    cmdRecSpecs,
+    cmdResultType,
+    withCmdVariables,
+  )
+import Aihc.Fc.Desugar.Value.Expr.Location (LocalAllocation (..), allocationLocals, isLambdaSyntax, noteBinder, noteLambda, sourceLocationOf, valueGroupSpans)
+import Aihc.Fc.Desugar.Value.Expr.Match
+  ( caseAlternativeMatch,
+    constructorPatternSubstitution,
+    directPatternBindings,
+    dropMatchWorkPattern,
+    emptyCaseFailure,
+    emptyMatchWork,
+    firstNewtypePattern,
+    firstPatternIsOverloadedLiteral,
+    firstPatternIsView,
+    firstPatternKey,
+    firstPatternPatSyn,
+    forceDefaultPattern,
+    guardFailure,
+    instantiatedMatchWork,
+    isOverloadedLiteralPattern,
+    lambdaCaseAltMatch,
+    literalTestBinder,
+    mapMaybeM,
+    matchArgumentBindings,
+    nPlusKPatternBinder,
+    newtypeFieldType,
+    newtypePatternArguments,
+    overloadedPatternFailure,
+    patternFieldLabels,
+    patternPatSyn,
+    patternView,
+    rhsHasGuards,
+    rowCanFailAfterConstructor,
+    splitTrailingDefaults,
+    viewPatternResultType,
+    withFieldLabels,
+    withJoinArgument,
+  )
+import Aihc.Fc.Desugar.Value.Expr.Statement
+  ( doBindArgumentType,
+    doBindFailure,
+    doBindResultType,
+    doPatternFamily,
+    doPatternNewtype,
+    groupVariable,
+    listElementType,
+    listTypeFromElement,
+    localsTuple,
+    peelDoStatement,
+    recStmtAnnotations,
+    recStmtKnotVariables,
+    splitLastTransform,
+  )
+import Aihc.Fc.Desugar.Value.Group
+  ( CmdVariable,
+    LocalBindingComponent (..),
+    LocalValueGroup (..),
+    PatternForce (..),
+    PatternSelector (..),
+    ValueGroup (..),
+    cmdBranchKey,
+    cmdBranchPrefix,
+    exprType,
+    groupKey,
+    groupLocalValues,
+    groupName,
+    groupType,
+    localBindingComponents,
+    localDeclSpecs,
+    patternHasInstantiation,
+    patternInstantiationAnnotation,
+    requiredExprType,
+  )
+import Aihc.Fc.Desugar.Value.Literal
+  ( desugarOverloadedInteger,
+    desugarOverloadedString,
+    desugarString,
+    negatableIntegerLiteral,
+    negateFoldsIntoLiteral,
+    primitiveFloatLiteral,
+    stringLiteralCharacters,
+    syntaxResolved,
+  )
+import Aihc.Fc.Desugar.Value.Match
+  ( allRowsFlatten,
+    emptyMatch,
+    extendMatchWork,
+    mergeRows,
+    scrutineeRefinement,
+    shareExpr,
+    shareFailure,
+    specializeMatchWork,
+    takeMatchFallback,
+    withMatchLocals,
+  )
+import Aihc.Fc.Desugar.Value.Monad
+  ( Dictionary (..),
+    ValueM,
+    ValueState (..),
+    boolCase,
+    boxedCharConstructor,
+    checkedRuntimeRep,
+    convertCheckedType,
+    convertCheckedTypeArguments,
+    convertRuntimeRep,
+    convertTypeBinders,
+    failValue,
+    freshArgument,
+    freshBinder,
+    freshBinderFromType,
+    freshUnique,
+    liftEither,
+    listCase,
+    listConstructors,
+    listExpr,
+    lookupLocal,
+    peelConstraints,
+    peelForAlls,
+    peelFunctions,
+    primitiveName,
+    requiredBinderKey,
+    valueKinds,
+    withLocals,
+    withTypeVariables,
+  )
+import Aihc.Fc.Desugar.Value.Occurrence
+  ( applyWrapper,
+    desugarCastMethod,
+    desugarFieldSelection,
+    desugarGetFieldProjection,
+    desugarInfixOperator,
+    desugarVariable,
+    requiredSyntaxAnnotation,
+    sectionArgumentType,
+  )
+import Aihc.Fc.Desugar.Value.Pattern
+  ( MatchColumn,
+    MatchLocals (..),
+    MatchWork,
+    annotatePattern,
+    binderEntry,
+    castPatternScrutinee,
+    desugarNPlusKPattern,
+    desugarOverloadedLiteralPatternTest,
+    desugarPatSynCall,
+    firstFamilyPattern,
+    flattenChildren,
+    matchBinderLocals,
+    nameAnnotation,
+    numericRepresentation,
+    overloadedListView,
+    patternBinderAnnotations,
+    patternBinderSchemes,
+    patternBinderSpecs,
+    patternChildren,
+    patternConstructor,
+    patternConstructorSourceName,
+    patternDataCon,
+    patternFieldTypes,
+    patternGivenPredicates,
+    patternIsDefault,
+    patternIsIrrefutable,
+    patternKey,
+    patternMatchBindings,
+    patternScrutineeCast,
+    patternType,
+    patternTypeVariables,
+    requiredPatternType,
+    specializeFlattened,
+    typePattern,
+  )
+import Aihc.Fc.Desugar.Value.Reference (desugarResolvedOccurrence, desugarTermReference, seqTermArgumentTypes)
 import Aihc.Fc.Name
 import Aihc.Fc.Syntax
+import Aihc.Parser.Syntax (floatValueToRational, noSourceSpan)
 import Aihc.Prim.Wiring (unboxedSumDataConName)
-import Aihc.Resolve (Entity (..), Identifier (..), PackageId (..), RecKnotVariables (..), ResolutionNamespace (..), Resolved (..), packageIdText, spanLocation)
-import Aihc.Resolve.Location qualified as Source
-import Aihc.Tc (DataConFieldInfo (..), DataConInfo (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), FieldRep (..), PatSynInfo (..), applySubstRep, repLeaves)
+import Aihc.Resolve (Entity (..), Identifier (..), ResolutionNamespace (..), Resolved (..))
+import Aihc.Tc
+  ( DataConFieldInfo (..),
+    DataConInfo (..),
+    DataFamilyInstanceInfo (..),
+    DataTypeInfo (..),
+    FieldRep (..),
+    PatSynInfo (..),
+    applySubstRep,
+    repLeaves,
+  )
 import Aihc.Tc.Annotations
   ( TcAbstraction (..),
     TcAnnotated (..),
@@ -37,70 +274,24 @@ import Aihc.Tc.Annotations
     TcCastAnnotation (..),
     TcMatchArityCast (..),
     TcOccurrence (..),
-    TcRecStmt (..),
     TcWrapped (..),
   )
-import Aihc.Fc.Coverage (CondBox (..), tickPrimitive)
 import Aihc.Tc.Bindings (compStmtBinderNames, recStmtBinderNames)
 import Aihc.Tc.Evidence qualified as Ev
-import Aihc.Tc.Match (matchTypes)
-import Aihc.Parser.Syntax (floatValueToRational, noSourceSpan)
 import Aihc.Tc.Syntax qualified as Syn
-import Aihc.Tc.Types (Pred (..), TcModuleIdentity (..), TcType (..), TyCon, TyVarId, Unique (..), addrRep, applySubst, intRep, mkTyConWithOrigin, tvUnique, tyConModuleName, tyConName, tyConPackageId, wordRep)
+import Aihc.Tc.Types (Pred (..), TcType (..), TyCon, TyVarId, Unique (..), addrRep, applySubst, intRep, tyConModuleName, tyConPackageId, wordRep)
 import Aihc.Tc.Types qualified as Tc
-import Control.Applicative ((<|>))
-import Control.Monad (filterM, foldM, forM, mapAndUnzipM, unless, when, zipWithM)
+import Control.Monad (foldM, mapAndUnzipM, unless, when, zipWithM)
 import Control.Monad.Trans.State.Strict (gets, modify')
 import Data.ByteString qualified as BS
 import Data.Containers.ListUtils (nubOrd)
 import Data.List qualified as List
-import Data.List.NonEmpty (NonEmpty ((:|)))
-import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (catMaybes, fromMaybe, isJust, listToMaybe, mapMaybe, maybeToList)
+import Data.Maybe (isJust, listToMaybe, mapMaybe, maybeToList)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
-
-data LocalAllocation
-  = LocalNamedAllocation !Entity !Binder !TcType !ValueGroup !(Maybe TcAnnotation)
-  | LocalPatternAllocation !Syn.Pattern !(Syn.Rhs Syn.Expr) !Binder !TcType ![(Entity, Binder, TcType)] !PatternForce
-  | LocalImplicitParamAllocation !Text !(Syn.Rhs Syn.Expr) !Binder !TcType
-
--- | The pattern synonym that a constructor pattern uses, with the checked
--- annotation of the use.
-patternPatSyn :: Syn.Pattern -> ValueM (Maybe (PatSynInfo, TcAnnotation))
-patternPatSyn pattern' = do
-  facts <- gets vsFacts
-  pure $ do
-    name <- patternConstructorSourceName pattern'
-    key <- nameTermKey name
-    info <- patSynOf key facts
-    annotation <- constructorPatternAnnotation pattern'
-    pure (info, annotation)
-
--- | The annotation nearest to the constructor of a pattern. The type
--- checker puts the annotation of the use, with its type arguments, on the
--- constructor pattern. An outer annotation, as the one on a lambda
--- argument, has only the type of the pattern.
-constructorPatternAnnotation :: Syn.Pattern -> Maybe TcAnnotation
-constructorPatternAnnotation pattern' =
-  case pattern' of
-    Syn.PTc info inner -> constructorPatternAnnotation inner <|> patternInfoType info
-    _ -> constructorPatternAnnotation =<< patternBelowWrapper pattern'
-
-firstPatternPatSyn :: Syn.Match -> ValueM (Maybe (PatSynInfo, TcAnnotation))
-firstPatternPatSyn match =
-  case Syn.matchPats match of
-    pattern' : _ -> patternPatSyn pattern'
-    [] -> pure Nothing
-
--- | The absurd expression that reports a failed match on one binder.
-emptyCaseFailure :: TcType -> Binder -> ValueM Expr
-emptyCaseFailure resultType binder = do
-  resultType' <- convertCheckedType resultType
-  pure (ExAbsurd (ExVar (binderName binder)) resultType')
 
 -- | Compile a row whose first pattern uses a pattern synonym. The matcher
 -- gets the argument, a continuation over the fields, and the failure. The
@@ -228,13 +419,6 @@ desugarMatchArguments resultType fallback columns works = withJoinArgument colum
   expanded <- mapM (expandLazyPatterns columns) works
   desugarMatchColumns resultType fallback columns expanded
 
--- | Whether a type quantifies type variables or has a context at the top.
-isSigmaType :: TcType -> Bool
-isSigmaType ty = case ty of
-  TcForAllTy {} -> True
-  TcQualTy {} -> True
-  _ -> False
-
 desugarMatchColumns :: TcType -> Maybe Expr -> [MatchColumn] -> [MatchWork] -> ValueM Expr
 desugarMatchColumns resultType fallback [] ((match, locals) : rest) = do
   failure <- matchFailure resultType fallback [] (Syn.matchRhs match) rest
@@ -313,20 +497,6 @@ desugarMatchColumns resultType fallback columns@(column@(argument, argumentType)
                     desugarDataPatterns resultType shared column remaining constructorWorks
               | otherwise -> desugarDataPatterns resultType fallback column remaining works
 
--- | Whether a row can still fail after its first constructor matches.
-rowCanFailAfterConstructor :: MatchWork -> Bool
-rowCanFailAfterConstructor (match, _) =
-  case Syn.matchPats match of
-    first : rest -> not (all patternIsIrrefutable (patternChildren first <> rest))
-    [] -> False
-
--- | The rows before and after the last row whose first pattern is not a
--- default pattern.
-splitTrailingDefaults :: [MatchWork] -> ([MatchWork], [MatchWork])
-splitTrailingDefaults works =
-  let (defaultsReversed, restReversed) = span (firstPatternIsDefault . fst) (reverse works)
-   in (reverse restReversed, reverse defaultsReversed)
-
 -- | Compile a row whose first pattern is a view pattern. The view function
 -- is applied to the argument and the result is matched against the inner
 -- pattern. The later rows are the failure of the inner match.
@@ -378,47 +548,6 @@ desugarViewApplication viewFunction argument =
       result <- viewPatternResultType viewFunction
       pure (ExApp function (ExVar (binderName argument)), result)
 
--- | Read the result type of the checked view function.
-viewPatternResultType :: Syn.Expr -> ValueM TcType
-viewPatternResultType expression = do
-  ty <- requiredExprType expression
-  case ty of
-    TcFunTy _ result -> pure result
-    _ -> failValue "view pattern has no checked function type"
-
--- | Run an action with a join argument. The first argument with a fixed
--- representation becomes the join argument, unless an enclosing match
--- already gave one. An enclosing argument is in scope here too.
-withJoinArgument :: [(Binder, TcType)] -> ValueM a -> ValueM a
-withJoinArgument candidates action = do
-  previous <- gets vsJoinArgument
-  case previous of
-    Just _ -> action
-    Nothing -> do
-      fixed <- filterM (hasFixedRuntimeRep . snd) candidates
-      case fixed of
-        [] -> action
-        argument : _ -> do
-          modify' (\state -> state {vsJoinArgument = Just argument})
-          result <- action
-          modify' (\state -> state {vsJoinArgument = previous})
-          pure result
-
-patternView :: Syn.Pattern -> Maybe (Syn.Expr, Syn.Pattern)
-patternView pattern' =
-  case peelPattern pattern' of
-    Syn.PView function inner -> Just (function, inner)
-    _ -> Nothing
-
-firstPatternIsView :: Syn.Match -> Bool
-firstPatternIsView match =
-  case Syn.matchPats match of
-    pattern' : _ -> isJust (patternView pattern')
-    [] -> False
-
-emptyMatchWork :: Syn.Match -> MatchWork
-emptyMatchWork match = (match, mempty)
-
 -- | Replace the lazy patterns of a row with wildcards and bind their
 -- variables to selector thunks. A lazy pattern matches without forcing its
 -- argument, so each of its variables instead forces the argument on its own
@@ -462,9 +591,6 @@ lazyPatternSelectors binder ty pattern' = do
             pure (ExVar (binderName field))
       pure (MatchLocals [(key, (variable, variableType))] [Bind variable <$> body])
 
-dropMatchWorkPattern :: MatchWork -> MatchWork
-dropMatchWorkPattern (match, locals) = (dropFirstPattern match, locals)
-
 desugarOverloadedLiteralMatches :: TcType -> Maybe Expr -> [MatchColumn] -> [MatchWork] -> ValueM Expr
 desugarOverloadedLiteralMatches resultType fallback columns works =
   case works of
@@ -500,51 +626,6 @@ desugarOverloadedLiteralMatch resultType columns (match, locals) failure =
           let (remainingColumns, remainingPatterns) = unzip rest
               remainingMatch = match {Syn.matchPats = pattern' : remainingPatterns}
            in desugarMatchArguments resultType (Just failure) (column : remainingColumns) [(remainingMatch, current)]
-
-firstPatternIsOverloadedLiteral :: Syn.Match -> Bool
-firstPatternIsOverloadedLiteral match =
-  case Syn.matchPats match of
-    pattern' : _ -> isOverloadedLiteralPattern pattern' || isJust (nPlusKPatternBinder pattern')
-    [] -> False
-
--- | The variable of an n+k pattern under the wrappers of the pattern.
---
--- The match of @n+k@ against @v@ is the test @v >= fromInteger k@, and then
--- @n@ binds to @v - fromInteger k@. The type checker gave each method its
--- checked occurrence.
-nPlusKPatternBinder :: Syn.Pattern -> Maybe Syn.UnqualifiedName
-nPlusKPatternBinder pattern' =
-  case pattern' of
-    Syn.PSourceSpan _ inner -> nPlusKPatternBinder inner
-    Syn.PTc _ inner -> nPlusKPatternBinder inner
-    Syn.PParen inner -> nPlusKPatternBinder inner
-    Syn.PStrict inner -> nPlusKPatternBinder inner
-    Syn.PAs _ inner -> nPlusKPatternBinder inner
-    Syn.PTypeSig inner _ -> nPlusKPatternBinder inner
-    Syn.PNPlusK _ name _ -> Just name
-    _ -> Nothing
-
-overloadedPatternFailure :: TcType -> [MatchColumn] -> ValueM Expr
-overloadedPatternFailure resultType columns = do
-  resultType' <- convertCheckedType resultType
-  case columns of
-    (argument, _) : _ ->
-      pure (ExAbsurd (ExVar (binderName argument)) resultType')
-    [] -> failValue "overloaded literal match has no argument"
-
--- | The binder of the result of a literal test. An overloaded literal
--- compares with the equality method of its type, and a plain string literal
--- compares with @eqString@, which gives a @Bool@.
-literalTestBinder :: Text -> Syn.Pattern -> ValueM Binder
-literalTestBinder hint pattern' =
-  case overloadedPatternValue pattern' of
-    Just (PlainString _, _) -> do
-      boolName <- primitiveName "GHC.Types" "Bool" SortTypeConstructor
-      freshBinderFromType hint (TyCon boolName)
-    _ -> freshBinder hint =<< requiredPatternMethodResultType "==" pattern'
-
-isOverloadedLiteralPattern :: Syn.Pattern -> Bool
-isOverloadedLiteralPattern = isJust . overloadedPatternValue
 
 desugarDataPatterns :: TcType -> Maybe Expr -> MatchColumn -> [MatchColumn] -> [MatchWork] -> ValueM Expr
 desugarDataPatterns resultType fallback column@(argument, scrutineeType) remaining works = do
@@ -624,22 +705,6 @@ desugarFamilyPatterns resultType fallback column@(argument, scrutineeType) remai
       caseBinder <- freshBinderFromType "_scrut" representationType
       desugarScrutineePatterns resultType fallback (ExCast scrutinee familyCoercion) caseBinder column remaining works
 
-firstNewtypePattern :: [Syn.Match] -> ValueM (Maybe (Syn.Pattern, DataTypeInfo))
-firstNewtypePattern matches = do
-  facts <- gets vsFacts
-  pure $ do
-    pattern' <-
-      listToMaybe
-        [ candidate
-        | match <- matches,
-          candidate : _ <- [Syn.matchPats match],
-          not (patternIsDefault candidate)
-        ]
-    name <- patternConstructorSourceName pattern'
-    key <- nameTermKey name
-    dataType <- newtypeConstructorOf key facts
-    pure (pattern', dataType)
-
 desugarNewtypePatterns :: TcType -> Maybe Expr -> MatchColumn -> [MatchColumn] -> [MatchWork] -> Syn.Pattern -> DataTypeInfo -> ValueM Expr
 desugarNewtypePatterns resultType fallback column@(argument, scrutineeType) remaining works representative dataType = do
   child <-
@@ -658,36 +723,6 @@ desugarNewtypePatterns resultType fallback column@(argument, scrutineeType) rema
       unwrapped = ExCast scrutinee (CoAxiom axiom convertedArguments)
   body <- desugarMatchArguments resultType fallback ((field, childType) : remaining) expanded
   pure (ExLet (Bind field unwrapped) body)
-
-mapMaybeM :: (a -> ValueM (Maybe b)) -> [a] -> ValueM [b]
-mapMaybeM action values = catMaybes <$> mapM action values
-
--- | The field type of a newtype pattern at the scrutinee type. The kind
--- variables of a poly-kinded newtype are not arguments of the scrutinee
--- type, so the kinds of its arguments give them: a field
--- @forall x. p b x -> q a x@ quantifies @x@ at a kind variable.
-newtypeFieldType :: DataTypeInfo -> TcType -> Syn.Pattern -> ValueM TcType
-newtypeFieldType dataType scrutineeType child = do
-  env <- gets vsConvertEnv
-  let kindSubstitution =
-        case scrutineeType of
-          TcTyCon tyCon arguments ->
-            either (const Map.empty) Tc.tcInvisibleKindSubstitution (Tc.typeApplicationKindsWith (ceKinds env) (ceKindLookup env) tyCon arguments Nothing)
-          _ -> Map.empty
-  case dtiConstructors dataType of
-    [constructor]
-      | Just (Just fieldType) <- foreignConstructorField scrutineeType constructor ->
-          pure (applySubst kindSubstitution fieldType)
-    _ -> requiredPatternType child
-
-newtypePatternArguments :: Syn.Pattern -> ValueM [TcType]
-newtypePatternArguments pattern' = do
-  -- An as-pattern binder or a lambda parameter can have a type family type.
-  -- Use the checked constructor annotation for the newtype axiom arguments.
-  annotation <- maybe (failValue "missing checked newtype pattern type") pure (patternAnnotation (patternBelowScrutineeCast pattern'))
-  case constructorResultType (length (patternChildren pattern')) (tcAnnType annotation) of
-    TcTyCon _ arguments -> pure arguments
-    ty -> failValue ("newtype pattern has an invalid checked type: " <> show ty)
 
 desugarPatternGroup :: TcType -> Maybe Expr -> [MatchColumn] -> MatchColumn -> [MatchWork] -> Text -> ValueM Alt
 desugarPatternGroup resultType fallback remaining root works key = do
@@ -719,48 +754,6 @@ desugarPatternGroup resultType fallback remaining root works key = do
             desugarMatchArguments resultType fallback (zip fields fieldTypes <> remaining) expanded
         pure (Alt constructor typeBinders (dictionaries <> fields) body)
 
--- | Replace the first pattern of a match with the pattern under its
--- instantiation, when it has one. The annotation of the instantiation goes
--- too: its evidence is what the match applies the value to, not evidence
--- that the pattern binds (see 'patternGivenPredicates').
-instantiatedMatchWork :: MatchWork -> MatchWork
-instantiatedMatchWork (match, locals) =
-  case Syn.matchPats match of
-    pattern' : rest
-      | Just inner <- underInstantiation pattern' -> (match {Syn.matchPats = inner : rest}, locals)
-    _ -> (match, locals)
-  where
-    underInstantiation current = case current of
-      Syn.PTc Syn.PatternInstantiation inner -> Just (skipApplication inner)
-      Syn.PTc _ inner -> underInstantiation inner
-      Syn.PSourceSpan _ inner -> underInstantiation inner
-      Syn.PParen inner -> underInstantiation inner
-      _ -> Nothing
-    skipApplication current = case current of
-      Syn.PTc (Syn.PatternType _) inner -> inner
-      Syn.PSourceSpan annotation inner -> Syn.PSourceSpan annotation (skipApplication inner)
-      _ -> current
-
--- | The key of the first pattern of a row, or nothing for a default row.
-firstPatternKey :: Syn.Match -> Maybe Text
-firstPatternKey match =
-  case Syn.matchPats match of
-    pattern' : _ | not (patternIsDefault pattern') -> Just (patternKey pattern')
-    _ -> Nothing
-
-firstPatternIsDefault :: Syn.Match -> Bool
-firstPatternIsDefault match =
-  case Syn.matchPats match of
-    pattern' : _ -> patternIsDefault pattern'
-    [] -> False
-
-matchArgumentBindings :: [MatchColumn] -> Syn.Match -> ValueM [(Entity, (Binder, TcType))]
-matchArgumentBindings columns match =
-  concat <$> zipWithM (\pattern' (binder, ty) -> patternMatchBindings pattern' binder ty) (Syn.matchPats match) columns
-
-dropFirstPattern :: Syn.Match -> Syn.Match
-dropFirstPattern match = match {Syn.matchPats = drop 1 (Syn.matchPats match)}
-
 -- | Desugar a right-hand side with the checked result type. The failure
 -- expression runs when each guard of a guarded right-hand side fails.
 -- Without a failure expression, a failed guard ends in an empty case on its
@@ -785,12 +778,6 @@ desugarRhsBodyWithFailure resultType failure rhs =
        in case maybeDecls of
             Nothing -> body
             Just declarations -> desugarLocalDecls declarations (pure resultType) body
-
-rhsHasGuards :: Syn.Rhs Syn.Expr -> Bool
-rhsHasGuards rhs =
-  case rhs of
-    Syn.GuardedRhss {} -> True
-    Syn.UnguardedRhs {} -> False
 
 -- | The expression that the remaining equations give when every guard of
 -- the current equation fails. An equation without guards does not need it.
@@ -860,11 +847,6 @@ desugarGuardQualifiers resultType resultType' next qualifiers success =
       body <- desugarGuardQualifiers resultType resultType' next rest success
       let failure = guardFailure resultType' next binder
       boolCase condition' binder resultType' (onTrue body) (onFalse failure)
-
--- | The expression that runs when a guard fails. Without a later
--- alternative, an empty case on the guard value reports the failure.
-guardFailure :: Type -> Maybe Expr -> Binder -> Expr
-guardFailure resultType' next binder = fromMaybe (ExAbsurd (ExVar (binderName binder)) resultType') next
 
 desugarExpr :: Syn.Expr -> ValueM Expr
 desugarExpr expression =
@@ -1132,16 +1114,6 @@ desugarIf resultType condition thenExpression elseExpression = do
   elseExpression' <- desugarExpr elseExpression
   boolCase condition' binder resultType' (onTrue thenExpression') (onFalse elseExpression')
 
-annotatedVariable :: Syn.Expr -> Maybe Syn.Name
-annotatedVariable expression =
-  case expression of
-    Syn.ESourceSpan _ inner -> annotatedVariable inner
-    Syn.ETc _ inner -> annotatedVariable inner
-    Syn.EParen inner -> annotatedVariable inner
-    Syn.EPragma _ inner -> annotatedVariable inner
-    Syn.EVar name -> Just name
-    _ -> Nothing
-
 -- | The type checker records no argument type for a PostfixOperators
 -- section. That section is the application of the operator to the operand.
 desugarSectionL :: TcAnnotation -> Syn.Expr -> Syn.Name -> ValueM Expr
@@ -1154,13 +1126,6 @@ desugarSectionL annotation operand operator
       operand' <- desugarExpr operand
       shareSectionOperand operand operand' (\shared -> ExLam binder (ExApp (ExApp operator' shared) (ExVar (binderName binder))))
 
--- | Whether a resolution names the getField syntax term of record dot
--- syntax.
-isGetFieldResolution :: Resolved -> Bool
-isGetFieldResolution resolution =
-  resolutionNamespace resolution == ResolutionNamespaceTerm
-    && resolutionIdentifier resolution == IdentifierNamed "getField"
-
 desugarSectionR :: TcAnnotation -> Syn.Name -> Syn.Expr -> ValueM Expr
 desugarSectionR annotation operator operand = do
   binder <- freshBinder "_section" =<< sectionArgumentType annotation
@@ -1168,145 +1133,11 @@ desugarSectionR annotation operator operand = do
   operand' <- desugarExpr operand
   shareSectionOperand operand operand' (ExLam binder . ExApp (ExApp operator' (ExVar (binderName binder))))
 
--- | Bind the operand of a section outside the lambda of the section, as
--- GHC does. Each application of the section then uses one value of the
--- operand, and does not evaluate the operand again.
-shareSectionOperand :: Syn.Expr -> Expr -> (Expr -> Expr) -> ValueM Expr
-shareSectionOperand operand operand' section
-  | isAtom operand' = pure (section operand')
-  | otherwise = do
-      operandType <- requiredExprType operand
-      fixed <- hasFixedRuntimeRep operandType
-      if not fixed
-        then pure (section operand')
-        else do
-          binder <- freshBinder "_operand" operandType
-          pure (ExLet (Bind binder operand') (section (ExVar (binderName binder))))
-
 desugarApplication :: Syn.Expr -> Syn.Expr -> ValueM Expr
 desugarApplication function argument = do
   argument' <- desugarExpr argument
   function' <- desugarExpr function
   applyDesugared function' argument'
-
--- | Apply a desugared function to a desugared argument. See
--- 'applyDirectly'.
-applyDesugared :: Expr -> Expr -> ValueM Expr
-applyDesugared function argument = do
-  package <- gets (cePrimPackage . vsConvertEnv)
-  pure (applyDirectly package function argument)
-
--- | Apply a desugared function to a desugared argument. Some applications
--- get a direct form. The first two forms are as in GHC (see its Note
--- [Desugaring seq]):
---
--- * @f $ x@ becomes @f x@. The library @($)@ is @($) f = f@.
---
--- * A saturated @seq a b@ becomes @case a of _ -> b@.
---
--- * @a && b@ becomes a case on @a@, and also @a || b@. See
---   'booleanConnective'.
---
--- Thus @seq a $ b@ also becomes @case a of _ -> b@. Without these forms,
--- @b@ is the lazy argument of an unknown call. At -O0, no System FC pass
--- removes the call. Then @b@ is a thunk, and its evaluation is not a tail
--- call: each evaluation keeps an update frame on the stack. A loop in
--- continuation-passing style, such as the token parser of @parsec@
--- (@seq newpos $ seq newstate $ cok ...@), then uses stack in proportion to
--- its input.
---
--- With @--coverage@, a tick box can be around the operator. The direct
--- form then keeps the ticks of the operator around the result.
-applyDirectly :: PackageId -> Expr -> Expr -> Expr
-applyDirectly primPackage function argument =
-  case function of
-    ExApp (peelTicks -> (ticks, operator)) left
-      | isLibraryDollar operator -> foldr withTick (applyDirectly primPackage left argument) ticks
-      | Just connective <- booleanConnective primPackage operator -> foldr withTick (connective left argument) ticks
-    ExApp (peelTicks -> (ticks, ExLam first (ExLam second (peelTicks -> (innerTicks, ExCase (ExVar scrutinee) evaluated (Alt AltDefault [] [] (ExVar result) :| [])))))) value
-      | scrutinee == binderName first,
-        result == binderName second,
-        nameText (binderName first) == "seq_first",
-        nameText (binderName second) == "seq_second" ->
-          foldr withTick (ExCase value evaluated (Alt AltDefault [] [] argument :| [])) (ticks <> innerTicks)
-    _ -> ExApp function argument
-
--- | The direct form of the library operators @&&@ and @||@ with two
--- operands: a case on the first operand.
---
--- A call of the operator makes a thunk for its second operand. Most
--- conditions have such a thunk, and no System FC pass of -O0 removes it,
--- because -O0 does not read the body of the operator. The case evaluates the
--- second operand in place. The other levels inline the two operators, so
--- they get the same case.
-booleanConnective :: PackageId -> Expr -> Maybe (Expr -> Expr -> Expr)
-booleanConnective primPackage operator =
-  case operator of
-    ExVar name
-      | nameOrigin name == OriginTop primPackage "GHC.Classes" ->
-          case nameText name of
-            "&&" -> Just (\left right -> booleanCase left right (constructor "False"))
-            "||" -> Just (\left right -> booleanCase left (constructor "True") right)
-            _ -> Nothing
-    _ -> Nothing
-  where
-    constructorName name = Name name SortDataConstructor (OriginTop primPackage "GHC.Types")
-    constructor = ExVar . constructorName
-    booleanCase condition onTrue onFalse =
-      ExCase condition Nothing (Alt (AltData (constructorName "True")) [] [] onTrue :| [Alt (AltData (constructorName "False")) [] [] onFalse])
-
--- | The tick calls around an expression, outermost first, and the
--- expression inside them.
-peelTicks :: Expr -> ([Expr], Expr)
-peelTicks expression =
-  case expression of
-    ExCase tick Nothing (Alt AltDefault [] [] inner :| [])
-      | ExForeignCall call _ _ <- tick,
-        nameText (foreignCallName call) == tickPrimitive ->
-          let (ticks, rest) = peelTicks inner in (tick : ticks, rest)
-    _ -> ([], expression)
-
--- | Whether the expression is a use of the library @($)@. Its type
--- arguments do not change it.
-isLibraryDollar :: Expr -> Bool
-isLibraryDollar expr =
-  case expr of
-    ExTyApp inner _ -> isLibraryDollar inner
-    ExVar name
-      | nameText name == "$",
-        OriginTop _ moduleName' <- nameOrigin name ->
-          moduleName' `elem` ["GHC.Base", "GHC.Internal.Base"]
-    _ -> False
-
--- | The type arguments of a constructor pattern. The checked pattern type is
--- the constructor result type that the type checker instantiated. Do not use
--- the scrutinee type. It can be an unreduced family application or a GADT
--- type that the constructor result type refines.
-constructorPatternSubstitution :: Syn.Pattern -> DataConInfo -> ValueM (Map.Map Unique TcType)
-constructorPatternSubstitution pattern' info = do
-  useType <- requiredPatternType pattern'
-  universals <- constructorSubstitution info useType
-  case universals of
-    Just substitution -> do
-      existentials <- existentialPatternSubstitution pattern' info
-      pure (Map.union substitution existentials)
-    Nothing -> failValue ("constructor " <> T.unpack (dciName info) <> " does not match its checked pattern type: " <> show useType)
-
--- | The pattern type variables of the existentials of a constructor. The
--- result type does not mention an existential, so only the field types of
--- the checked pattern supply it. The alternative binds the pattern type
--- variables, and an unpacked leaf type must use them.
-existentialPatternSubstitution :: Syn.Pattern -> DataConInfo -> ValueM (Map.Map Unique TcType)
-existentialPatternSubstitution pattern' info
-  | null (dciExTyVars info) = pure Map.empty
-  | otherwise = do
-      let children = patternChildren pattern'
-      fieldTypes <- patternFieldTypes pattern' children
-      let declared = map dcfiType (dciFields info)
-          existentials = Set.fromList (map tvUnique (dciExTyVars info))
-      pure $ case matchTypes declared fieldTypes of
-        Just substitution -> Map.restrictKeys substitution existentials
-        Nothing -> Map.empty
 
 desugarUnpackedPatternGroup :: TcType -> Maybe Expr -> [MatchColumn] -> MatchColumn -> [MatchWork] -> Text -> Syn.Pattern -> DataConInfo -> ValueM Alt
 desugarUnpackedPatternGroup resultType fallback remaining root works key pattern' info = do
@@ -1367,14 +1198,6 @@ desugarRebuiltPatternGroup resultType fallback remaining root works key pattern'
         inner <- desugarMatchArguments resultType fallback (zip sourceBinders fieldTypes <> remaining) expanded
         pure (foldr ExLet inner rebuilds)
     pure (Alt constructor typeBinders (dictionaries <> leafBinders) body)
-
--- | Each subpattern with the record label of its field, if the field has one.
-withFieldLabels :: [Syn.Pattern] -> [Maybe Text] -> [(Syn.Pattern, Maybe Text)]
-withFieldLabels patterns labels = zip patterns (labels <> repeat Nothing)
-
--- | The record labels of the fields of the constructor of a pattern.
-patternFieldLabels :: Syn.Pattern -> ValueM [Maybe Text]
-patternFieldLabels pattern' = maybe [] (map dcfiLabel . dciFields) <$> patternDataCon pattern'
 
 -- | Desugar a lambda. Variable, wildcard, and as-patterns bind their
 -- argument directly. Any other pattern turns the lambda into a single
@@ -1500,16 +1323,6 @@ desugarListCompParallel annotation expression branches = do
       list <- desugarListCompStatements tupleType cons tuple statements nil
       pure (tupleType, listType, variables, list)
 
--- | The tuple of the current values of some local variables.
-localsTuple :: String -> TcType -> [(Entity, TcType)] -> ValueM Expr
-localsTuple construct tupleType variables = do
-  locals <- gets vsLocals
-  values <- forM variables $ \(key, _) ->
-    case Map.lookup key locals of
-      Just (binder, _) -> pure (ExVar (binderName binder))
-      Nothing -> failValue (construct <> " variable is not in scope: " <> show key)
-  recTupleValue tupleType (map snd variables) values
-
 -- | Desugar the statements of a list comprehension. The body action gives
 -- one element of the result, in the scope of the variables of the
 -- statements.
@@ -1518,35 +1331,6 @@ desugarListCompStatements resultElementType cons body statements rest
   | Just (prefix, annotation, transform, suffix) <- splitLastTransform statements =
       desugarListCompTransform resultElementType cons body prefix annotation transform suffix rest
   | otherwise = desugarListCompPlain resultElementType cons body statements rest
-
--- | Split the statements at the last TransformListComp statement. The
--- result has the statements before it, its checked tuple annotation, the
--- statement, and the statements after it.
-splitLastTransform :: [Syn.CompStmt] -> Maybe ([Syn.CompStmt], TcAnnotation, Syn.CompStmt, [Syn.CompStmt])
-splitLastTransform statements =
-  case [index | (index, statement) <- zip [0 :: Int ..] statements, Just _ <- [transformStatement Nothing statement]] of
-    [] -> Nothing
-    indices -> do
-      let index = last indices
-      (prefix, statement, suffix) <-
-        case splitAt index statements of
-          (before, statement : after) -> Just (before, statement, after)
-          _ -> Nothing
-      (annotation, transform) <- transformStatement Nothing statement
-      checked <- annotation
-      pure (prefix, checked, transform, suffix)
-  where
-    transformStatement :: Maybe TcAnnotation -> Syn.CompStmt -> Maybe (Maybe TcAnnotation, Syn.CompStmt)
-    transformStatement annotation statement =
-      case statement of
-        Syn.CompSourceSpan _ inner -> transformStatement annotation inner
-        Syn.CompThen {} -> Just (own, statement)
-        Syn.CompThenBy {} -> Just (own, statement)
-        Syn.CompGroupUsing {} -> Just (own, statement)
-        Syn.CompGroupByUsing {} -> Just (own, statement)
-        _ -> Nothing
-      where
-        own = annotation <|> (toTcAnnotation <$> Syn.compStmtTc statement)
 
 -- | Desugar a TransformListComp statement. Let @vs@ be the tuple of the
 -- variables of the statements before it, and @t@ its type. The desugaring
@@ -1610,32 +1394,6 @@ desugarListCompTransform resultElementType cons body prefix annotation transform
   loop <- listCase argument caseBinder resultType rest item items (foldr ExLet success binds)
   pure (ExRec [Bind loopFunction (ExLam argument loop)] (ExApp (ExVar (binderName loopFunction)) transformed))
 
--- | Bind one variable after a group statement to the list of its values in
--- the group: @v = map sel group@.
-groupVariable :: Binder -> TcType -> [(Entity, TcType)] -> Int -> ValueM (Bind, (Entity, (Binder, TcType)))
-groupVariable group tupleType variables index = do
-  let (key, ty) = variables !! index
-  tupleListType <- listTypeFromElement tupleType
-  valueListType <- listTypeFromElement ty
-  convertedType <- convertCheckedType ty
-  convertedListType <- convertCheckedType valueListType
-  (nil, cons) <- listConstructors convertedType
-  mapFunction <- freshBinder "_list_comp_map" (TcFunTy tupleListType valueListType)
-  argument <- freshBinder "_list_comp_group" tupleListType
-  element <- freshBinder "_list_comp_element" tupleType
-  elements <- freshBinder "_list_comp_elements" tupleListType
-  caseBinder <- freshBinder "_list_comp_group_scrut" tupleListType
-  (selectionBinds, selectionLocals) <- recTupleSelections element tupleType variables
-  selected <-
-    case lookup key selectionLocals of
-      Just (binder, _) -> pure (foldr ExLet (ExVar (binderName binder)) selectionBinds)
-      Nothing -> failValue ("group variable has no selection: " <> show key)
-  let recursiveCall = ExApp (ExVar (binderName mapFunction)) (ExVar (binderName elements))
-  body <- listCase argument caseBinder convertedListType nil element elements (ExApp (ExApp cons selected) recursiveCall)
-  variable <- freshBinder "_list_comp_var" valueListType
-  let value = ExRec [Bind mapFunction (ExLam argument body)] (ExApp (ExVar (binderName mapFunction)) (ExVar (binderName group)))
-  pure (Bind variable value, (key, (variable, valueListType)))
-
 desugarListCompPlain :: TcType -> Expr -> ValueM Expr -> [Syn.CompStmt] -> Expr -> ValueM Expr
 desugarListCompPlain resultElementType cons body statements rest =
   case statements of
@@ -1688,18 +1446,6 @@ desugarListCompGuard resultElementType guard success failure = do
   resultType <- convertCheckedType =<< listTypeFromElement resultElementType
   boolCase guard' binder resultType success failure
 
-listElementType :: String -> TcType -> ValueM TcType
-listElementType label ty =
-  case ty of
-    TcTyCon tyCon [elementType]
-      | tyConName tyCon == "[]" -> pure elementType
-    _ -> failValue (label <> " does not have a checked list type: " <> show ty)
-
-listTypeFromElement :: TcType -> ValueM TcType
-listTypeFromElement elementType = do
-  package <- gets (cePrimPackage . vsConvertEnv)
-  pure (TcTyCon (mkTyConWithOrigin package "GHC.Types" "[]" 1) [elementType])
-
 -- | An arithmetic sequence applies its checked enumeration method to its
 -- items. The type checker puts the checked type on the method name.
 desugarArithSeq :: Syn.ArithSeq -> ValueM Expr
@@ -1710,54 +1456,6 @@ desugarArithSeq arithSeq =
       arguments <- mapM desugarExpr (arithSeqArguments arithSeq)
       pure (foldl ExApp method' arguments)
     _ -> failValue "arithmetic sequence is missing its resolved method"
-
-arithSeqArguments :: Syn.ArithSeq -> [Syn.Expr]
-arithSeqArguments arithSeq =
-  case arithSeq of
-    Syn.ArithSeqSourceSpan _ inner -> arithSeqArguments inner
-    Syn.ArithSeqFrom _ from -> [from]
-    Syn.ArithSeqFromThen _ from thenExpression -> [from, thenExpression]
-    Syn.ArithSeqFromTo _ from to -> [from, to]
-    Syn.ArithSeqFromThenTo _ from thenExpression to -> [from, thenExpression, to]
-
--- | A Template Haskell quote such as @[| e |]@, @[t| ty |]@, or @'name@.
-isTemplateHaskellQuote :: Syn.Expr -> Bool
-isTemplateHaskellQuote expression =
-  case expression of
-    Syn.ETHExpQuote {} -> True
-    Syn.ETHTypedQuote {} -> True
-    Syn.ETHDeclQuote {} -> True
-    Syn.ETHTypeQuote {} -> True
-    Syn.ETHPatQuote {} -> True
-    Syn.ETHNameQuote {} -> True
-    Syn.ETHTypeNameQuote {} -> True
-    _ -> False
-
--- | Template Haskell is not supported. A quote compiles to a call of
--- @raise#@ with a message, so code that only defines quotes still
--- compiles.
-desugarTemplateHaskellQuote :: TcType -> ValueM Expr
-desugarTemplateHaskellQuote quoteType = raiseErrorValue quoteType "TH is unsupported"
-
--- | Quasi-quotes are not supported. A quasi-quote expression compiles to
--- a call of @raise#@ with a message, so code that only defines
--- quasi-quotes still compiles.
-desugarQuasiQuote :: TcType -> ValueM Expr
-desugarQuasiQuote quoteType = raiseErrorValue quoteType "quasi-quoting is unsupported"
-
--- | @raise# \@rep \@String \@ty message@: a value of any type that throws
--- when it is forced.
-raiseErrorValue :: TcType -> Text -> ValueM Expr
-raiseErrorValue resultType message = do
-  convertedResult <- convertCheckedType resultType
-  representation <- checkedRuntimeRep resultType
-  raiseName <- primitiveName "GHC.Prim" "raise#" SortValue
-  listName <- primitiveName "GHC.Types" "[]" SortTypeConstructor
-  charName <- primitiveName "GHC.Types" "Char" SortTypeConstructor
-  messageValue <- desugarStringValue message
-  let stringType = TyApp (TyCon listName) (TyCon charName)
-      raise = foldl ExTyApp (ExVar raiseName) [representation, stringType, convertedResult]
-  pure (ExApp raise messageValue)
 
 desugarUnboxedSum :: TcAnnotation -> Int -> Int -> Syn.Expr -> ValueM Expr
 desugarUnboxedSum annotation alternative arity payload = do
@@ -1792,25 +1490,6 @@ desugarTupleElement _ (Just expression) = (,[]) <$> desugarExpr expression
 desugarTupleElement ty Nothing = do
   binder <- freshBinder "_tuple_section" ty
   pure (ExVar (binderName binder), [binder])
-
-tupleConstructorName :: TcAnnotation -> Syn.TupleFlavor -> Int -> ValueM Name
-tupleConstructorName annotation flavor arity = do
-  primPackage <- gets (cePrimPackage . vsConvertEnv)
-  pure (Name constructorText SortDataConstructor (origin primPackage))
-  where
-    constructorText = tupleConstructorText flavor arity
-    origin primPackage =
-      case sectionResultType (tcAnnType annotation) of
-        TcTyCon tyCon _ -> OriginTop (tyConPackageId tyCon) (tyConModuleName tyCon)
-        _ ->
-          case flavor of
-            Syn.Boxed -> OriginTop (PackageId "") "GHC.Tuple"
-            Syn.Unboxed -> OriginTop primPackage "GHC.Types"
-    -- A tuple section has a function type whose result is the tuple.
-    sectionResultType ty =
-      case ty of
-        TcFunTy _ result -> sectionResultType result
-        _ -> ty
 
 -- | Desugar @proc pat -> cmd@ as
 --
@@ -1873,62 +1552,6 @@ arrowEnv outer arrowTy unitTy pairTyCon eitherTyCon methods = do
         arrowChoice = choice,
         arrowOuterLocals = outer
       }
-
--- | The type @a input output@.
-arrowOfType :: ArrowEnv -> TcType -> TcType -> TcType
-arrowOfType env input = Tc.mkAppTy (Tc.mkAppTy (arrowType env) input)
-
-arrowPairValue :: ArrowEnv -> (Expr, TcType) -> (Expr, TcType) -> ValueM Expr
-arrowPairValue env (left, leftType) (right, rightType) =
-  recTupleValue (arrowPairType env leftType rightType) [leftType, rightType] [left, right]
-
-arrowUnitValue :: ArrowEnv -> ValueM Expr
-arrowUnitValue env = ExVar <$> recTupleConstructor (arrowUnitType env) 0
-
--- | @arr f@ for @f :: input -> output@.
-arrowArrValue :: ArrowEnv -> TcType -> TcType -> Expr -> ValueM Expr
-arrowArrValue env input output function = do
-  method <- arrowMethod (arrowArr env) [input, output]
-  pure (ExApp method function)
-
--- | @left >>> right@ for @left :: a input middle@ and @right :: a middle output@.
-arrowComposeValue :: ArrowEnv -> TcType -> TcType -> TcType -> Expr -> Expr -> ValueM Expr
-arrowComposeValue env input middle output left right = do
-  method <- arrowMethod (arrowCompose env) [input, middle, output]
-  pure (ExApp (ExApp method left) right)
-
--- | @first arrow@ for @arrow :: a input output@ beside a value of the type
--- @other@.
-arrowFirstValue :: ArrowEnv -> TcType -> TcType -> TcType -> Expr -> ValueM Expr
-arrowFirstValue env input output other arrow = do
-  method <- arrowMethod (arrowFirst env) [input, output, other]
-  pure (ExApp method arrow)
-
--- | Put variables of a command in scope for the code that makes the arrows
--- after their binder. That code is not in the scope of the binder itself.
--- Thus each function of the environment binds the variables again, and no
--- expression uses the binders that this function makes.
-withCmdVariables :: [CmdVariable] -> ValueM a -> ValueM a
-withCmdVariables specs action = do
-  locals <- mapM (\(key, name, ty) -> (\binder -> (key, (binder, ty))) <$> freshBinder name ty) specs
-  withLocals locals action
-
--- | The type @(env, stk)@ of the input of the arrow of a command.
-cmdInputType :: ArrowEnv -> [CmdVariable] -> TcType -> TcType
-cmdInputType env variables = arrowPairType env (cmdEnvironmentType env variables)
-
--- | The environment value of the variables, from the binders in scope.
-cmdEnvironmentValue :: ArrowEnv -> [CmdVariable] -> ValueM Expr
-cmdEnvironmentValue env variables =
-  case variables of
-    [] -> arrowUnitValue env
-    (key, name, ty) : rest -> do
-      (binder, _) <- lookupLocal key name
-      rest' <- cmdEnvironmentValue env rest
-      arrowPairValue env (ExVar (binderName binder), ty) (rest', cmdEnvironmentType env rest)
-
-cmdResultType :: Syn.Cmd -> ValueM TcType
-cmdResultType command = Syn.tcCmdResult . fst <$> cmdChecked command
 
 -- | Desugar a command to an arrow of the type @a (env, stk) c@. The
 -- environment has the variables of the command that are in scope.
@@ -2227,33 +1850,6 @@ desugarCmdRec env resultType inner rest = do
     rest' <- rest
     arrowComposeValue env inputType groupInput resultType (ExApp loop' looped) rest'
 
--- | The variables that the statements of a @rec@ statement bind.
-cmdRecSpecs :: [Syn.DoStmt Syn.Cmd] -> ValueM [CmdVariable]
-cmdRecSpecs statements = concat <$> mapM statementSpecs statements
-  where
-    statementSpecs statement =
-      case peelDoStatement statement of
-        Syn.DoBind _ pattern' _ -> patternBinderSpecs pattern'
-        Syn.DoLetDecls declarations -> localDeclSpecs declarations
-        Syn.DoRecStmt _ _ inner -> cmdRecSpecs inner
-        _ -> pure []
-
--- | Bind each variable of a knot lazily to its field of the knot value.
--- The knot value has the type of an environment of the variables.
-cmdKnotSelections :: ArrowEnv -> Binder -> [CmdVariable] -> ValueM ([Bind], [(Entity, (Binder, TcType))])
-cmdKnotSelections env knot variables =
-  case variables of
-    [] -> pure ([], [])
-    (key, name, ty) : rest -> do
-      let restType = cmdEnvironmentType env rest
-          select resultType field = arrowPairMatch env knot (name, ty) ("_rec_knot", restType) resultType (\value restKnot -> pure (ExVar (binderName (field value restKnot))))
-      variable <- freshBinder name ty
-      restKnot <- freshBinder "_rec_knot" restType
-      variableValue <- select ty const
-      restValue <- select restType (\_ second -> second)
-      (binds, locals) <- cmdKnotSelections env restKnot rest
-      pure (Bind variable variableValue : Bind restKnot restValue : binds, (key, (variable, ty)) : locals)
-
 -- | Desugar a bind statement or an expression statement of a do command as
 --
 -- > arr (\input@(env, ()) -> (input, env))
@@ -2368,35 +1964,6 @@ desugarDoPatternContinuation methodName annotation pattern' failure rest = do
       body <- desugarPatternWithFailure resultType binder ty pattern' rest failure
       pure (ExLam binder body)
 
--- | The call of @fail@ that a bind statement makes when its pattern does
--- not match, when the type checker kept the method. The message has the
--- text and the span of GHC 9.2 and later: the span of the pattern, or else
--- the span of the statement.
-doBindFailure :: Syn.DoStmt Syn.Expr -> Syn.Pattern -> Maybe Syn.Name -> ValueM (Maybe Expr)
-doBindFailure statement pattern' failName =
-  case failName of
-    Just name
-      | Just _ <- nameAnnotation name,
-        Just _ <- syntaxResolved name -> do
-          method' <- desugarCastMethod name
-          location <- renderSpan (patternSourceSpan pattern' <|> doStmtSourceSpan statement)
-          message <- desugarStringValue ("Pattern match failure in 'do' block" <> maybe "" (" at " <>) location)
-          pure (Just (ExApp method' message))
-    _ -> pure Nothing
-
-patternSourceSpan :: Syn.Pattern -> Maybe Syn.SourceSpan
-patternSourceSpan pattern' =
-  case pattern' of
-    Syn.PSourceSpan span' _ -> Syn.knownSourceSpan span'
-    _ -> Nothing
-
-doStmtSourceSpan :: Syn.DoStmt body -> Maybe Syn.SourceSpan
-doStmtSourceSpan statement =
-  case statement of
-    Syn.DoSourceSpan annotation inner -> Syn.knownSourceSpan annotation <|> doStmtSourceSpan inner
-    Syn.DoRecKnot _ inner -> doStmtSourceSpan inner
-    _ -> Nothing
-
 -- | Desugar a @rec@ statement as
 --
 -- > mfix (\knot -> let vs = knot in do { stmts; return vs }) >>= \result -> let vs = result in rest
@@ -2453,24 +2020,6 @@ desugarRecStmt statement methods inner rest = do
   let knotFunction = ExLam knot (foldr ExLet body knotBinds)
       resultFunction = ExLam result (foldr ExLet continuation resultBinds)
   pure (ExApp (ExApp bind (ExApp mfix knotFunction)) resultFunction)
-
--- | The tuple annotation of a @rec@ statement, and the knot occurrence of
--- each generalized group variable.
-recStmtAnnotations :: Syn.DoStmt Syn.Expr -> (Maybe TcAnnotation, [(Entity, TcAnnotation)])
-recStmtAnnotations statement =
-  case Syn.peelDoStmtSourceSpan statement of
-    Syn.DoRecStmt (Just checked) _ _ ->
-      (Just (toTcAnnotation (tcRecTuple checked)), [(key, toTcAnnotation occurrence) | (key, occurrence) <- tcRecKnotOccurrences checked])
-    _ -> (Nothing, [])
-
--- | The knot variables that a 'RecKnotVariables' annotation of a @rec@
--- statement gives.
-recStmtKnotVariables :: Syn.DoStmt Syn.Expr -> Maybe (Set.Set Entity)
-recStmtKnotVariables statement =
-  case statement of
-    Syn.DoRecKnot (RecKnotVariables variables) _ -> Just variables
-    Syn.DoSourceSpan _ inner -> recStmtKnotVariables inner
-    _ -> Nothing
 
 desugarDoPattern :: TcType -> Binder -> TcType -> Syn.Pattern -> ValueM Expr -> ValueM Expr
 desugarDoPattern resultType binder ty pattern' success =
@@ -2669,20 +2218,6 @@ desugarDoChildPatterns resultType children success failure =
     (binder, ty, pattern') : rest ->
       desugarPatternWithFailure resultType binder ty pattern' (desugarDoChildPatterns resultType rest success failure) failure
 
-doPatternFamily :: Syn.Pattern -> ValueM (Maybe DataFamilyInstanceInfo)
-doPatternFamily pattern' =
-  case patternConstructorSourceName pattern' of
-    Just name -> familyConstructorData name
-    Nothing -> pure Nothing
-
-doPatternNewtype :: Syn.Pattern -> ValueM (Maybe DataTypeInfo)
-doPatternNewtype pattern' = do
-  facts <- gets vsFacts
-  pure $ do
-    name <- patternConstructorSourceName pattern'
-    key <- nameTermKey name
-    newtypeConstructorOf key facts
-
 desugarDoNewtypePattern :: TcType -> Binder -> Syn.Pattern -> DataTypeInfo -> ValueM Expr -> Maybe Expr -> ValueM Expr
 desugarDoNewtypePattern resultType binder pattern' dataType success failure = do
   child <-
@@ -2698,61 +2233,6 @@ desugarDoNewtypePattern resultType binder pattern' dataType success failure = do
       unwrapped = ExCast (ExVar (binderName binder)) (CoAxiom axiom convertedArguments)
   body <- desugarPatternWithFailure resultType field childType child success failure
   pure (ExLet (Bind field unwrapped) body)
-
--- | Force the value of a binder for a strict pattern. A refutable pattern
--- makes its own case, which forces the value. A default pattern makes no
--- case, so a case with one default alternative forces the value. This is
--- the same form that the match compiler makes for a strict lambda pattern.
-forceDefaultPattern :: TcType -> Binder -> Syn.Pattern -> Expr -> ValueM Expr
-forceDefaultPattern resultType binder pattern' body
-  | not (patternIsDefault pattern') = pure body
-  | otherwise = do
-      resultType' <- convertCheckedType resultType
-      caseBinder <- freshBinderFromType "_strict_scrut" (binderType binder)
-      pure (caseFromList (ExVar (binderName binder)) (Just caseBinder) resultType' [Alt AltDefault [] [] body])
-
-directPatternBindings :: Syn.Pattern -> Binder -> TcType -> ValueM (Maybe [(Entity, (Binder, TcType))])
-directPatternBindings pattern' binder ty =
-  case pattern' of
-    Syn.PSourceSpan _ inner -> directPatternBindings inner binder ty
-    Syn.PTc _ inner -> directPatternBindings inner binder ty
-    Syn.PParen inner -> directPatternBindings inner binder ty
-    Syn.PIrrefutable inner -> directPatternBindings inner binder ty
-    Syn.PTypeSig inner _ -> directPatternBindings inner binder ty
-    Syn.PVar name -> Just <$> binderEntry name binder ty
-    Syn.PWildcard -> pure (Just [])
-    Syn.PAs name inner -> do
-      outer <- binderEntry name binder ty
-      innerResult <- directPatternBindings inner binder ty
-      pure ((outer <>) <$> innerResult)
-    _ -> pure Nothing
-
-peelDoStatement :: Syn.DoStmt body -> Syn.DoStmt body
-peelDoStatement statement =
-  case statement of
-    Syn.DoSourceSpan _ inner -> peelDoStatement inner
-    Syn.DoRecKnot _ inner -> peelDoStatement inner
-    _ -> statement
-
--- | The argument type of the continuation of a checked @>>=@ method. When a
--- given equality made the method fit, the method name has a cast, and the
--- cast target has the type that the statement uses.
-doBindArgumentType :: Syn.Name -> TcAnnotation -> ValueM TcType
-doBindArgumentType methodName annotation =
-  case Syn.nameCast methodName of
-    Just (TcCastAnnotation (Just _) target) -> argumentOf target
-    _ -> argumentOf (tcAnnType annotation)
-  where
-    argumentOf ty =
-      case ty of
-        TcFunTy _ (TcFunTy (TcFunTy argument _) _) -> pure argument
-        _ -> failValue ("invalid checked >>= type: " <> show ty)
-
-doBindResultType :: TcAnnotation -> ValueM TcType
-doBindResultType annotation =
-  case tcAnnType annotation of
-    TcFunTy _ (TcFunTy (TcFunTy _ resultType) _) -> pure resultType
-    ty -> failValue ("invalid checked >>= result type: " <> show ty)
 
 desugarCase :: TcType -> Syn.Expr -> [Syn.CaseAlt Syn.Expr] -> ValueM Expr
 desugarCase resultType scrutinee alternatives = do
@@ -2777,47 +2257,6 @@ desugarCase resultType scrutinee alternatives = do
           binder <- freshBinder "_case" scrutineeType
           body <- desugarMatchArguments resultType fallback [(binder, scrutineeType)] (map emptyMatchWork matches)
           pure (ExLet (Bind binder scrutinee') body)
-
--- | The value of a field that a record construction leaves out. The type
--- checker gives it as an empty case on the character @\\0@, and the source
--- text of the character is the name of the field. A character literal of a
--- program always has a source text that starts with a quote. As in GHC, the
--- value calls @recConError@ with the location of the construction and the
--- name of the field.
-missingFieldCall :: TcType -> Syn.Expr -> ValueM (Maybe Expr)
-missingFieldCall resultType scrutinee =
-  case peel scrutinee of
-    Syn.EChar _ '\0' label
-      | not ("'" `T.isPrefixOf` label) -> do
-          function <- gets (recordConstructionErrorFunction . vsRuntimeErrors)
-          location <- renderSpan =<< gets vsExprSpan
-          case function of
-            Just global -> runtimeErrorCall global resultType (fromMaybe "<unknown>" location <> "|" <> label)
-            Nothing -> pure Nothing
-    _ -> pure Nothing
-  where
-    peel expr =
-      case expr of
-        Syn.ESourceSpan _ inner -> peel inner
-        Syn.ETc _ inner -> peel inner
-        Syn.EParen inner -> peel inner
-        _ -> expr
-
-caseAlternativeMatch :: Syn.CaseAlt Syn.Expr -> Syn.Match
-caseAlternativeMatch alternative =
-  case alternative of
-    Syn.CaseAlt annotations pattern' rhs ->
-      (emptyMatch rhs)
-        { Syn.matchSourceSpan = annotations,
-          Syn.matchPats = [pattern']
-        }
-
-lambdaCaseAltMatch :: Syn.LambdaCaseAlt -> Syn.Match
-lambdaCaseAltMatch alternative =
-  (emptyMatch (Syn.lambdaCaseAltRhs alternative))
-    { Syn.matchSourceSpan = Syn.lambdaCaseAltSourceSpan alternative,
-      Syn.matchPats = Syn.lambdaCaseAltPats alternative
-    }
 
 desugarLocalDecls :: [Syn.Decl] -> ValueM TcType -> ValueM Expr -> ValueM Expr
 desugarLocalDecls declarations bodyType body = do
@@ -2953,65 +2392,6 @@ desugarLocalDecls declarations bodyType body = do
           pure (ExLet (Bind forced applied) forcedValue)
         _ -> success
 
--- | The spans of the equations of a local binding, or of the binder and
--- the right-hand side of a binding without arguments. The map gives the
--- span of the binder of each binding without arguments.
-valueGroupSpans :: Map Text Syn.SourceSpan -> ValueGroup -> [Syn.SourceSpan]
-valueGroupSpans nameSpans group =
-  case group of
-    FunctionGroup _ _ matches _ -> mapMaybe (Syn.knownSourceSpan . Syn.matchSourceSpan) matches
-    PatternGroup _ name rhs _ -> maybeToList (Map.lookup name nameSpans) <> maybeToList (Syn.knownSourceSpan (rhsSourceSpan rhs))
-
--- | Give a local binder the place in the source that covers the spans. A
--- binder without a known span keeps no place.
-noteBinder :: [Syn.SourceSpan] -> Binder -> ValueM Binder
-noteBinder spans binder = do
-  locations <- catMaybes <$> mapM sourceLocationOf spans
-  pure $ case locations of
-    [] -> binder
-    _ -> binder {binderSource = SourceNote (Just (foldr1 joinSourceLocations locations))}
-
--- | Whether an expression is a lambda below its wrappers.
-isLambdaSyntax :: Syn.Expr -> Bool
-isLambdaSyntax expression =
-  case expression of
-    Syn.ELambdaPats {} -> True
-    Syn.ELambdaCase {} -> True
-    Syn.ELambdaCases {} -> True
-    Syn.ETc _ inner -> isLambdaSyntax inner
-    Syn.EParen inner -> isLambdaSyntax inner
-    Syn.ESourceSpan _ inner -> isLambdaSyntax inner
-    _ -> False
-
--- | Give the first value binder of a desugared lambda a place in the
--- source, if it has none. An inner span of the same lambda is more exact,
--- so it stays.
-noteLambda :: SourceLocation -> Expr -> Expr
-noteLambda location expression =
-  case expression of
-    ExTyLam binder body -> ExTyLam binder (noteLambda location body)
-    ExCast inner coercion -> ExCast (noteLambda location inner) coercion
-    ExPack package witness inner -> ExPack package witness (noteLambda location inner)
-    ExLam binder body
-      | Nothing <- sourceNoteLocation (binderSource binder) ->
-          ExLam binder {binderSource = SourceNote (Just location)} body
-    _ -> expression
-
--- | The place in the source of a span in the module that desugaring works
--- on.
-sourceLocationOf :: Syn.SourceSpan -> ValueM (Maybe SourceLocation)
-sourceLocationOf span' = do
-  moduleName' <- gets (Tc.moduleIdentityName . vsModuleOrigin)
-  source <- gets vsModuleSource
-  pure (spanSourceLocation moduleName' source span')
-
-allocationLocals :: LocalAllocation -> [(Entity, (Binder, TcType))]
-allocationLocals allocation =
-  case allocation of
-    LocalNamedAllocation key binder ty _ _ -> [(key, (binder, ty))]
-    LocalPatternAllocation _ _ _ _ binders _ -> [(key, (binder, ty)) | (key, binder, ty) <- binders]
-    LocalImplicitParamAllocation {} -> []
-
 -- | Desugar a group of implicit-parameter bindings.
 --
 -- Each right-hand side sees only the enclosing bindings, so the group is a
@@ -3030,39 +2410,3 @@ desugarImplicitParamDecls allocated body = do
           rhs <- desugarMatches rhsType [emptyMatch sourceRhs]
           pure (Bind binder rhs)
         _ -> failValue "implicit-parameter group contains another binding"
-
--- | The site of a static form, as an @Addr#@ literal with four lines: the
--- unit, the module, the line, and the column. The staticForm function of
--- @GHC.StaticPtr.Internal@ reads it. A process that runs the same program
--- gets the same site, thus the static pointer gets the same key.
-desugarStaticSite :: Maybe Syn.SourceSpan -> ValueM Expr
-desugarStaticSite span' = do
-  addrHashType <- TyCon <$> primitiveName "GHC.Prim" "Addr#" SortTypeConstructor
-  kinds <- valueKinds
-  representation <- convertRuntimeRep (addrRep kinds)
-  TcModuleIdentity currentPackage currentModule <- gets vsModuleOrigin
-  source <- gets vsModuleSource
-  let (line, column) = maybe (0, 0) (\at -> (Source.locationStartLine at, Source.locationStartCol at)) (span' >>= spanLocation source)
-      site = T.intercalate "\n" [packageIdText currentPackage, currentModule, T.show line, T.show column]
-      bytes = BS.pack (map (fromIntegral . fromEnum) (T.unpack site))
-  pure (ExLit (LitAddr representation bytes) addrHashType)
-
--- | An overloaded fractional literal applies fromRational to a Rational.
-desugarOverloadedRational :: TcAnnotation -> Resolved -> Rational -> ValueM Expr
-desugarOverloadedRational annotation resolution value = do
-  fromRationalExpression <- desugarResolvedOccurrence annotation resolution
-  rational <- desugarRationalLiteral value
-  pure (ExApp fromRationalExpression rational)
-
--- | Whether an expression is an application, whose type the type checker
--- can instantiate at an enclosing application.
-isApplicationExpression :: Syn.Expr -> Bool
-isApplicationExpression expression =
-  case expression of
-    Syn.ESourceSpan _ inner -> isApplicationExpression inner
-    Syn.ETc _ inner -> isApplicationExpression inner
-    Syn.EParen inner -> isApplicationExpression inner
-    Syn.EPragma _ inner -> isApplicationExpression inner
-    Syn.EApp {} -> True
-    Syn.EInfix {} -> True
-    _ -> False
