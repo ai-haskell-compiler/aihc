@@ -50,7 +50,7 @@ module Aihc.Fc.Desugar.Value.Pattern
 where
 
 import Aihc.Fc.Convert
-import Aihc.Fc.Desugar.Value.Monad (Dictionary (..), ValueM, ValueState (..), applicationResultType, boxedCharConstructor, checkedRuntimeRep, constructorByKey, constructorInfoByName, convertCheckedType, convertRuntimeRep, convertTypeBinders, failValue, familyConstructorOf, freshBinder, lookupBindingType, lookupNewtypeTyCon, nameTermKey, peelConstraints, peelForAlls, primitiveName, requiredBinderKey, resolvedTermName, splitFunctionType, tupleConstructorText, valueKinds, withTypeVariables)
+import Aihc.Fc.Desugar.Value.Monad (ValueM, ValueState (..), applicationResultType, boolCase, boxedCharConstructor, checkedRuntimeRep, constructorByKey, constructorInfoByName, convertCheckedType, convertRuntimeRep, convertTypeBinders, failValue, familyConstructorOf, freshBinder, lookupBindingType, lookupNewtypeTyCon, nameTermKey, peelConstraints, peelForAlls, primitiveName, requiredBinderKey, resolvedTermName, splitFunctionType, tupleConstructorText, valueKinds, withTypeVariables)
 import Aihc.Fc.Desugar.Value.Evidence (castByName, constructorSubstitution, desugarEvidence, desugarIntegerLiteral, desugarStringCharacters, freshDictionaryBinder, nameCastProof, newtypeFieldTypeOf, withAlternativeScope, withCoercion)
 import Aihc.Fc.Desugar.Value.Reference (desugarResolvedOccurrence)
 import Aihc.Fc.Desugar.Value.Literal (desugarRationalLiteral, knownIntegerLiteral, stringLiteralCharacters)
@@ -204,7 +204,7 @@ desugarPatSynCall info annotation resultType scrutinee pattern' failureExpressio
     requiredArguments <- mapM desugarEvidence requiredTerms
     matcher <- patSynMatcherReference info annotation resultType
     castScrutinee <- castPatternScrutinee pattern' (ExVar (binderName scrutinee))
-    body' <- withAlternativeScope (not (null typeBinders)) (zipWith Dictionary providedPredicates dictionaries) (body fields fieldTypes)
+    body' <- withAlternativeScope typeBinders providedPredicates dictionaries (body fields fieldTypes)
     unitType <- patSynMatcherUnitType info
     -- Neither continuation can be a value of the result type, which may be
     -- unlifted, so one with no argument of its own takes a unit.
@@ -304,20 +304,10 @@ desugarNPlusKPattern resultType binder ty name pattern' failure success = do
   testBinder <- freshBinder "_npk_guard" =<< requiredPatternMethodResultType ">=" pattern'
   valueBinder <- freshBinder "_npk" ty
   resultType' <- convertCheckedType resultType
-  trueName <- primitiveName "GHC.Types" "True" SortDataConstructor
-  falseName <- primitiveName "GHC.Types" "False" SortDataConstructor
   valueEntry <- binderEntry name valueBinder ty
   aliases <- patternMatchBindings pattern' binder ty
   body <- success (aliases <> valueEntry)
-  pure
-    ( caseFromList
-        (ExApp (ExApp comparison scrutinee) literal)
-        (Just testBinder)
-        resultType'
-        [ Alt (AltData trueName) [] [] (ExLet (Bind valueBinder (ExApp (ExApp minus scrutinee) literal)) body),
-          Alt (AltData falseName) [] [] failure
-        ]
-    )
+  boolCase (ExApp (ExApp comparison scrutinee) literal) testBinder resultType' (ExLet (Bind valueBinder (ExApp (ExApp minus scrutinee) literal)) body) failure
 
 -- | The value @fromInteger k@ of an n+k pattern.
 nPlusKLiteral :: Syn.Pattern -> ValueM Expr

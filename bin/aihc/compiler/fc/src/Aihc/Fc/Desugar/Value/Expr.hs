@@ -13,7 +13,7 @@ module Aihc.Fc.Desugar.Value.Expr
 where
 
 import Aihc.Fc.Convert
-import Aihc.Fc.Desugar.Value.Monad (Dictionary (..), RuntimeErrorFunctions (..), ValueM, ValueState (..), boxedCharConstructor, checkedRuntimeRep, convertCheckedType, convertCheckedTypeArguments, convertRuntimeRep, convertTypeBinders, failValue, freshArgument, freshBinder, freshBinderFromType, freshUnique, joinSourceLocations, liftEither, lookupLocal, nameTermKey, newtypeConstructorOf, patSynOf, peelConstraints, peelForAlls, peelFunctions, primitiveName, renderSpan, requiredBinderKey, spanSourceLocation, tupleConstructorText, valueKinds, withLocals, withTypeVariables)
+import Aihc.Fc.Desugar.Value.Monad (Dictionary (..), RuntimeErrorFunctions (..), ValueM, ValueState (..), boolCase, boxedCharConstructor, checkedRuntimeRep, convertCheckedType, convertCheckedTypeArguments, convertRuntimeRep, convertTypeBinders, failValue, freshArgument, freshBinder, freshBinderFromType, freshUnique, joinSourceLocations, liftEither, listCase, listConstructors, listExpr, lookupLocal, nameTermKey, newtypeConstructorOf, patSynOf, peelConstraints, peelForAlls, peelFunctions, primitiveName, renderSpan, requiredBinderKey, spanSourceLocation, tupleConstructorText, valueKinds, withLocals, withTypeVariables)
 import Aihc.Fc.Desugar.Value.Evidence (constructorSubstitution, convertNewtypeAxiomArguments, desugarEvidence, desugarStringValue, familyAxiomArguments, familyAxiomName, familyInstanceArguments, familyRepresentationAxiomName, freshDictionaryBinder, nameCastProof, repIsStored, runtimeErrorCall, withAlternativeScope, withCoercion, withDictionaryScope)
 import Aihc.Fc.Desugar.Value.Reference (desugarResolvedOccurrence, desugarTermReference, foreignConstructorField, seqTermArgumentTypes)
 import Aihc.Fc.Desugar.Value.Literal (desugarOverloadedInteger, desugarOverloadedString, desugarRationalLiteral, desugarString, negatableIntegerLiteral, negateFoldsIntoLiteral, primitiveFloatLiteral, stringLiteralCharacters, syntaxResolved)
@@ -49,7 +49,7 @@ import Aihc.Tc.Syntax qualified as Syn
 import Aihc.Tc.Types (Pred (..), TcModuleIdentity (..), TcType (..), TyCon, TyVarId, Unique (..), addrRep, applySubst, intRep, mkTyConWithOrigin, tvUnique, tyConModuleName, tyConName, tyConPackageId, wordRep)
 import Aihc.Tc.Types qualified as Tc
 import Control.Applicative ((<|>))
-import Control.Monad (filterM, foldM, mapAndUnzipM, unless, when, zipWithM)
+import Control.Monad (filterM, foldM, forM, mapAndUnzipM, unless, when, zipWithM)
 import Control.Monad.Trans.State.Strict (gets, modify')
 import Data.ByteString qualified as BS
 import Data.Containers.ListUtils (nubOrd)
@@ -499,19 +499,9 @@ desugarOverloadedLiteralMatch resultType columns (match, locals) failure =
           test <- desugarOverloadedLiteralPatternTest (ExVar (binderName argument)) pattern'
           testBinder <- literalTestBinder "_case_guard" pattern'
           resultType' <- convertCheckedType resultType
-          trueName <- primitiveName "GHC.Types" "True" SortDataConstructor
-          falseName <- primitiveName "GHC.Types" "False" SortDataConstructor
           extra <- patternMatchBindings pattern' argument ty
           success <- compile (current <> matchBinderLocals extra) rest
-          pure
-            ( caseFromList
-                test
-                (Just testBinder)
-                resultType'
-                [ Alt (AltData trueName) [] [] success,
-                  Alt (AltData falseName) [] [] failure
-                ]
-            )
+          boolCase test testBinder resultType' success failure
       | otherwise =
           let (remainingColumns, remainingPatterns) = unzip rest
               remainingMatch = match {Syn.matchPats = pattern' : remainingPatterns}
@@ -731,10 +721,8 @@ desugarPatternGroup resultType fallback remaining root works key = do
         rooted <- mapM (extendMatchWork root) works
         expanded <- mapMaybeM (specializeMatchWork key (zip fields fieldTypes)) rooted
         body <-
-          withAlternativeScope
-            (not (null typeBinders))
-            (zipWith Dictionary predicates dictionaries)
-            (desugarMatchArguments resultType fallback (zip fields fieldTypes <> remaining) expanded)
+          withAlternativeScope typeBinders predicates dictionaries $
+            desugarMatchArguments resultType fallback (zip fields fieldTypes <> remaining) expanded
         pure (Alt constructor typeBinders (dictionaries <> fields) body)
 
 -- | Replace the first pattern of a match with the pattern under its
@@ -855,7 +843,7 @@ desugarGuardQualifiers resultType resultType' next qualifiers success =
       scrutinee' <- desugarExpr scrutinee
       scrutineeType <- requiredExprType scrutinee
       binder <- freshBinder "_guard_pat" scrutineeType
-      failure <- guardFailure resultType' next binder
+      let failure = guardFailure resultType' next binder
       body <-
         desugarPatternWithFailure
           resultType
@@ -875,28 +863,14 @@ desugarGuardQualifiers resultType resultType' next qualifiers success =
       (onTrue, onFalse) <- binaryTicks GuardBinBox span' condition
       conditionType <- requiredExprType condition
       binder <- freshBinder "_guard" conditionType
-      trueName <- primitiveName "GHC.Types" "True" SortDataConstructor
-      falseName <- primitiveName "GHC.Types" "False" SortDataConstructor
       body <- desugarGuardQualifiers resultType resultType' next rest success
-      failure <- guardFailure resultType' next binder
-      pure
-        ( caseFromList
-            condition'
-            (Just binder)
-            resultType'
-            [ Alt (AltData trueName) [] [] (onTrue body),
-              Alt (AltData falseName) [] [] (onFalse failure)
-            ]
-        )
+      let failure = guardFailure resultType' next binder
+      boolCase condition' binder resultType' (onTrue body) (onFalse failure)
 
 -- | The expression that runs when a guard fails. Without a later
 -- alternative, an empty case on the guard value reports the failure.
-guardFailure :: Type -> Maybe Expr -> Binder -> ValueM Expr
-guardFailure resultType' next binder =
-  case next of
-    Just failure -> pure failure
-    Nothing -> do
-      pure (ExAbsurd (ExVar (binderName binder)) resultType')
+guardFailure :: Type -> Maybe Expr -> Binder -> Expr
+guardFailure resultType' next binder = fromMaybe (ExAbsurd (ExVar (binderName binder)) resultType') next
 
 desugarExpr :: Syn.Expr -> ValueM Expr
 desugarExpr expression =
@@ -1086,7 +1060,7 @@ desugarAbstractedExpr abstraction inner = do
       -- Any)@ is the kind variable that the signature quantifies.
       body <-
         withTypeVariables (tcAbsTypeBinders abstraction) $
-          withAlternativeScope (not (null (tcAbsTypeBinders abstraction))) (zipWith Dictionary evidencePredicates evidenceBinders) $
+          withAlternativeScope (tcAbsTypeBinders abstraction) evidencePredicates evidenceBinders $
             desugarExpr inner
       typeBinders <- convertTypeBinders (tcAbsTypeBinders abstraction)
       pure (foldr ExTyLam (foldr ExLam body evidenceBinders) typeBinders)
@@ -1157,19 +1131,9 @@ desugarIf resultType condition thenExpression elseExpression = do
   conditionType <- requiredExprType condition
   binder <- freshBinder "_if" conditionType
   resultType' <- convertCheckedType resultType
-  trueName <- primitiveName "GHC.Types" "True" SortDataConstructor
-  falseName <- primitiveName "GHC.Types" "False" SortDataConstructor
   thenExpression' <- desugarExpr thenExpression
   elseExpression' <- desugarExpr elseExpression
-  pure
-    ( caseFromList
-        condition'
-        (Just binder)
-        resultType'
-        [ Alt (AltData trueName) [] [] (onTrue thenExpression'),
-          Alt (AltData falseName) [] [] (onFalse elseExpression')
-        ]
-    )
+  boolCase condition' binder resultType' (onTrue thenExpression') (onFalse elseExpression')
 
 annotatedVariable :: Syn.Expr -> Maybe Syn.Name
 annotatedVariable expression =
@@ -1341,10 +1305,8 @@ desugarFlattenedPatternGroup resultType fallback remaining root works key patter
     rooted <- mapM (extendMatchWork root) works
     expanded <- mapMaybeM (specializeFlattened key fieldTypes reps (zip fields leafTypes)) rooted
     body <-
-      withAlternativeScope
-        (not (null typeBinders))
-        (zipWith Dictionary predicates dictionaries)
-        (desugarMatchArguments resultType fallback (zip fields leafTypes <> remaining) expanded)
+      withAlternativeScope typeBinders predicates dictionaries $
+        desugarMatchArguments resultType fallback (zip fields leafTypes <> remaining) expanded
     pure (Alt constructor typeBinders (dictionaries <> fields) body)
 
 desugarRebuiltPatternGroup :: TcType -> Maybe Expr -> [MatchColumn] -> MatchColumn -> [MatchWork] -> Text -> Syn.Pattern -> [FieldRep] -> ValueM Alt
@@ -1367,12 +1329,9 @@ desugarRebuiltPatternGroup resultType fallback remaining root works key pattern'
     rooted <- mapM (extendMatchWork root) works
     expanded <- mapMaybeM (specializeMatchWork key (zip sourceBinders fieldTypes)) rooted
     body <-
-      withAlternativeScope
-        (not (null typeBinders))
-        (zipWith Dictionary predicates dictionaries)
-        $ do
-          inner <- desugarMatchArguments resultType fallback (zip sourceBinders fieldTypes <> remaining) expanded
-          pure (foldr ExLet inner rebuilds)
+      withAlternativeScope typeBinders predicates dictionaries $ do
+        inner <- desugarMatchArguments resultType fallback (zip sourceBinders fieldTypes <> remaining) expanded
+        pure (foldr ExLet inner rebuilds)
     pure (Alt constructor typeBinders (dictionaries <> leafBinders) body)
 
 -- | Each subpattern with the record label of its field, if the field has one.
@@ -1439,20 +1398,13 @@ desugarList annotation elements = do
       types -> failValue ("list annotation has " <> show (length types) <> " element types")
   convertedType <- convertCheckedType elementType
   elements' <- mapM desugarExpr elements
-  nilName <- primitiveName "GHC.Types" "[]" SortDataConstructor
-  consName <- primitiveName "GHC.Types" ":" SortDataConstructor
-  let nil = ExTyApp (ExVar nilName) convertedType
-      cons = ExTyApp (ExVar consName) convertedType
-  pure (foldr (ExApp . ExApp cons) nil elements')
+  listExpr convertedType elements'
 
 desugarListComp :: TcAnnotation -> Syn.Expr -> [Syn.CompStmt] -> ValueM Expr
 desugarListComp annotation expression statements = do
   elementType <- listElementType "list comprehension result" (tcAnnType annotation)
   convertedElementType <- convertCheckedType elementType
-  nilName <- primitiveName "GHC.Types" "[]" SortDataConstructor
-  consName <- primitiveName "GHC.Types" ":" SortDataConstructor
-  let nil = ExTyApp (ExVar nilName) convertedElementType
-      cons = ExTyApp (ExVar consName) convertedElementType
+  (nil, cons) <- listConstructors convertedElementType
   desugarListCompStatements elementType cons (desugarExpr expression) statements nil
 
 -- | Desugar a parallel list comprehension as
@@ -1471,10 +1423,7 @@ desugarListCompParallel annotation expression branches = do
   resultListType <- listTypeFromElement elementType
   resultType <- convertCheckedType resultListType
   convertedElementType <- convertCheckedType elementType
-  nilName <- primitiveName "GHC.Types" "[]" SortDataConstructor
-  consName <- primitiveName "GHC.Types" ":" SortDataConstructor
-  let nil = ExTyApp (ExVar nilName) convertedElementType
-      cons = ExTyApp (ExVar consName) convertedElementType
+  (nil, cons) <- listConstructors convertedElementType
   parts <- mapM desugarBranch branches
   let branchListTypes = [listType | (_, listType, _, _) <- parts]
   function <- freshBinder "_list_comp_zip" (foldr TcFunTy resultListType branchListTypes)
@@ -1493,15 +1442,7 @@ desugarListCompParallel annotation expression branches = do
             item <- freshBinder "_list_comp_zip_item" tupleType
             caseBinder <- freshBinder "_list_comp_zip_scrut" listType
             success <- matchLists (matched <> [(item, part)]) rest
-            pure
-              ( caseFromList
-                  (ExVar (binderName argument))
-                  (Just caseBinder)
-                  resultType
-                  [ Alt (AltData nilName) [] [] nil,
-                    Alt (AltData consName) [] [item, items] success
-                  ]
-              )
+            listCase argument caseBinder resultType nil item items success
   loop <- matchLists [] (zip3 arguments tails parts)
   let branchLists = [list | (_, _, _, list) <- parts]
   pure (ExRec [Bind function (foldr ExLam loop arguments)] (foldl ExApp (ExVar (binderName function)) branchLists))
@@ -1519,23 +1460,21 @@ desugarListCompParallel annotation expression branches = do
         failValue ("parallel list comprehension branch has " <> show (length keys) <> " variables and " <> show (length binderTypes) <> " types")
       listType <- listTypeFromElement tupleType
       convertedTupleType <- convertCheckedType tupleType
-      nilName <- primitiveName "GHC.Types" "[]" SortDataConstructor
-      consName <- primitiveName "GHC.Types" ":" SortDataConstructor
+      (nil, cons) <- listConstructors convertedTupleType
       let variables = zip keys binderTypes
-          nil = ExTyApp (ExVar nilName) convertedTupleType
-          cons = ExTyApp (ExVar consName) convertedTupleType
-          tuple = do
-            locals <- gets vsLocals
-            values <-
-              mapM
-                ( \(key, _) -> case Map.lookup key locals of
-                    Just (binder, _) -> pure (ExVar (binderName binder))
-                    Nothing -> failValue ("parallel list comprehension variable is not in scope: " <> show key)
-                )
-                variables
-            recTupleValue tupleType binderTypes values
+          tuple = localsTuple "parallel list comprehension" tupleType variables
       list <- desugarListCompStatements tupleType cons tuple statements nil
       pure (tupleType, listType, variables, list)
+
+-- | The tuple of the current values of some local variables.
+localsTuple :: String -> TcType -> [(Entity, TcType)] -> ValueM Expr
+localsTuple construct tupleType variables = do
+  locals <- gets vsLocals
+  values <- forM variables $ \(key, _) ->
+    case Map.lookup key locals of
+      Just (binder, _) -> pure (ExVar (binderName binder))
+      Nothing -> failValue (construct <> " variable is not in scope: " <> show key)
+  recTupleValue tupleType (map snd variables) values
 
 -- | Desugar the statements of a list comprehension. The body action gives
 -- one element of the result, in the scope of the variables of the
@@ -1604,20 +1543,8 @@ desugarListCompTransform resultElementType cons body prefix annotation transform
   let variables = zip keys binderTypes
   tupleListType <- listTypeFromElement tupleType
   convertedTupleType <- convertCheckedType tupleType
-  nilName <- primitiveName "GHC.Types" "[]" SortDataConstructor
-  consName <- primitiveName "GHC.Types" ":" SortDataConstructor
-  let tupleNil = ExTyApp (ExVar nilName) convertedTupleType
-      tupleCons = ExTyApp (ExVar consName) convertedTupleType
-      tuple = do
-        locals <- gets vsLocals
-        values <-
-          mapM
-            ( \(key, _) -> case Map.lookup key locals of
-                Just (binder, _) -> pure (ExVar (binderName binder))
-                Nothing -> failValue ("transform statement variable is not in scope: " <> show key)
-            )
-            variables
-        recTupleValue tupleType binderTypes values
+  (tupleNil, tupleCons) <- listConstructors convertedTupleType
+  let tuple = localsTuple "transform statement" tupleType variables
   prefixList <- desugarListCompStatements tupleType tupleCons tuple prefix tupleNil
   keyFunctions <-
     case maybeKey of
@@ -1646,14 +1573,7 @@ desugarListCompTransform resultElementType cons body prefix annotation transform
       then mapAndUnzipM (groupVariable item tupleType variables) [0 .. length variables - 1]
       else recTupleSelections item tupleType variables
   success <- withLocals locals (desugarListCompStatements resultElementType cons body suffix recursiveCall)
-  let loop =
-        caseFromList
-          (ExVar (binderName argument))
-          (Just caseBinder)
-          resultType
-          [ Alt (AltData nilName) [] [] rest,
-            Alt (AltData consName) [] [item, items] (foldr ExLet success binds)
-          ]
+  loop <- listCase argument caseBinder resultType rest item items (foldr ExLet success binds)
   pure (ExRec [Bind loopFunction (ExLam argument loop)] (ExApp (ExVar (binderName loopFunction)) transformed))
 
 -- | Bind one variable after a group statement to the list of its values in
@@ -1665,8 +1585,7 @@ groupVariable group tupleType variables index = do
   valueListType <- listTypeFromElement ty
   convertedType <- convertCheckedType ty
   convertedListType <- convertCheckedType valueListType
-  nilName <- primitiveName "GHC.Types" "[]" SortDataConstructor
-  consName <- primitiveName "GHC.Types" ":" SortDataConstructor
+  (nil, cons) <- listConstructors convertedType
   mapFunction <- freshBinder "_list_comp_map" (TcFunTy tupleListType valueListType)
   argument <- freshBinder "_list_comp_group" tupleListType
   element <- freshBinder "_list_comp_element" tupleType
@@ -1677,17 +1596,8 @@ groupVariable group tupleType variables index = do
     case lookup key selectionLocals of
       Just (binder, _) -> pure (foldr ExLet (ExVar (binderName binder)) selectionBinds)
       Nothing -> failValue ("group variable has no selection: " <> show key)
-  let nil = ExTyApp (ExVar nilName) convertedType
-      cons = ExTyApp (ExVar consName) convertedType
-      recursiveCall = ExApp (ExVar (binderName mapFunction)) (ExVar (binderName elements))
-      body =
-        caseFromList
-          (ExVar (binderName argument))
-          (Just caseBinder)
-          convertedListType
-          [ Alt (AltData nilName) [] [] nil,
-            Alt (AltData consName) [] [element, elements] (ExApp (ExApp cons selected) recursiveCall)
-          ]
+  let recursiveCall = ExApp (ExVar (binderName mapFunction)) (ExVar (binderName elements))
+  body <- listCase argument caseBinder convertedListType nil element elements (ExApp (ExApp cons selected) recursiveCall)
   variable <- freshBinder "_list_comp_var" valueListType
   let value = ExRec [Bind mapFunction (ExLam argument body)] (ExApp (ExVar (binderName mapFunction)) (ExVar (binderName group)))
   pure (Bind variable value, (key, (variable, valueListType)))
@@ -1721,8 +1631,6 @@ desugarListCompGenerator resultElementType cons body pattern' source remaining r
   items <- freshBinder "_list_comp_tail" sourceType
   caseBinder <- freshBinder "_list_comp_scrut" sourceType
   resultType <- convertCheckedType resultListType
-  nilName <- primitiveName "GHC.Types" "[]" SortDataConstructor
-  consName <- primitiveName "GHC.Types" ":" SortDataConstructor
   let recursiveCall = ExApp (ExVar (binderName function)) (ExVar (binderName items))
   -- A generator matches its pattern like any other pattern. An element
   -- that does not match goes on to the rest of the list.
@@ -1735,14 +1643,7 @@ desugarListCompGenerator resultElementType cons body pattern' source remaining r
       (desugarListCompStatements resultElementType cons body remaining recursiveCall)
       (Just recursiveCall)
   source' <- desugarExpr source
-  let loop =
-        caseFromList
-          (ExVar (binderName argument))
-          (Just caseBinder)
-          resultType
-          [ Alt (AltData nilName) [] [] rest,
-            Alt (AltData consName) [] [item, items] success
-          ]
+  loop <- listCase argument caseBinder resultType rest item items success
   pure (ExRec [Bind function (ExLam argument loop)] (ExApp (ExVar (binderName function)) source'))
 
 desugarListCompGuard :: TcType -> Syn.Expr -> Expr -> Expr -> ValueM Expr
@@ -1751,17 +1652,7 @@ desugarListCompGuard resultElementType guard success failure = do
   guardType <- requiredExprType guard
   binder <- freshBinder "_list_comp_guard" guardType
   resultType <- convertCheckedType =<< listTypeFromElement resultElementType
-  trueName <- primitiveName "GHC.Types" "True" SortDataConstructor
-  falseName <- primitiveName "GHC.Types" "False" SortDataConstructor
-  pure
-    ( caseFromList
-        guard'
-        (Just binder)
-        resultType
-        [ Alt (AltData trueName) [] [] success,
-          Alt (AltData falseName) [] [] failure
-        ]
-    )
+  boolCase guard' binder resultType success failure
 
 listElementType :: String -> TcType -> ValueM TcType
 listElementType label ty =
@@ -2063,11 +1954,9 @@ desugarCheckedCmd env command = do
           conditionType <- requiredExprType condition
           binder <- freshBinder "_if" conditionType
           sumType' <- convertCheckedType sumType
-          trueName <- primitiveName "GHC.Types" "True" SortDataConstructor
-          falseName <- primitiveName "GHC.Types" "False" SortDataConstructor
           thenInput <- injectThen (ExVar (binderName input))
           elseInput <- injectElse (ExVar (binderName input))
-          pure (caseFromList condition' (Just binder) sumType' [Alt (AltData trueName) [] [] thenInput, Alt (AltData falseName) [] [] elseInput])
+          boolCase condition' binder sumType' thenInput elseInput
       choiceArrow <- arrowArrValue env inputType sumType function
       arrowComposeValue env inputType sumType resultType choiceArrow branches
     Syn.CmdCase scrutinee alternatives -> desugarCmdCase env variables stackType resultType scrutinee alternatives
@@ -2578,7 +2467,7 @@ desugarExpandedPatternWithFailure resultType binder ty pattern' success failure 
     _
       | Just name <- nPlusKPatternBinder pattern' -> do
           resultType' <- convertCheckedType resultType
-          let failure' = fromMaybe (ExAbsurd (ExVar (binderName binder)) resultType') failure
+          let failure' = guardFailure resultType' failure binder
           desugarNPlusKPattern resultType binder ty name pattern' failure' (`withLocals` success)
       | isOverloadedLiteralPattern pattern' -> do
           -- An overloaded literal compares with the equality
@@ -2586,26 +2475,12 @@ desugarExpandedPatternWithFailure resultType binder ty pattern' success failure 
           test <- desugarOverloadedLiteralPatternTest (ExVar (binderName binder)) pattern'
           testBinder <- literalTestBinder "_literal_guard" pattern'
           resultType' <- convertCheckedType resultType
-          trueName <- primitiveName "GHC.Types" "True" SortDataConstructor
-          falseName <- primitiveName "GHC.Types" "False" SortDataConstructor
           -- An as-pattern around the literal, as @flag\@1@, binds the
           -- scrutinee.
           extra <- patternMatchBindings pattern' binder ty
           success' <- withMatchLocals (matchBinderLocals extra) success
-          failure' <-
-            case failure of
-              Just failureExpression -> pure failureExpression
-              Nothing -> do
-                pure (ExAbsurd (ExVar (binderName binder)) resultType')
-          pure
-            ( caseFromList
-                test
-                (Just testBinder)
-                resultType'
-                [ Alt (AltData trueName) [] [] success',
-                  Alt (AltData falseName) [] [] failure'
-                ]
-            )
+          let failure' = guardFailure resultType' failure binder
+          boolCase test testBinder resultType' success' failure'
     Syn.PTc (Syn.PatternType _) _
       | isJust (patternConstructorSourceName pattern') -> do
           -- A pattern synonym use keeps its own annotation, which has the
@@ -2728,12 +2603,9 @@ desugarDoUnpackedPattern resultType binder pattern' info success failure = do
     resultType' <- convertCheckedType resultType
     caseBinder <- freshBinderFromType "_do_scrut" (binderType binder)
     body <-
-      withAlternativeScope
-        (not (null typeBinders))
-        (zipWith Dictionary predicates dictionaries)
-        $ do
-          inner <- desugarDoChildPatterns resultType (zip3 sourceBinders fieldTypes children) success failure
-          pure (foldr ExLet inner rebuilds)
+      withAlternativeScope typeBinders predicates dictionaries $ do
+        inner <- desugarDoChildPatterns resultType (zip3 sourceBinders fieldTypes children) success failure
+        pure (foldr ExLet inner rebuilds)
     let defaultAlternatives = [Alt AltDefault [] [] failureExpression | Just failureExpression <- [failure]]
     pure (caseFromList (ExVar (binderName binder)) (Just caseBinder) resultType' (Alt constructor typeBinders (dictionaries <> leafBinders) body : defaultAlternatives))
 
@@ -2751,10 +2623,8 @@ desugarDoStoredPattern resultType binder pattern' success failure = do
     resultType' <- convertCheckedType resultType
     caseBinder <- freshBinderFromType "_do_scrut" (binderType binder)
     body <-
-      withAlternativeScope
-        (not (null typeBinders))
-        (zipWith Dictionary predicates dictionaries)
-        (desugarDoChildPatterns resultType (zip3 fields fieldTypes children) success failure)
+      withAlternativeScope typeBinders predicates dictionaries $
+        desugarDoChildPatterns resultType (zip3 fields fieldTypes children) success failure
     let defaultAlternatives = [Alt AltDefault [] [] failureExpression | Just failureExpression <- [failure]]
     pure (caseFromList (ExVar (binderName binder)) (Just caseBinder) resultType' (Alt constructor typeBinders (dictionaries <> fields) body : defaultAlternatives))
 

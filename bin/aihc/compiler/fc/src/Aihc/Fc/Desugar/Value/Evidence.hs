@@ -43,7 +43,7 @@ module Aihc.Fc.Desugar.Value.Evidence
 where
 
 import Aihc.Fc.Convert
-import Aihc.Fc.Desugar.Value.Monad (Dictionary (..), EvidenceScope (..), PreparedValueInterface (..), RuntimeErrorFunctions (..), ValueM, ValueState (..), boxedCharConstructor, classMethodsOf, classSuperClassesOf, constructorInfoByName, constructorsAt, convertCheckedType, convertCheckedTypeArguments, convertNestedCached, convertRuntimeRep, convertTyConApplicationArguments, convertTypeBinder, convertTypeBinders, factOf, failValue, familyConstructorOf, freshBinder, freshUnique, globalFcName, globalOrigin, liftEither, lookupBindingType, lookupNewtypeTyCon, newtypeConstructorOf, newtypeOfAxiom, peelConstraints, peelForAlls, peelFunctions, predicateKey, primitiveName, topName, typeApplicationArguments, valueKinds, withTypeVariables)
+import Aihc.Fc.Desugar.Value.Monad (Dictionary (..), EvidenceScope (..), PreparedValueInterface (..), RuntimeErrorFunctions (..), ValueM, ValueState (..), boxedCharConstructor, classMethodsOf, classSuperClassesOf, constructorInfoByName, constructorsAt, convertCheckedType, convertCheckedTypeArguments, convertNestedCached, convertRuntimeRep, convertTyConApplicationArguments, convertTypeBinder, convertTypeBinders, factOf, failValue, familyConstructorOf, freshBinder, freshUnique, globalFcName, globalOrigin, liftEither, listExpr, lookupBindingType, lookupNewtypeTyCon, newtypeConstructorOf, newtypeOfAxiom, peelConstraints, peelForAlls, peelFunctions, predicateKey, primitiveName, topName, typeApplicationArguments, valueKinds, withTypeVariables)
 import Aihc.Fc.Name
 import Aihc.Fc.Syntax
 import Aihc.Fc.TypeOf qualified as TypeOf
@@ -701,7 +701,7 @@ desugarStringCharacters value = do
       charName <- primitiveName "GHC.Types" "Char" SortTypeConstructor
       charConstructor <- boxedCharConstructor
       representation <- convertRuntimeRep (wordRep kinds)
-      desugarFcList
+      listExpr
         (TyCon charName)
         [ExApp (ExVar charConstructor) (ExLit (LitChar representation character) charHashType) | character <- value]
 
@@ -836,9 +836,9 @@ desugarTypeRepresentation origin ty constructor kindRepresentations arguments = 
   someTypeRepName <- typeableName origin "Type.Reflection" "SomeTypeRep" SortTypeConstructor
   typeRepConstructor <- typeableName origin "Type.Reflection" "TypeRep" SortDataConstructor
   tyCon <- desugarTypeableTyCon constructor
-  argumentList <- desugarFcList (TyCon someTypeRepName) arguments
+  argumentList <- listExpr (TyCon someTypeRepName) arguments
   typeArguments <- typeableTypeArguments typeRepConstructor ty
-  kindArguments <- desugarFcList (TyCon someTypeRepName) kindRepresentations
+  kindArguments <- listExpr (TyCon someTypeRepName) kindRepresentations
   pure (ExApp (ExApp (ExApp (foldl ExTyApp (ExVar typeRepConstructor) typeArguments) tyCon) kindArguments) argumentList)
 
 -- | Convert the checked constructor metadata into runtime values.
@@ -906,7 +906,7 @@ desugarTypeableKind kind =
       con <- desugarTypeableTyCon constructor
       args <- mapM desugarTypeableKind arguments
       kindName <- primitiveName "GHC.Types" "KindRep" SortTypeConstructor
-      argList <- desugarFcList (TyCon kindName) args
+      argList <- listExpr (TyCon kindName) args
       construct "KindRepTyConApp" [con, argList]
     Ev.TypeableKindLit literal -> do
       -- The text is the source text of the literal.
@@ -941,14 +941,6 @@ desugarTrName value
   | otherwise = do
       constructor <- primitiveName "GHC.Types" "TrNameD" SortDataConstructor
       ExApp (ExVar constructor) <$> desugarStringValue value
-
-desugarFcList :: Type -> [Expr] -> ValueM Expr
-desugarFcList elementType elements = do
-  nilName <- primitiveName "GHC.Types" "[]" SortDataConstructor
-  consName <- primitiveName "GHC.Types" ":" SortDataConstructor
-  let nil = ExTyApp (ExVar nilName) elementType
-      cons item = ExApp (ExApp (ExTyApp (ExVar consName) elementType) item)
-  pure (foldr cons nil elements)
 
 -- | A name of the Typeable machinery, in the module that the evidence came
 -- from or in the fallback module.
@@ -1283,10 +1275,13 @@ withDictionaryScope additions action = withDictionaries additions (evidenceScope
 -- alternatives bind neither, and then the body keeps the scope of the
 -- enclosing binding. A projection in an alternative can therefore share the
 -- binding that the body around the case already has.
-withAlternativeScope :: Bool -> [Dictionary] -> ValueM Expr -> ValueM Expr
-withAlternativeScope bindsTypeVariables additions action
-  | not bindsTypeVariables && null additions = action
-  | otherwise = withDictionaryScope additions action
+--
+-- The arguments are the type variables that the construct binds, and the
+-- predicates and the binders of its dictionaries.
+withAlternativeScope :: [typeVariable] -> [Pred] -> [Binder] -> ValueM Expr -> ValueM Expr
+withAlternativeScope typeVariables predicates binders action
+  | null typeVariables && null predicates = action
+  | otherwise = withDictionaryScope (zipWith Dictionary predicates binders) action
 
 -- | Give an expression its own evidence scope. A superclass projection that
 -- the expression selects more than once becomes one @let@ around it.
