@@ -19,6 +19,9 @@ module Aihc.Cli.Install.Types
     UnitFacts (..),
     PendingStamp (..),
     UnitRuntime (..),
+    RecordedUnit (..),
+    SameFacts (..),
+    sameFacts,
     ModuleCompileConfig (..),
     CompileObservation (..),
     PhaseOutput (..),
@@ -399,10 +402,18 @@ data ResolveUnitResult = ResolveUnitResult
     -- unit that reused its resolve artifacts decodes them only when a
     -- unit above it compiles.
     resolveUnitExports :: ModuleExports,
-    resolveUnitScopeHashes :: !(ByModule Text),
+    -- | The field is lazy: a unit with no task reads it only for a unit
+    -- above that has one.
+    resolveUnitScopeHashes :: ByModule Text,
     -- | The digest of the code of the unit and of each module below it, for
     -- 'resolvedModuleCodeDigest'.
-    resolveUnitCodeDigest :: !Text,
+    --
+    -- The field is lazy: a unit that takes its result from the stamp of the
+    -- package computes it only for a splice above and for the new stamp.
+    resolveUnitCodeDigest :: Text,
+    -- | Whether the scopes of the unit are those that the stamp of the
+    -- package has.
+    resolveUnitSame :: !Bool,
     -- | The stamp inputs of a unit with a splice for what its splices run
     -- and read: the digest of the code of the modules below the unit, and
     -- the files that the splices gave to @addDependentFile@. The type of a
@@ -422,8 +433,9 @@ data ResolveUnitResult = ResolveUnitResult
 
 data TypeUnitResult = TypeUnitResult
   { -- | The digests of the facts of the unit and of each unit below it. A
-    -- unit that imports this unit adds them to its own table.
-    typeUnitVisible :: !VisibleFacts,
+    -- unit that imports this unit adds them to its own table. The field is
+    -- lazy, because only a unit with a task above needs it.
+    typeUnitVisible :: VisibleFacts,
     -- | The digests of that table, as a consumer of a module of the unit
     -- records them. The field is lazy, because not each build needs it.
     typeUnitDigests :: TypeDigests,
@@ -445,7 +457,44 @@ data TypeUnitResult = TypeUnitResult
     -- earlier build. Then their optimizer interfaces do not change in
     -- this build. Otherwise, a desugar task can still write a new
     -- interface after the type check of the unit ended.
-    typeUnitSettled :: !Bool
+    typeUnitSettled :: !Bool,
+    -- | How the facts of the unit and of each unit below it agree with the
+    -- stamp of the package.
+    typeUnitSame :: !SameFacts,
+    -- | Whether the task took the result from the stamp of the package. The
+    -- new stamp of the package then keeps the entry of the unit.
+    typeUnitFromStamp :: !Bool
+  }
+
+-- | A comparison of facts with the facts that the stamp of a package has. A
+-- smaller value has more differences.
+data SameFacts
+  = FactsDiffer
+  | -- | Only the private values are different. Only a splice can name them.
+    SamePublicFacts
+  | SameFacts
+  deriving (Eq, Ord)
+
+sameFacts :: TypeDigests -> TypeDigests -> SameFacts
+sameFacts one other
+  | typeDigestPublic one /= typeDigestPublic other = FactsDiffer
+  | typeDigestFull one /= typeDigestFull other = SamePublicFacts
+  | otherwise = SameFacts
+
+-- | What the stamp of the package has for a unit that a task must look at.
+data RecordedUnit = RecordedUnit
+  { -- | Whether the sources and the artifacts of the unit are those of the
+    -- stamp. Then the unit can only change because of the units below it.
+    recordedOwnSame :: !Bool,
+    -- | The digests of the scopes, by module.
+    recordedScopes :: Map.Map Text Text,
+    -- | The digests of the facts of only this unit.
+    recordedOwnTypes :: !TypeDigests,
+    -- | The digests of the facts of this unit and of all units below it.
+    recordedTypes :: TypeDigests,
+    recordedWarnings :: !Bool,
+    -- | Whether the objects of the unit depend on optimizer interfaces.
+    recordedInterfaces :: !Bool
   }
 
 -- | How the type check of a unit starts, and where its result goes.
@@ -460,6 +509,9 @@ data UnitCheck
     -- read its type artifacts now, so the check does not write them. The
     -- variable gets the desugar step.
     UnitCheckAgain !UnitStamp !(IORef (IO (Maybe PendingBackend)))
+  | -- | Give the result of a unit that the stamp of the package shows to be
+    -- unchanged. The stamp of the unit is not compared with its inputs again.
+    UnitCheckUnchanged
 
 -- | The type facts of a unit, as the units above it take them.
 data UnitFacts = UnitFacts
@@ -500,6 +552,11 @@ data PendingStamp = PendingStamp
 -- as soon as the next phase has them.
 data UnitRuntime = UnitRuntime
   { runtimeUnit :: !SourceUnit,
+    -- | Whether the stamp of the package shows that nothing changed for the
+    -- unit. Then its results are ready, and the graph has no task of it.
+    runtimeUnchanged :: !Bool,
+    -- | What the stamp of the package has for a unit that has tasks.
+    runtimeRecorded :: !(Maybe RecordedUnit),
     runtimeResolveTask :: !TaskId,
     runtimeTypeTask :: !TaskId,
     runtimeBackendTask :: !TaskId,

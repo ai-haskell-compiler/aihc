@@ -1025,7 +1025,7 @@ compileSessionModule compiler path = do
   -- The tasks of the unit run here one after the other, not in a graph.
   -- Thus the identities of the tasks are not used.
   runtime <-
-    UnitRuntime unit (TaskId 0) (TaskId 0) (TaskId 0) (TaskId 0)
+    UnitRuntime unit False Nothing (TaskId 0) (TaskId 0) (TaskId 0) (TaskId 0)
       <$> newEmptyTMVarIO
       <*> newEmptyTMVarIO
       <*> newEmptyTMVarIO
@@ -1769,6 +1769,9 @@ graphPackageSource :: Package -> PackageCode -> FilePath -> TMVar (Map.Map Text 
 graphPackageSource package code outputRoot unitsVar =
   GraphPackage
     { graphOutputRoot = outputRoot,
+      graphForeignCode = case code of
+        StoreCode _ -> ""
+        LocalCode foreignCode -> foreignCode,
       graphResolved = \name -> do
         runtime <- unitOf name
         result <- unitResult name (runtimeResolveResult runtime)
