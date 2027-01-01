@@ -92,7 +92,7 @@ import Aihc.Fc.TypeOf
 import Aihc.Fc.Views (collectSpine, exprMentionsAny, exprValueNames)
 import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types (Unique (..))
-import Aihc.Util.Parallel (parallelMap)
+import Aihc.Util.Parallel (evaluateInOrder, parallelMap)
 import Control.DeepSeq (NFData (..))
 import Control.Monad.Trans.State.Strict (State, get, put, runState)
 import Data.Either (rights)
@@ -515,6 +515,9 @@ addCount _ _ = Many
 data Version = OnceVersion | SharedVersion
   deriving (Eq, Ord, Show)
 
+instance NFData Version where
+  rnf version = version `seq` ()
+
 -- | A version of the body of a top-level value.
 type Body = (Name, Version)
 
@@ -530,6 +533,14 @@ data OneShotKey
   | Parameter !Body !Int !Int
   | BodyResult !Body
   deriving (Eq, Ord, Show)
+
+instance NFData OneShotKey where
+  rnf key =
+    case key of
+      UsesOnce body name -> rnf body `seq` rnf name
+      LocalValue body name -> rnf body `seq` rnf name
+      Parameter body _ _ -> rnf body
+      BodyResult body -> rnf body
 
 -- | The body that a key is about.
 keyBody :: OneShotKey -> Body
@@ -626,18 +637,23 @@ oneShotResults env roots decls = finish fixpoint
     values = [declaration | DeclVal declaration <- decls]
     bodies = Map.fromList [(valName declaration, valBody declaration) | declaration <- values]
     -- The values that each body names. More than one step reads these sets.
-    references = LazyMap.map valueReferences bodies
+    references = Map.fromList (parallelMap (\declaration -> (valName declaration, valueReferences (valBody declaration))) values)
     referencesOf name = Map.findWithDefault Set.empty name references
-    arities = Map.fromList [(valName declaration, manifestArity env (valBody declaration)) | declaration <- values]
+    arities = Map.fromList [(valName declaration, arity) | (declaration, (arity, _)) <- shapes]
+    -- The manifest arity of each value, and whether its type shows more
+    -- arrows.
+    shapes = zip values (evaluateTypeEnv (envTypes env) `seq` envNewtypes env `seq` parallelMap shape values)
+    shape declaration =
+      let arity = manifestArity env (valBody declaration)
+       in (arity, typeArityExceeds env (valType declaration) arity)
     ruled = foldMap (\rule -> valueReferences (ruleLhs rule) <> valueReferences (ruleRhs rule)) [rule | DeclRule rule <- decls]
     candidates =
       Set.fromList
         [ name
-        | declaration <- values,
+        | (declaration, (_, True)) <- shapes,
           let name = valName declaration,
           Set.notMember name roots,
-          Set.notMember name ruled,
-          typeArityExceeds env (valType declaration) (Map.findWithDefault 0 name arities)
+          Set.notMember name ruled
         ]
     versions name = if Set.member name candidates then [OnceVersion, SharedVersion] else [SharedVersion]
     allBodies = [((valName declaration, version), valBody declaration) | declaration <- values, version <- versions (valName declaration)]
@@ -648,37 +664,40 @@ oneShotResults env roots decls = finish fixpoint
     -- A walk reads only the keys of its own body, and the parameter keys
     -- of the top-level values that its body names. Thus a round walks a
     -- body again only when the round before dropped such a key. The other
-    -- bodies keep the result of their last walk.
+    -- bodies keep the result of their last walk. The walks of a round read
+    -- only the keys that the rounds before rejected. Thus they run in
+    -- parallel.
     fixpoint = rounds Set.empty Map.empty Map.empty
     rounds rejected bodyWalks parameterWalks =
-      let bodyWalks' = Map.fromList [(body, walkBody rejected bodyWalks body expr) | (body, expr) <- allBodies]
+      let bodyWalks' = Map.union bodyWalks (Map.fromList (parallelMap (walkBody rejected) [(body, expr) | (body, expr) <- allBodies, Map.notMember body bodyWalks]))
           (violations, asked) = fold bodyWalks'
-          (parameterViolations, parameterWalks') = parameters rejected parameterWalks Set.empty Map.empty asked
+          (parameterViolations, parameterWalks') = parameters rejected parameterWalks Map.empty asked
           dropped = Set.difference (violations <> parameterViolations) rejected
           stale = staleNames dropped
           fresh = Map.filterWithKey (\(name, _) _ -> Set.notMember name stale)
        in if Set.null dropped
             then rejected
             else rounds (rejected <> dropped) (fresh bodyWalks') (Map.filterWithKey (\key _ -> Set.notMember (fst (keyBody key)) stale) parameterWalks')
-    walkBody rejected walks body expr =
-      case Map.lookup body walks of
-        Just result -> result
-        Nothing -> occurrenceViolations env arities candidates rejected body Nothing expr
+    walkBody rejected (body, expr) = (body, occurrenceViolations env arities candidates rejected body Nothing expr)
     -- The walks of the parameters that the bodies ask about, and of the
     -- parameters that these walks ask about. A parameter keeps the result
     -- of its last walk as a body does.
-    parameters rejected walks walked done pending =
-      case Set.minView (Set.difference (Set.filter (`Set.notMember` rejected) pending) walked) of
-        Nothing -> (Set.empty, done)
-        Just (key@(Parameter body@(function, _) position needed), _) ->
-          let walked' = Set.insert key walked
-              result@(violations, asked) =
-                case Map.lookup key walks of
-                  Just found -> found
-                  Nothing -> maybe (Set.empty, Set.empty) (occurrenceViolations env arities candidates rejected body (Just (position, needed))) (Map.lookup function bodies)
-              (more, done') = parameters rejected walks walked' (Map.insert key result done) (Set.union (Set.delete key pending) asked)
-           in (violations <> more, done')
-        Just (key, _) -> parameters rejected walks (Set.insert key walked) done (Set.delete key pending)
+    parameters rejected walks done pending
+      | Set.null new = (foldMap fst done, done)
+      | otherwise = parameters rejected walks (Map.union done found) (foldMap snd found)
+      where
+        new = Set.filter (\key -> isParameterKey key && Set.notMember key rejected && Map.notMember key done) pending
+        found = Map.union (Map.restrictKeys walks new) (Map.fromList (parallelMap (walkParameter rejected) (Set.toList (Set.difference new (Map.keysSet walks)))))
+    isParameterKey key = case key of
+      Parameter {} -> True
+      _ -> False
+    walkParameter rejected key =
+      ( key,
+        case key of
+          Parameter body@(function, _) position needed
+            | Just expr <- Map.lookup function bodies -> occurrenceViolations env arities candidates rejected body (Just (position, needed)) expr
+          _ -> (Set.empty, Set.empty)
+      )
     -- The values whose walks can read one of the given keys: the value of
     -- the key, and for a parameter key also each value that names the
     -- function of the parameter.
@@ -706,12 +725,14 @@ oneShotResults env roots decls = finish fixpoint
           tooLarge = Set.difference bothReached copied
           taken = Map.keysSet bodies
           copyNames = snd (List.mapAccumL (\used name -> let fresh = freshCopyName used name in (Set.insert fresh used, (name, fresh))) taken (Set.toList copied))
-          copyName name = Map.findWithDefault name name (Map.fromList copyNames)
+          copyNameOf = Map.fromList copyNames
+          copyName name = Map.findWithDefault name name copyNameOf
           -- The name that a body uses for a candidate.
           calledName body name = case calledVersion body name of
             OnceVersion -> copyName name
             SharedVersion -> name
-          rename body@(name, _) = renameValues (Map.fromList [(callee, called) | callee <- Set.toList (Set.intersection candidates (referencesOf name)), let called = calledName body callee, called /= callee])
+          renamed body@(name, _) = Map.fromList [(callee, called) | callee <- Set.toList (Set.intersection candidates (referencesOf name)), let called = calledName body callee, called /= callee]
+          rename body = renameValues (renamed body)
           -- The version that takes the name of the value.
           ownVersion name
             | Set.member name candidates,
@@ -719,14 +740,20 @@ oneShotResults env roots decls = finish fixpoint
               Set.notMember (name, SharedVersion) reached =
                 OnceVersion
             | otherwise = SharedVersion
+          -- The declarations in place of a declaration, or 'Nothing' if it
+          -- stays as it is. A thread evaluates the new declarations.
           emit decl = case decl of
-            DeclVal declaration ->
-              let name = valName declaration
-                  own = (name, ownVersion name)
-                  this = DeclVal declaration {valBody = rename own (valBody declaration)}
-                  copy = DeclVal declaration {valName = copyName name, valVis = Private, valBody = rename (name, OnceVersion) (valBody declaration)}
-               in if Set.member name copied then [this, copy] else [this]
-            _ -> [decl]
+            DeclVal declaration
+              | Set.notMember name copied, Map.null (renamed own) -> Nothing
+              | Set.member name copied -> Just [this, copy]
+              | otherwise -> Just [this]
+              where
+                name = valName declaration
+                own = (name, ownVersion name)
+                this = DeclVal declaration {valBody = rename own (valBody declaration)}
+                copy = DeclVal declaration {valName = copyName name, valVis = Private, valBody = rename (name, OnceVersion) (valBody declaration)}
+            _ -> Nothing
+          versioned = concat (zipWith (\decl -> fromMaybe [decl]) decls (reached `seq` copyNameOf `seq` parallelMap emit decls))
           -- Each emitted body, with the name it has.
           emitted =
             [((name, ownVersion name), name) | declaration <- values, let name = valName declaration]
@@ -740,7 +767,7 @@ oneShotResults env roots decls = finish fixpoint
                 Set.notMember (LocalValue body local) rejected
               ]
        in if Set.null tooLarge
-            then (concatMap emit decls, oneShotValues, oneShotLocals, copyNames)
+            then (versioned, oneShotValues, oneShotLocals, copyNames)
             else finishWith rejected (shared <> tooLarge)
 
 -- | The largest value that gets a one-shot copy, in expression nodes. A
@@ -1325,8 +1352,11 @@ dropIdleCopies env copies decls
       DeclVal declaration -> Map.notMember (valName declaration) idle
       _ -> True
     rename decl = case decl of
-      DeclVal declaration -> DeclVal declaration {valBody = renameValues idle (valBody declaration)}
+      -- A declaration without a call of a copy keeps its object.
+      DeclVal declaration
+        | exprMentionsAny idleNames (valBody declaration) -> DeclVal declaration {valBody = renameValues idle (valBody declaration)}
       _ -> decl
+    idleNames = Map.keysSet idle
 
 -- | The arity type of every top-level value, in dependency order: a value
 -- is analysed after the values it names, so a call of one knows how many
@@ -1335,30 +1365,40 @@ dropIdleCopies env copies decls
 -- A group of state monad functions calls its members in the tails of
 -- result closures. Under the guess that each member takes the state, such
 -- a call is short of the state and is a cheap partial application.
+--
+-- The entries of the map are lazy, and an entry reads only the entries of
+-- the values that its body names. Thus the threads find the arity types in
+-- parallel. A thread evaluates all the arity types of a component before it
+-- stores them, because the evaluation of shared lazy data is costly.
 valueSignatures :: Env -> [Decl] -> Env
-valueSignatures env decls = List.foldl' addComponent env (stronglyConnComp graph)
+valueSignatures env decls =
+  evaluateTypeEnv (envTypes env) `seq` envNewtypes env `seq` envDiverging env `seq` named `seq` evaluateInOrder (map snd components) `seq` final
   where
+    final = env {envSigs = LazyMap.union (LazyMap.fromList [(name, types Map.! name) | (members, types) <- components, name <- members]) (envSigs env)}
+    -- The names of each component, and the arity types of its values.
+    components = map component (stronglyConnComp graph)
     declarations = [declaration | DeclVal declaration <- decls]
     names = Set.fromList (map valName declarations)
     graph =
-      [ (declaration, valName declaration, Set.toList (Set.intersection names (valueReferences (valBody declaration))))
-      | declaration <- declarations
+      [ (declaration, valName declaration, callees)
+      | (declaration, callees) <- zip declarations named
       ]
-    addComponent current component =
-      case component of
+    named = parallelMap (Set.toList . Set.intersection names . valueReferences . valBody) declarations
+    component scc =
+      case scc of
         AcyclicSCC declaration ->
-          extendSig current (valName declaration) (declarationArityType current declaration)
+          ([valName declaration], evaluated (Map.singleton (valName declaration) (declarationArityType declaration)))
         CyclicSCC members ->
-          List.foldl'
-            (\inner (name, at) -> extendSig inner name at)
-            current
-            (Map.toList (groupArities current [(valName declaration, valType declaration, valBody declaration) | declaration <- members] (\inner name ty body -> safeArity (oneShotResult inner name body (trimArityType inner ty (arityType inner body))))))
-    declarationArityType current declaration =
-      oneShotResult current (valName declaration) (valBody declaration) $
+          ( map valName members,
+            evaluated (groupArities final [(valName declaration, valType declaration, valBody declaration) | declaration <- members] (\inner name ty body -> safeArity (oneShotResult inner name body (trimArityType inner ty (arityType inner body)))))
+          )
+    evaluated types = evaluateArityTypes types `seq` types
+    declarationArityType declaration =
+      oneShotResult final (valName declaration) (valBody declaration) $
         trimArityType
-          current
+          final
           (valType declaration)
-          (arityType current (valBody declaration))
+          (arityType final (valBody declaration))
 
 -- | Cut an arity type down to the arrows its type can expose. An
 -- expansion cannot reveal an arrow the type does not have, so a longer
