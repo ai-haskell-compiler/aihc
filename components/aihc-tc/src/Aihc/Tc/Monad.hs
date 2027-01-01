@@ -891,6 +891,16 @@ emptyTcEnv config =
       tcEnvNoUntouchables = False
     }
 
+-- | What the checker records when it makes a meta-variable. One map holds
+-- both values, because most meta-variables need both.
+data MetaVar = MetaVar
+  { -- | The level. See 'TcLevel'.
+    metaLevel :: !Int,
+    -- | The declared kind.
+    metaKind :: !TcType
+  }
+  deriving (Show)
+
 -- | The mutable state of the type checker.
 data TcState = TcState
   { -- | Next unique identifier to allocate.
@@ -900,8 +910,8 @@ data TcState = TcState
     -- | The lowest key of the meta variables that got a solution since the
     -- start of the current progress measurement. See 'withMetaProgress'.
     tcsLowestSolvedMeta :: !Int,
-    -- | The level of each meta-variable. See 'TcLevel'.
-    tcsMetaLevels :: !(IntMap Int),
+    -- | The level and the kind of each meta-variable.
+    tcsMetas :: !(IntMap MetaVar),
     -- | The level of each skolem that a scope below the top level made.
     -- A skolem with no recorded level has level 0. See 'skolemEscapes'.
     tcsSkolemLevels :: !(IntMap Int),
@@ -917,8 +927,6 @@ data TcState = TcState
     tcsEscapedSkolems :: !(IntMap IntSet),
     -- | Meta-variables that can default to 'Type' at a kind boundary.
     tcsTrackedKindMetas :: !IntSet,
-    -- | Declared kinds of representation-polymorphic meta-variables.
-    tcsMetaKinds :: !(IntMap TcType),
     -- | Evidence bindings accumulated during solving.
     tcsEvBinds :: !(IntMap EvTerm),
     -- | The tables of the solver and of the zonk.
@@ -1155,13 +1163,12 @@ initTcState =
     { tcsNextUnique = 0,
       tcsMetaSolutions = IntMap.empty,
       tcsLowestSolvedMeta = maxBound,
-      tcsMetaLevels = IntMap.empty,
+      tcsMetas = IntMap.empty,
       tcsSkolemLevels = IntMap.empty,
       tcsMatchSkolems = IntSet.empty,
       tcsCycleBreakers = [],
       tcsEscapedSkolems = IntMap.empty,
       tcsTrackedKindMetas = IntSet.empty,
-      tcsMetaKinds = IntMap.empty,
       tcsEvBinds = IntMap.empty,
       tcsTables =
         TcTables
@@ -1243,9 +1250,8 @@ freshMetaTv = do
         !changed =
           state
             { tcsNextUnique = key + 1,
-              tcsMetaKinds = IntMap.insert key (TcMetaTv (Unique kindKey)) (IntMap.insert kindKey (typeKind kinds) (tcsMetaKinds state)),
               tcsTrackedKindMetas = IntSet.insert kindKey (tcsTrackedKindMetas state),
-              tcsMetaLevels = IntMap.insert key level (IntMap.insert kindKey level (tcsMetaLevels state))
+              tcsMetas = IntMap.insert key (MetaVar level (TcMetaTv (Unique kindKey))) (IntMap.insert kindKey (MetaVar level (typeKind kinds)) (tcsMetas state))
             }
      in (# TcMetaTv (Unique key), changed #)
 
@@ -1260,8 +1266,7 @@ freshMetaTvOfKind kind = do
         !changed =
           state
             { tcsNextUnique = key + 1,
-              tcsMetaKinds = IntMap.insert key kind (tcsMetaKinds state),
-              tcsMetaLevels = IntMap.insert key level (tcsMetaLevels state)
+              tcsMetas = IntMap.insert key (MetaVar level kind) (tcsMetas state)
             }
      in (# TcMetaTv (Unique key), changed #)
 
@@ -1344,11 +1349,11 @@ writeMetaTv (Unique key) ty = modifyTcState $ \s ->
       lowest
         | IntMap.member key (tcsMetaSolutions s) = tcsLowestSolvedMeta s
         | otherwise = min key (tcsLowestSolvedMeta s)
-      levels = tcsMetaLevels s
-   in case IntMap.lookup key levels of
-        Just level ->
-          let (levels', escaped) = promoteLevels key level s ty (levels, tcsEscapedSkolems s)
-           in s {tcsMetaSolutions = solutions, tcsLowestSolvedMeta = lowest, tcsMetaLevels = levels', tcsEscapedSkolems = escaped}
+      metas = tcsMetas s
+   in case IntMap.lookup key metas of
+        Just (MetaVar level _) ->
+          let (metas', escaped) = promoteLevels key level s ty (metas, tcsEscapedSkolems s)
+           in s {tcsMetaSolutions = solutions, tcsLowestSolvedMeta = lowest, tcsMetas = metas', tcsEscapedSkolems = escaped}
         Nothing -> s {tcsMetaSolutions = solutions, tcsLowestSolvedMeta = lowest}
 
 -- | Move each open meta-variable of a solution, and the meta-variables of
@@ -1360,19 +1365,18 @@ writeMetaTv (Unique key) ty = modifyTcState $ \s ->
 -- Also record each free skolem of the solution that has a larger level
 -- than the solved meta-variable. The meta-variable is outside the scope
 -- of such a skolem, thus the skolem can escape (see 'skolemEscapes').
-promoteLevels :: Int -> Int -> TcState -> TcType -> (IntMap Int, IntMap IntSet) -> (IntMap Int, IntMap IntSet)
+promoteLevels :: Int -> Int -> TcState -> TcType -> (IntMap MetaVar, IntMap IntSet) -> (IntMap MetaVar, IntMap IntSet)
 promoteLevels solvedKey level state = goType IntSet.empty
   where
-    goType bound ty acc@(levels, escaped) =
+    goType bound ty acc@(metas, escaped) =
       case ty of
         TcMetaTv (Unique key) ->
           case IntMap.lookup key (tcsMetaSolutions state) of
             Just solution -> goType bound solution acc
-            Nothing -> case IntMap.lookup key levels of
-              Just metaLevel
-                | metaLevel > level ->
-                    let promoted = (IntMap.insert key level levels, escaped)
-                     in maybe promoted (\kind -> goType bound kind promoted) (IntMap.lookup key (tcsMetaKinds state))
+            Nothing -> case IntMap.lookup key metas of
+              Just (MetaVar oldLevel kind)
+                | oldLevel > level ->
+                    goType bound kind (IntMap.insert key (MetaVar level kind) metas, escaped)
               _ -> acc
         TcTyVar variable ->
           let Unique key = tvUnique variable
@@ -1382,7 +1386,7 @@ promoteLevels solvedKey level state = goType IntSet.empty
                   skolemLevel > level =
                     IntMap.insertWith IntSet.union key (IntSet.singleton solvedKey) escaped
                 | otherwise = escaped
-           in goType bound (tvKind variable) (levels, escaped')
+           in goType bound (tvKind variable) (metas, escaped')
         TcTyConApp _ kindArguments arguments -> foldr (goType bound) (foldr (goType bound) acc arguments) kindArguments
         TcArrowTy -> acc
         TcFunTy argument result -> goType bound argument (goType bound result acc)
@@ -1944,16 +1948,20 @@ readMetaTv (Unique key) = getsTcState $ \s ->
 readMetaTvKind :: Unique -> TcM TcType
 readMetaTvKind (Unique key) = do
   kinds <- getKinds
-  getsTcState $ IntMap.findWithDefault (typeKind kinds) key . tcsMetaKinds
+  getsTcState $ maybe (typeKind kinds) metaKind . IntMap.lookup key . tcsMetas
 
 -- | Give a new meta-variable the level of the current scope.
 recordMetaLevel :: Unique -> TcM ()
 recordMetaLevel (Unique key) = do
+  kinds <- getKinds
   TcLevel level <- getTcLevel
-  modifyTcState $ \state ->
-    state
-      { tcsMetaLevels = IntMap.insert key level (tcsMetaLevels state)
-      }
+  modifyTcState $ \state -> state {tcsMetas = setMetaLevel kinds level key (tcsMetas state)}
+
+-- | Set the level of a meta-variable and keep its kind. A meta-variable
+-- with no recorded kind has the kind 'Type'.
+setMetaLevel :: TcKinds -> Int -> Int -> IntMap MetaVar -> IntMap MetaVar
+setMetaLevel kinds level key metas =
+  IntMap.insert key (MetaVar level (maybe (typeKind kinds) metaKind (IntMap.lookup key metas))) metas
 
 -- | Move open meta-variables of an enclosing scope to the current scope.
 -- A partial signature needs this. The header phase checks the signature
@@ -1961,12 +1969,11 @@ recordMetaLevel (Unique key) = do
 -- to that group, as in GHC.
 adoptMetaLevels :: [Unique] -> TcM ()
 adoptMetaLevels metas = do
+  kinds <- getKinds
   TcLevel level <- getTcLevel
   modifyTcState $ \state ->
-    let adopted = [key | Unique key <- metas, IntMap.notMember key (tcsMetaSolutions state), IntMap.findWithDefault 0 key (tcsMetaLevels state) < level]
-     in state
-          { tcsMetaLevels = foldr (\key -> IntMap.insert key level) (tcsMetaLevels state) adopted
-          }
+    let adopted = [key | Unique key <- metas, IntMap.notMember key (tcsMetaSolutions state), maybe 0 metaLevel (IntMap.lookup key (tcsMetas state)) < level]
+     in state {tcsMetas = foldr (setMetaLevel kinds level) (tcsMetas state) adopted}
 
 -- | Move the open meta-variables of some types, and the meta-variables of
 -- their kinds, to the given level if their level is larger.
@@ -1980,8 +1987,8 @@ promoteTypes (TcLevel level) types =
   modifyTcState $ \state ->
     -- No meta-variable gets a solution here, so no skolem escape is
     -- recorded.
-    let promote ty levels = fst (promoteLevels 0 level state ty (levels, IntMap.empty))
-     in state {tcsMetaLevels = foldr promote (tcsMetaLevels state) types}
+    let promote ty recorded = fst (promoteLevels 0 level state ty (recorded, IntMap.empty))
+     in state {tcsMetas = foldr promote (tcsMetas state) types}
 
 getTcLevel :: TcM TcLevel
 getTcLevel = asks tcEnvLevel
@@ -1998,7 +2005,7 @@ pushTcLevel action = do
 -- | The level of a meta-variable. A meta-variable with no recorded level
 -- has level 0.
 readMetaTvLevel :: Unique -> TcM TcLevel
-readMetaTvLevel (Unique key) = getsTcState $ TcLevel . IntMap.findWithDefault 0 key . tcsMetaLevels
+readMetaTvLevel (Unique key) = getsTcState $ TcLevel . maybe 0 metaLevel . IntMap.lookup key . tcsMetas
 
 -- | Whether a meta-variable belongs to a scope that encloses the current
 -- one.
@@ -3232,7 +3239,7 @@ restoreMetaSolutions (TcSnapshot saved) =
     current
       { tcsMetaSolutions = tcsMetaSolutions saved,
         tcsLowestSolvedMeta = tcsLowestSolvedMeta saved,
-        tcsMetaLevels = IntMap.union (tcsMetaLevels saved) (tcsMetaLevels current),
+        tcsMetas = IntMap.union (tcsMetas saved) (tcsMetas current),
         tcsEscapedSkolems = tcsEscapedSkolems saved
       }
 
