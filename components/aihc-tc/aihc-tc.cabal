@@ -146,6 +146,15 @@ library
     Aihc.Tc.SpanRange
     Aihc.Tc.Syntax.Binders
     Aihc.Tc.Tidy
+    Aihc.Tc.Types.Application
+    Aihc.Tc.Types.Core
+    Aihc.Tc.Types.Equality
+    Aihc.Tc.Types.Kind
+    Aihc.Tc.Types.Predicate
+    Aihc.Tc.Types.RuntimeRep
+    Aihc.Tc.Types.Substitution
+    Aihc.Tc.Types.Telescope
+    Aihc.Tc.Types.Traversal
     Aihc.Tc.Unify
     Aihc.Tc.Unpack
     Aihc.Tc.Validity
