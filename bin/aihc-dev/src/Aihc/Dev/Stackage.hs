@@ -10,11 +10,17 @@
 -- too much memory. This module then writes the group to the file of the
 -- known failures, and starts the process again. The next runs leave the
 -- known failures out.
+--
+-- All platforms use one corpus: the text for AMD64 Linux. The front end does
+-- not depend on the platform, but the text does, because CPP, hsc2hs, and the
+-- conditions of a Cabal file select the code of one platform.
 module Aihc.Dev.Stackage
   ( StackageOptions (..),
     StackageAction (..),
     runStackage,
     runStackageWorker,
+    preparationTarget,
+    targetSuffix,
   )
 where
 
@@ -23,14 +29,14 @@ import Aihc.Dev.Stackage.Measure (measureCorpus, selectPackages)
 import Aihc.Dev.Stackage.Prepare (PrepareOptions (..), prepareCorpus)
 import Aihc.Dev.Stackage.Report (corpusLines, count, decimals, renderReport, summarizeEvents)
 import Aihc.Dev.Stackage.Snapshot (loadSnapshot, resolveSnapshot)
-import Aihc.Native (NativeTarget, hostNativeTarget, nativeTargetStoreDirectory)
+import Aihc.Native (NativeTarget (..), hostNativeTarget, nativeTargetStoreDirectory)
 import Control.Concurrent (threadDelay)
 import Control.Exception (bracket)
 import Control.Monad (unless, when)
 import Data.ByteString qualified as BS
 import Data.List (foldl')
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe)
+import Data.Maybe (fromMaybe, isNothing, mapMaybe)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -76,24 +82,41 @@ data StackageOptions = StackageOptions
     stackageTarget :: !(Maybe NativeTarget)
   }
 
+-- | The target of a preparation, from the host and the option @--target@. The
+-- C preprocessors need the headers of Linux. Thus a different host makes the
+-- corpus only if the option asks for it, and a downloaded corpus stays
+-- complete.
+preparationTarget :: Maybe NativeTarget -> Maybe NativeTarget -> Either String NativeTarget
+preparationTarget host option =
+  case (option, host) of
+    (Just target, _) -> Right target
+    (Nothing, Just target@(LinuxAmd64 _)) -> Right target
+    _ -> Left "The corpus is for AMD64 Linux, and this host cannot make all of it. Run 'just stackage-corpus download', or prepare the corpus on AMD64 Linux. To prepare the text of a different target, give --target."
+
+-- | The end of the name of a corpus. The texts of two targets can differ.
+-- Thus each target that is not AMD64 Linux has a directory of its own.
+targetSuffix :: Maybe NativeTarget -> FilePath
+targetSuffix option =
+  case option of
+    Nothing -> ""
+    Just (LinuxAmd64 _) -> ""
+    Just target -> "-" <> nativeTargetStoreDirectory target
+
 runStackage :: StackageOptions -> IO ()
 runStackage options = do
   root <- makeAbsolute (stackageState options)
   createDirectoryIfMissing True root
-  let aliasFile = root </> snapshotName <> targetSuffix <> ".name"
+  let aliasFile = root </> snapshotName <> suffix <> ".name"
       snapshotName = filter (/= '/') (stackageSnapshot options)
-      -- The texts of two targets can differ. Thus each target that is not
-      -- the host has a directory of its own.
-      pathsOf name = statePaths (root </> T.unpack name <> targetSuffix)
-      targetSuffix = maybe "" (("-" <>) . nativeTargetStoreDirectory) otherTarget
-      otherTarget = if stackageTarget options == hostNativeTarget then Nothing else stackageTarget options
+      pathsOf name = statePaths (root </> T.unpack name <> suffix)
+      suffix = targetSuffix (stackageTarget options)
       prepare = do
+        target <- either (ioError . userError) pure (preparationTarget hostNativeTarget (stackageTarget options))
         name <- resolveSnapshot (stackageSnapshot options)
         let paths = pathsOf name
         createDirectoryIfMissing True (stateRoot paths)
         withStateLock paths $ do
           snapshot <- loadSnapshot (stateRoot paths) name
-          target <- maybe (ioError (userError "This host is not a supported target. Give --target.")) pure (firstJust (stackageTarget options) hostNativeTarget)
           TIO.putStrLn ("Prepare " <> name)
           -- A measured run uses this name, and it needs no network.
           writeText aliasFile name
@@ -121,8 +144,6 @@ runStackage options = do
       prepared <- doesFileExist (stateIndex paths)
       unless prepared $ ioError (userError ("The snapshot " <> T.unpack name <> " is not prepared. Run 'aihc-dev stackage prepare' first."))
       withStateLock paths (measure options name phase paths)
-  where
-    firstJust first second = if isJust first then first else second
 
 -- | The process that a measured run starts.
 runStackageWorker :: Phase -> FilePath -> [Text] -> IO ()
