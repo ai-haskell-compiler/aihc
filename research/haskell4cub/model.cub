@@ -1,0 +1,33 @@
+-- A model of System FC with bottom, for proofs of rewrite rules.
+-- A recursive definition is a family: at `n`, it permits `n` nested calls.
+
+data Lift (A : U 0) : U 0 := none | some (x : A)
+
+-- A lifted type: its values, its bottom, and the test that `seq` uses.
+def Dom : U 1 := (A : U 0) * (A * (A -> Bool))
+
+def fn (a b : Dom) : Dom :=
+  (Lift (a.1 -> b.1), (none, \f. elim f { none. false; some g. true }))
+def app (a b : Dom) (f : (fn a b).1) (x : a.1) : b.1 := elim f { none. b.2.1; some g. g x }
+
+data LList (A : U 0) : U 0 := lbottom | lnil | lcons (x : A) (xs : LList A)
+def list (a : Dom) : Dom :=
+  (LList a.1, (lbottom, \l. elim l { lbottom. false; lnil. true; lcons x xs r. true }))
+def bool : Dom := (Lift Bool, (none, \b. elim b { none. false; some c. true }))
+
+def seq (a b : Dom) : (fn a (fn b b)).1 :=
+  some (\x. some (\y. elim (a.2.2 x) { false. b.2.1; true. y }))
+def compose (a b c : Dom) (f : (fn b c).1) (g : (fn a b).1) : (fn a c).1 :=
+  some (\x. app b c f (app a b g x))
+
+-- val map = \x y. case y of { Nil -> Nil; Cons z zs -> Cons (x z) (map x zs) }
+def map (n : Nat) (a b : Dom) : (fn (fn a b) (fn (list a) (list b))).1 :=
+  elim n
+    { zero. none
+    ; suc k self. some (\f. some (\l. elim l
+        { lbottom. lbottom
+        ; lnil. lnil
+        ; lcons y ys r. lcons (app a b f y)
+            (app (list a) (list b) (app (fn a b) (fn (list a) (list b)) self f) ys) })) }
+def map2 (n : Nat) (a b : Dom) (f : (fn a b).1) (l : (list a).1) : (list b).1 :=
+  app (list a) (list b) (app (fn a b) (fn (list a) (list b)) (map n a b) f) l

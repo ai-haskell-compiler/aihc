@@ -36,7 +36,7 @@ Haskell modules import the result as usual functions and data types.
 | Univalence, in proofs | Yes |
 | Univalence, to convert data at run time | Not in a Haskell package. Write the conversion function and call it. In the study, use the mark `univalent` |
 | Run-time cost of a proof | None, if the proof has the mark `erased` |
-| Proofs about existing Haskell functions | No. For this purpose, `research/lean-grin` translates System FC to Lean |
+| Proofs about existing Haskell functions | Not in a Haskell package. `research/haskell4cub` studies proofs about rewrite rules, and `research/lean-grin` translates System FC to Lean |
 
 A good first example is a queue that has two lists.
 Many pairs of lists are the same queue, thus the queue is a quotient.
