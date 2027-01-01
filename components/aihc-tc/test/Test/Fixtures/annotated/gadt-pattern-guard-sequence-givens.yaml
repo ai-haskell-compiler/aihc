@@ -41,7 +41,7 @@ annotated:
       │    └─ type: :~: c d; type-args: c, d; evidence: given d ~ c
       └─ type: Maybe (:~: c d)
     = Just Refl
-      │    └─ type: :~: (a, c) (b, d); type-args: (a, c), (b, d); evidence: sym (Tuple2 sym (given b ~ a) sym (given d ~ c))
+      │    └─ type: :~: (a, c) (b, d); type-args: (a, c), (b, d); evidence: Tuple2 given b ~ a given d ~ c
       └─ type: :~: (a, c) (b, d) → Maybe (:~: (a, c) (b, d)); type-args: :~: (a, c) (b, d)
   two _ _ _ _ = Nothing
   │   │ │ │ │   └─ type: Maybe (:~: (a, c) (b, d)); type-args: :~: (a, c) (b, d)
