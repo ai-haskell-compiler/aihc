@@ -22,17 +22,18 @@ import Data.Text (Text)
 import Data.Text qualified as T
 
 -- | Resolve the imports of a module, and give what they failed to name.
+-- Each import comes with the modules that it can name.
 --
 -- Import resolution runs before the module's own scope exists, so it is
 -- outside 'ResolveM' and hands its errors back rather than recording them.
-resolveModuleImports :: Package -> ModuleExports -> [ImportDecl] -> ([R.ImportDecl], [ResolveError])
-resolveModuleImports package exports imports =
+resolveModuleImports :: [(ImportDecl, [ImportMatch])] -> ([R.ImportDecl], [ResolveError])
+resolveModuleImports imports =
   (map fst resolved, concatMap snd resolved)
   where
     resolved = map resolveModuleImport imports
 
-    resolveModuleImport importDecl =
-      case importMatches package exports importDecl of
+    resolveModuleImport (importDecl, matches) =
+      case matches of
         [ImportMatch {importMatchScope = Just originScope}] -> annotateMissingImportItems originScope importDecl
         [ImportMatch {importMatchScope = Nothing}] -> missingModule "has no boot file for a SOURCE import" importDecl
         [] -> missingModule "not found" importDecl
