@@ -1549,7 +1549,9 @@ matchAxiomWith inKind env = matchTypes inKind
     splitsFamilyApplication patternType actualType =
       isSaturatedFamily env actualType && typeHead patternType /= typeHead actualType
 
--- | Unfold synonyms, then compare structure.
+-- | Reduce the type synonyms and the type family applications of two types,
+-- then compare their structure. Local evidence can equate representations
+-- and the kind arguments of a type constructor.
 typesEqual :: TypeEnv -> Type -> Type -> Bool
 typesEqual env left right =
   -- The comparison is reflexive, so two types of one form need no
