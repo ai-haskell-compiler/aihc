@@ -1,0 +1,25 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, FlexibleContexts, FlexibleInstances, KindSignatures, PolyKinds, TypeOperators, UndecidableInstances #-}
+  module Test where
+  import GHC.Types (Bool (..), Type)
+  data P (a :: k) = P
+  data Kind = Any | Star | Nil
+  data All = All Kind Kind Kind
+  data T
+  data F (a :: Bool) = F
+  class R (a :: k) where
+    r :: P a -> Kind
+  instance R ((x :: Type) ': xs) where
+    r _ = Star
+  instance {-# OVERLAPPABLE #-} R (x ': xs) where
+    r _ = Any
+  instance R ('[] :: [k]) where
+    r _ = Nil
+  result :: All
+  result = All (r (P :: P '[T])) (r (P :: P '[F])) (r (P :: P ('[] :: [Type])))
+expression: result
+output: "All Star Any Nil"
+status: pass
+reason: "The kind of the first element selects between two instances for a promoted list that is not empty."

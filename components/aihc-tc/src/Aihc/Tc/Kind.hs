@@ -6,6 +6,7 @@ module Aihc.Tc.Kind
     quantifiableKind,
     closedDataKind,
     typeVariableUniques,
+    kindedTypeVariables,
     instanceHeadArguments,
     ParamInfo (..),
     checkSurfaceType,
@@ -1422,27 +1423,31 @@ bindAvoidingCapture avoid substitution tyVar = do
 
 -- | The uniques of the type variables in a type and in their kinds.
 typeVariableUniques :: TcType -> [Unique]
-typeVariableUniques ty =
+typeVariableUniques = map tvUnique . kindedTypeVariables
+
+-- | The type variables in a type and in their kinds.
+kindedTypeVariables :: TcType -> [TyVarId]
+kindedTypeVariables ty =
   case ty of
-    TcTyVar tyVar -> tvUnique tyVar : typeVariableUniques (tvKind tyVar)
+    TcTyVar tyVar -> tyVar : kindedTypeVariables (tvKind tyVar)
     TcMetaTv {} -> []
     TcArrowTy -> []
     TcTyLit {} -> []
-    TcKindedTyCon _ kindArguments -> concatMap typeVariableUniques kindArguments
-    TcTyConApp _ kindArguments arguments -> concatMap typeVariableUniques kindArguments <> concatMap typeVariableUniques arguments
-    TcFunTy argument result -> typeVariableUniques argument <> typeVariableUniques result
-    TcAppTy function argument -> typeVariableUniques function <> typeVariableUniques argument
-    TcForAllTy tyVar body -> tvUnique tyVar : typeVariableUniques (tvKind tyVar) <> typeVariableUniques body
-    TcQualTy predicates body -> concatMap predicateUniques predicates <> typeVariableUniques body
+    TcKindedTyCon _ kindArguments -> concatMap kindedTypeVariables kindArguments
+    TcTyConApp _ kindArguments arguments -> concatMap kindedTypeVariables kindArguments <> concatMap kindedTypeVariables arguments
+    TcFunTy argument result -> kindedTypeVariables argument <> kindedTypeVariables result
+    TcAppTy function argument -> kindedTypeVariables function <> kindedTypeVariables argument
+    TcForAllTy tyVar body -> tyVar : kindedTypeVariables (tvKind tyVar) <> kindedTypeVariables body
+    TcQualTy predicates body -> concatMap predicateVariables predicates <> kindedTypeVariables body
   where
-    predicateUniques predicate =
+    predicateVariables predicate =
       case predicate of
-        ClassPredApp _ classKindArguments arguments -> concatMap typeVariableUniques (classKindArguments <> arguments)
-        EqPred left right -> typeVariableUniques left <> typeVariableUniques right
-        IParamPred _ payload -> typeVariableUniques payload
-        IrredPred constraint -> typeVariableUniques constraint
+        ClassPredApp _ classKindArguments arguments -> concatMap kindedTypeVariables (classKindArguments <> arguments)
+        EqPred left right -> kindedTypeVariables left <> kindedTypeVariables right
+        IParamPred _ payload -> kindedTypeVariables payload
+        IrredPred constraint -> kindedTypeVariables constraint
         QuantifiedPred variables antecedents consequent ->
-          map tvUnique variables <> concatMap predicateUniques (consequent : antecedents)
+          variables <> concatMap predicateVariables (consequent : antecedents)
 
 -- | The head of a type application and its arguments. Each argument says
 -- whether it is a visible kind argument (@\@k@).

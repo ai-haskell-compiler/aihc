@@ -1,0 +1,33 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, FlexibleContexts, FlexibleInstances, KindSignatures, MultiParamTypeClasses, PolyKinds, RankNTypes, ScopedTypeVariables, GADTs, UndecidableInstances #-}
+  module Test where
+  import GHC.Types (Bool (..), Type)
+  data P (a :: k) = P
+  data Kind = Any | Star | Arrow
+  class R (a :: k) where
+    r :: P a -> Kind
+  instance R (a :: Type) where
+    r _ = Star
+  instance {-# OVERLAPPING #-} R (f :: j -> Type) where
+    r _ = Arrow
+  instance {-# OVERLAPPABLE #-} R (a :: k) where
+    r _ = Any
+  data T
+  data F (a :: Bool) = F
+  data All = All Kind Kind Kind Kind Kind Kind Kind
+  known :: P (a :: Type) -> Kind
+  known p = r p
+  class Holds (a :: k) where
+    held :: P a -> Kind
+  instance R a => Holds (a :: k) where
+    held p = r p
+  later :: Kind
+  later = (\p -> r p) (P :: P F)
+  result :: All
+  result = All (r (P :: P T)) (r (P :: P F)) (r (P :: P 'True)) (known (P :: P T)) (held (P :: P T)) (held (P :: P 'True)) later
+expression: result
+output: "All Star Arrow Any Star Star Any Arrow"
+status: pass
+reason: "R (a :: Type) and R (f :: j -> Type) are more specific than R (a :: k), although only the kinds of the variables differ. The general instance is last."

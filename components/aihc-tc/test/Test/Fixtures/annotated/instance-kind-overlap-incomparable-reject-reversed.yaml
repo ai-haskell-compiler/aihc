@@ -1,0 +1,20 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, FlexibleContexts, FlexibleInstances, KindSignatures, MultiParamTypeClasses, PolyKinds, RankNTypes, ScopedTypeVariables, GADTs, UndecidableInstances #-}
+  module Test where
+  import GHC.Types (Bool (..), Type)
+  data Q (a :: j) (b :: k) = Q
+  data Which = Both | First | Neither
+  class M (a :: j) (b :: k) where
+    m :: Q a b -> Which
+  instance {-# OVERLAPS #-} M (a :: Type) (b :: k) where
+    m _ = First
+  instance {-# OVERLAPS #-} M (a :: j) (b :: Type) where
+    m _ = Both
+  data T
+  bad :: Which
+  bad = m (Q :: Q T T)
+typechecks: [false]
+status: pass
+reason: "Each instance has a known kind where the other one has a kind variable, thus neither is more specific."

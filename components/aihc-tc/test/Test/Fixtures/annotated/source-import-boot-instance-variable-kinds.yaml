@@ -1,0 +1,93 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE FlexibleInstances, KindSignatures, PolyKinds #-}
+  module C where
+  data P (a :: k) = P
+  data Kind = Any | Arrow
+  class R (a :: k) where
+    r :: P a -> Kind
+- |
+  {-# LANGUAGE FlexibleInstances, KindSignatures, PolyKinds #-}
+  module A where
+  import GHC.Types (Type)
+  import C
+  import B
+  instance {-# OVERLAPPABLE #-} R (f :: k -> Type) where
+    r _ = Any
+  instance {-# OVERLAPPING #-} R (f :: Type -> Type) where
+    r _ = Arrow
+- |
+  {-# LANGUAGE FlexibleInstances, KindSignatures, PolyKinds #-}
+  module B where
+  import GHC.Types (Bool)
+  import C
+  import {-# SOURCE #-} A
+  data F a = F a
+  data G (a :: Bool) = G
+  arrow :: Kind
+  arrow = r (P :: P F)
+  any :: Kind
+  any = r (P :: P G)
+boots:
+- |
+  {-# LANGUAGE FlexibleInstances, KindSignatures, PolyKinds #-}
+  module A where
+  import GHC.Types (Type)
+  import C
+  instance {-# OVERLAPPING #-} R (f :: Type -> Type)
+  instance {-# OVERLAPPABLE #-} R (f :: k -> Type)
+annotated:
+- |-
+  {-# LANGUAGE FlexibleInstances, KindSignatures, PolyKinds #-}
+  module A where
+  import GHC.Types (Type)
+  import C
+  import B
+  instance {-# OVERLAPPABLE #-} R (f :: k -> Type) where
+  └─ $fRf$1 ∷ ∀ k f. () ⇒ R f
+    r _ = Any
+    │ └─ type: C.P f
+    └─ r ∷ P f → Kind
+  instance {-# OVERLAPPING #-} R (f :: Type -> Type) where
+  └─ $fRf ∷ ∀ f. () ⇒ R f
+    r _ = Arrow
+    │ └─ type: C.P f
+    └─ r ∷ P f → Kind
+- |-
+  {-# LANGUAGE FlexibleInstances, KindSignatures, PolyKinds #-}
+  module B where
+  import GHC.Types (Bool)
+  import C
+  import {-# SOURCE #-} A
+  data F a = F a
+       │     └─ type: ∀ a. a → F a
+       └─ type: Type → Type
+  data G (a :: Bool) = G
+       │               └─ type: ∀ a. G a
+       └─ type: GHC.Types.Bool → Type
+  arrow :: Kind
+  arrow = r (P :: P F)
+  │       │  └─ type: C.P F; type-args: Type → Type, F
+  │       └─ type: C.P F → C.Kind; type-args: Type → Type, F; evidence: $fRf @F
+  └─ type: C.Kind
+  any :: Kind
+  any = r (P :: P G)
+  │     │  └─ type: C.P G; type-args: Bool → Type, G
+  │     └─ type: C.P G → C.Kind; type-args: Bool → Type, G; evidence: $fRf$1 @Bool @G
+  └─ type: C.Kind
+- |-
+  {-# LANGUAGE FlexibleInstances, KindSignatures, PolyKinds #-}
+  module C where
+  data P (a :: k) = P
+       │            └─ type: ∀ k a. P a
+       └─ type: k → Type
+  data Kind = Any | Arrow
+       │      │     └─ type: Kind
+       │      └─ type: Kind
+       └─ type: Type
+  class R (a :: k) where
+  └─ class methods: r ∷ ∀ k a. (R a) ⇒ P a → Kind
+    r :: P a -> Kind
+status: pass
+reason: "The two instances differ only in the kind of a variable, and the boot file has them in the other order. Each instance keeps the dictionary name of its own boot instance, because the importer of the boot file uses that name."

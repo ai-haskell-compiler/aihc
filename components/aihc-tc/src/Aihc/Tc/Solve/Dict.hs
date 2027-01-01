@@ -22,6 +22,7 @@ module Aihc.Tc.Solve.Dict
     contextByInstance,
     classFieldTypes,
     matchInstanceKinds,
+    mostSpecificInstances,
     typeLitClassSort,
   )
 where
@@ -29,11 +30,11 @@ where
 import Aihc.Resolve (ResolutionNamespace (..), SourceLocation (..), fieldOnlyName, fieldSelectorName)
 import Aihc.Tc.Annotations (renderPred, renderTcType)
 import Aihc.Tc.Constraint
-import Aihc.Tc.Env (ClassInfo (..), DataConFieldInfo (..), DataConInfo (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), InstanceInfo (..), TyConFlavor (..), TyConInfo (..), classFieldTypes, superClassPred)
+import Aihc.Tc.Env (ClassInfo (..), DataConFieldInfo (..), DataConInfo (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), InstanceInfo (..), TyConFlavor (..), TyConInfo (..), classFieldTypes, instanceInfoKey, superClassPred)
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Evidence (CallSite (..), Coercion (..), EvTerm (..), TypeableKind (..), TypeableTyCon (..), applySubstCoercion, mkSym)
 import Aihc.Tc.Instantiate (Instantiation (..), instantiateWithArgs)
-import Aihc.Tc.Kind (bindKindMeta, kindMentionsMeta, refineKeptKindArguments, tcTypeKind, typeVariableUniques, unifyKinds, zonkKind)
+import Aihc.Tc.Kind (bindKindMeta, kindMentionsMeta, kindedTypeVariables, refineKeptKindArguments, tcTypeKind, unifyKinds, zonkKind)
 import Aihc.Tc.Match (matchInstanceHead, matchTypes, openHeadKinds)
 import Aihc.Tc.Monad (TcM, TcState (..), TcTables (..), abortTc, addRecursiveGroupBinding, bindEvidence, clearDepthLimitHits, clearFailedDicts, countDepthLimitHit, depthLimitHitsUsed, emitError, forgetReductionOverflow, hasReductionOverflow, freshEvVar, freshMetaTvOfKind, freshSkolemTv, freshUnique, getClassInstancesForArguments, getCycleBreakers, getDataFamilyInstances, getGivenPredicates, getInferredGroupGivens, getKinds, getRecursiveDictionaries, getRecursiveGroup, getTcState, getWiring, getsTables, implicitParamType, injectivityFuel, injectivityFuelUsed, isFailedDict, isMatchSkolem, isTermVisible, lookupClass, lookupClassByName, lookupDataType, lookupEvidence, lookupRecursiveGroup, lookupSolvedDict, lookupTermPackages, lookupTyConByIdentity, modifyTcState, recordFailedDict, recordReductionOverflow, recordSolvedDict, reductionOverflowed, setRecursiveGroup, sourceLocation, undeterminedTypeOfKind, wiredTyCon, wiredTyConIdentity, withCycleBreakers, withErrorTracking, withGivenPredicates, withRecursiveDictionary)
 import Aihc.Tc.Solve.Coercible (isCoercibleClass, solveCoercible, solveCoercibleFromGivens)
@@ -42,7 +43,7 @@ import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality)
 import Aihc.Tc.Solve.Family (irreduciblePred, isFamilyHeadedApplication, isTypeFamilyTyCon, normalizeFamilyPred, reclassifyIrreduciblePred, reducePredFamilies, reduceTypeFamilies)
 import Aihc.Tc.Solve.FunDep (improveFromGivens, improveFunDeps, improveSuperClassEqualities, superClassClosure)
 import Aihc.Tc.Solve.Injective (improveInjectivity)
-import Aihc.Tc.Solve.KindMatch (matchInstanceKinds, matchInstanceKindsWith, matchKinds)
+import Aihc.Tc.Solve.KindMatch (matchInstanceKinds, matchInstanceKindsWith, matchKinds, matchVariableKinds)
 import Aihc.Tc.Solve.NormalForm (containsType, familyApplications, givenNormalRules, normalForm, normalFormProof, reductionDepthLimit, rewriteGiven, rewriteWithRules, unfoldBreakers)
 import Aihc.Tc.Types
 import Aihc.Tc.Unify (unifyDeferring)
@@ -1053,21 +1054,22 @@ solveNormalizedDictWith kindContext hitsUsed visited givens ct
             rules <- MaybeT (pure found)
             forms <- MaybeT (normalForms rules args')
             normal <- traverse (\(arguments, coercions) -> (arguments,) <$> MaybeT (normalFormProof kindContext rules className args' arguments coercions)) forms
-            (arguments, candidates) <- MaybeT (instanceForNormalForm className args' normal)
+            (arguments, candidates) <- MaybeT (instanceForNormalForm (kindNormalForm kindContext rules) className args' normal)
             pure (kindNormalForm kindContext rules, arguments, candidates)
         _ -> pure Nothing
 
-    instanceForNormalForm className args' normal = do
+    instanceForNormalForm normalKind className args' normal = do
       let arguments = maybe args' fst normal
-      waiting <- filterM (fmap not . isMatchSkolem) (nubOrd (concatMap typeVariableUniques arguments))
+      waiting <- filterM (fmap not . isMatchSkolem . tvUnique) (List.nubBy sameTyVar (concatMap kindedTypeVariables arguments))
+      waitingMetas <- mapM (\variable -> (tvUnique variable,) <$> freshMetaTvOfKind (tvKind variable)) waiting
       families <- nubOrd . concat <$> mapM familyApplications arguments
-      waitingFamilies <- mapM (\family -> (\unique -> (family, TcMetaTv unique, Refl family)) <$> freshUnique) families
-      let open = applySubst (Map.fromList [(variable, TcMetaTv variable) | variable <- waiting]) . fst . rewriteWithRules kindContext waitingFamilies
+      waitingFamilies <- mapM (\family -> (\meta -> (family, meta, Refl family)) <$> (freshMetaTvOfKind =<< tcTypeKind family)) families
+      let open = applySubst (Map.fromList waitingMetas) . fst . rewriteWithRules kindContext waitingFamilies
       instances <- getClassInstancesForArguments className (map open arguments)
-      isFamily <- isTypeFamilyTyCon
-      pure $ case mostSpecificInstances isFamily (map open arguments) instances of
-        [] -> Nothing
-        _ -> Just (normal, mostSpecificInstances isFamily arguments instances)
+      later <- mostSpecificInstances (fmap open . normalKind) (map open arguments) instances
+      if null later
+        then pure Nothing
+        else Just . (normal,) <$> mostSpecificInstances normalKind arguments instances
 
     solveFromInstances className normalKind args' givens' = do
       waits <- waitsForGiven className args' givens'
@@ -1098,8 +1100,8 @@ solveNormalizedDictWith kindContext hitsUsed visited givens ct
 
     useInstances className normalKind args' givens' = do
       instances <- candidateInstances className args'
-      isFamily <- isTypeFamilyTyCon
-      result <- tryInstances normalKind (ctPred ct : visited) givens' className args' (mostSpecificInstances isFamily args' instances)
+      candidates <- mostSpecificInstances normalKind args' instances
+      result <- tryInstances normalKind (ctPred ct : visited) givens' className args' candidates
       case result of
         DictSolved -> pure DictSolved
         DictStuck _ -> do
@@ -1111,7 +1113,8 @@ solveNormalizedDictWith kindContext hitsUsed visited givens ct
             then pure (DictStuck ct)
             else do
               refinedInstances <- candidateInstances className refined
-              tryInstances normalKind (ctPred ct : visited) givens' className refined (mostSpecificInstances isFamily refined refinedInstances)
+              refinedCandidates <- mostSpecificInstances normalKind refined refinedInstances
+              tryInstances normalKind (ctPred ct : visited) givens' className refined refinedCandidates
 
     -- A @KnownNat@, @KnownSymbol@, or @KnownChar@ constraint is solved when
     -- its argument is a literal of the matching sort. The dictionary carries
@@ -1502,30 +1505,79 @@ candidateInstances className arguments = getClassInstancesForArguments className
 -- As in GHC, an incoherent instance does not cause a wait. An incoherent
 -- candidate is correct immediately, and an incoherent instance that can
 -- match later does not stop another candidate.
-mostSpecificInstances :: (TyCon -> Bool) -> [TcType] -> [InstanceInfo] -> [InstanceInfo]
-mostSpecificInstances isFamily args instances =
-  [ candidate
-  | candidate <- candidates,
-    not (any (`moreSpecificThan` candidate) candidates),
-    iiIncoherent candidate
-      || not (any (\other -> not (iiIncoherent other) && other `moreSpecificThan` candidate && couldMatchLater isFamily (iiHead other) args) others)
-  ]
+--
+-- The kinds of the variables are part of a head. With @R (a :: Type)@ and
+-- the overlappable @R (a :: k)@, the first instance is more specific. The
+-- head types alone do not show this, because each of the two heads matches
+-- the other one. The first argument gives the normal form of a kind of the
+-- wanted.
+--
+-- The order of the instances depends on the modules, so it must not select
+-- the instance. If two candidates are left and none of them is more
+-- specific, there is no result, as in GHC. Only the choice between
+-- incoherent instances is free. An exception is one instance that two
+-- modules declare, see 'firstOfOneHead'.
+mostSpecificInstances :: (TcType -> TcM TcType) -> [TcType] -> [InstanceInfo] -> TcM [InstanceInfo]
+mostSpecificInstances normalKind args instances = do
+  isFamily <- isTypeFamilyTyCon
+  let (matching, others) = partition (\instanceInfo -> isJust (matchInstanceHead (iiHead instanceInfo) args)) instances
+      -- The heads without the kinds of their variables are a quick test.
+      canBlock candidate other = not (iiIncoherent other) && isJust (matchTypes (iiHead candidate) (iiHead other)) && couldMatchLater isFamily (iiHead other) args
+      blocks candidate other
+        | canBlock candidate other = (other `moreSpecificThan` candidate) `andM` kindsCouldMatchLater isFamily normalKind (iiHead other) args
+        | otherwise = pure False
+  case matching of
+    [] -> pure []
+    -- The caller matches the kinds of the only candidate.
+    [candidate] | iiIncoherent candidate || not (any (canBlock candidate) others) -> pure matching
+    _ -> do
+      kinded <- mapM (\candidate -> (candidate,) <$> matchKindsOf candidate) matching
+      -- An open kind meta of the wanted can match two instances at
+      -- different kinds, as @C ('Nothing \@m)@ matches @C ('Nothing
+      -- \@Type)@ and @C ('Nothing \@Bool)@. The order of the instances must
+      -- not select the kind. Thus an open kind settles only when one
+      -- candidate matches. Else only the exact matches are candidates.
+      let candidates = case [(candidate, metas) | (candidate, Just metas) <- kinded] of
+            [(candidate, _)] -> [candidate]
+            open -> [candidate | (candidate, []) <- open, isJust (matchTypes (iiHead candidate) args)]
+          isCandidate instanceInfo = any ((== instanceInfoKey instanceInfo) . instanceInfoKey) candidates
+          rest = filter (not . isCandidate) matching <> others
+      best <- filterM (\candidate -> not <$> anyM (`moreSpecificThan` candidate) candidates) candidates
+      ready <- filterM (\candidate -> if iiIncoherent candidate then pure True else not <$> anyM (blocks candidate) rest) best
+      case partition iiIncoherent ready of
+        (incoherent, []) -> pure incoherent
+        (_, [candidate]) -> pure [candidate]
+        (_, tied) -> firstOfOneHead tied
   where
-    (openCandidates, openOthers) = partition (\instanceInfo -> isJust (matchInstanceHead (iiHead instanceInfo) args)) instances
-    -- An open kind meta of the wanted can match the heads of two
-    -- instances at different kinds, as @C ('Nothing \@m)@ matches @C
-    -- ('Nothing \@Type)@ and @C ('Nothing \@Bool)@. The order of the
-    -- instances must not select the kind. Thus an open kind settles only
-    -- when one candidate matches. Else only the exact matches are
-    -- candidates.
-    (candidates, others) = case openCandidates of
-      [_] -> (openCandidates, openOthers)
-      _ ->
-        let (exact, inexact) = partition (\instanceInfo -> isJust (matchTypes (iiHead instanceInfo) args)) openCandidates
-         in (exact, inexact <> openOthers)
-    moreSpecificThan specific general =
-      isJust (matchTypes (iiHead general) (iiHead specific))
-        && isNothing (matchTypes (iiHead specific) (iiHead general))
+    -- A unit sees the instances of all the units below it, also of modules
+    -- that no import reaches. Two modules can thus declare one instance. The
+    -- order of such instances is the order of their modules. Two instances
+    -- of one module are an error, if the heads have no arrow. An arrow does
+    -- not keep its multiplicity, thus @C (->)@ and @C (FUN 'One)@ have one
+    -- head here, and they are not duplicates.
+    firstOfOneHead [] = pure []
+    firstOfOneHead tied@(candidate : duplicates) = do
+      oneHead <- not <$> anyM (fmap not . sameHeadAs candidate) duplicates
+      pure [candidate | oneHead, let origins = map iiDictOrigin tied, length (nubOrd origins) == length origins || any mentionsArrow (iiHead candidate)]
+    mentionsArrow ty =
+      case ty of
+        TcArrowTy -> True
+        TcFunTy {} -> True
+        TcAppTy function argument -> mentionsArrow function || mentionsArrow argument
+        TcTyConApp _ _ arguments -> any mentionsArrow arguments
+        _ -> False
+    sameHeadAs left right = (left `matchesHeadOf` right) `andM` (right `matchesHeadOf` left)
+    matchKindsOf instanceInfo =
+      case matchInstanceHead (iiHead instanceInfo) args of
+        Nothing -> pure Nothing
+        Just substitution -> fmap snd <$> matchVariableKinds normalKind (iiTyVars instanceInfo) substitution
+    moreSpecificThan specific general = (general `matchesHeadOf` specific) `andM` (not <$> specific `matchesHeadOf` general)
+    matchesHeadOf general specific =
+      case matchTypes (iiHead general) (iiHead specific) of
+        Nothing -> pure False
+        Just substitution -> isJust <$> matchVariableKinds pure (iiTyVars general) substitution
+    andM first second = first >>= \result -> if result then second else pure False
+    anyM test = foldr (\item next -> test item >>= \result -> if result then pure True else next) (pure False)
 
 -- | Whether instance head types can match the wanted types after the meta
 -- variables of the wanted types get types. A rigid type variable of the
@@ -1533,23 +1585,42 @@ mostSpecificInstances isFamily args instances =
 -- type. A pattern variable that occurs two times must bind types that can
 -- become equal.
 couldMatchLater :: (TyCon -> Bool) -> [TcType] -> [TcType] -> Bool
-couldMatchLater isFamily patterns targets
-  | length patterns /= length targets = False
-  | otherwise =
-      case concat <$> zipWithM bindings patterns targets of
-        Nothing -> False
-        Just bound ->
-          and
-            [ canBecomeEqual left right
-            | values <- Map.elems (Map.fromListWith (<>) [(tvUnique variable, [target]) | (variable, target) <- bound]),
-              (left, right) <- zip values (drop 1 values)
-            ]
+couldMatchLater isFamily patterns targets = maybe False (consistentLater isFamily) (openParts isFamily patterns targets)
+
+-- | Whether the kinds of the variables of an instance head permit the match
+-- that 'couldMatchLater' finds for the types. The kind of a type of the
+-- wanted must be able to become the kind of the pattern in its place. Thus
+-- @R (a :: Type)@ cannot match the wanted @R t0@ later if @t0@ has the kind
+-- @Type -> Type@.
+kindsCouldMatchLater :: (TyCon -> Bool) -> (TcType -> TcM TcType) -> [TcType] -> [TcType] -> TcM Bool
+kindsCouldMatchLater isFamily normalKind patterns targets =
+  case openParts isFamily patterns targets of
+    Nothing -> pure False
+    Just parts -> go parts parts
+  where
+    -- The kind of a variable can have variables, and they have kinds too.
+    go bound [] = pure (consistentLater isFamily bound)
+    go bound parts = do
+      patternKinds <- mapM (tcTypeKind . fst) parts
+      targetKinds <- mapM ((tcTypeKind >=> normalKind) . snd) parts
+      case openParts isFamily patternKinds targetKinds of
+        Nothing -> pure False
+        Just kindParts -> go (bound <> kindParts) kindParts
+
+-- | The parts of the patterns that the wanted types leave open, each with the
+-- wanted type in its place: the pattern variables, and each pattern for a
+-- meta variable or a type family application. The result is 'Nothing' if the
+-- patterns cannot match.
+openParts :: (TyCon -> Bool) -> [TcType] -> [TcType] -> Maybe [(TcType, TcType)]
+openParts isFamily patterns targets
+  | length patterns /= length targets = Nothing
+  | otherwise = concat <$> zipWithM bindings patterns targets
   where
     bindings patternType target =
       case (patternType, target) of
-        (TcTyVar variable, _) -> Just [(variable, target)]
-        (_, TcMetaTv _) -> Just []
-        (_, TcTyConApp tyCon _ _) | isFamily tyCon -> Just []
+        (TcTyVar _, _) -> Just [(patternType, target)]
+        (_, TcMetaTv _) -> Just [(patternType, target)]
+        (_, TcTyConApp tyCon _ _) | isFamily tyCon -> Just [(patternType, target)]
         (TcTyConApp tyCon kindArguments arguments, TcTyConApp targetTyCon targetKindArguments targetArguments)
           | not (isKindedTyCon patternType || isKindedTyCon target),
             tyCon == targetTyCon && length arguments == length targetArguments ->
@@ -1563,6 +1634,16 @@ couldMatchLater isFamily patterns targets
         _
           | isJust (matchTypes [patternType] [target]) -> Just []
           | otherwise -> Nothing
+
+-- | Whether each pattern variable can have one type for all its places.
+consistentLater :: (TyCon -> Bool) -> [(TcType, TcType)] -> Bool
+consistentLater isFamily parts =
+  and
+    [ canBecomeEqual left right
+    | values <- Map.elems (Map.fromListWith (<>) [(tvUnique variable, [target]) | (TcTyVar variable, target) <- parts]),
+      (left, right) <- zip values (drop 1 values)
+    ]
+  where
     canBecomeEqual left right =
       case (left, right) of
         (TcMetaTv _, _) -> True
@@ -2151,7 +2232,7 @@ reduceByInstance matchable callerGivens ct =
             _ -> pure Nothing
 
     matchNormal normalKind className args variable = do
-      selected <- selectInstance className args
+      selected <- selectInstance normalKind className args
       case selected of
         Just instanceInfo -> do
           matched <- case matchInstanceHead (iiHead instanceInfo) args of
@@ -2186,8 +2267,8 @@ reduceByInstance matchable callerGivens ct =
 -- wanted gets no evidence. 'Nothing' if 'reduceByInstance' must wait too.
 contextByInstance :: Ct -> TcM (Maybe [Ct])
 contextByInstance ct =
-  withNormalArguments WaitForGivens [] ct $ \_ className _ arguments _ -> do
-    selected <- selectInstance className arguments
+  withNormalArguments WaitForGivens [] ct $ \normalKind className _ arguments _ -> do
+    selected <- selectInstance normalKind className arguments
     -- A cycle breaker is not a type variable that can get a default.
     written <- mapM (unfoldBreakers []) arguments
     pure $ do
@@ -2197,11 +2278,10 @@ contextByInstance ct =
 
 -- | The single instance for arguments in normal form, if no other instance
 -- can match later in its place.
-selectInstance :: TyCon -> [TcType] -> TcM (Maybe InstanceInfo)
-selectInstance className arguments = do
-  instances <- candidateInstances className arguments
-  isFamily <- isTypeFamilyTyCon
-  pure $ case mostSpecificInstances isFamily arguments instances of
+selectInstance :: (TcType -> TcM TcType) -> TyCon -> [TcType] -> TcM (Maybe InstanceInfo)
+selectInstance normalKind className arguments = do
+  selected <- mostSpecificInstances normalKind arguments =<< candidateInstances className arguments
+  pure $ case selected of
     [instanceInfo] -> Just instanceInfo
     _ -> Nothing
 

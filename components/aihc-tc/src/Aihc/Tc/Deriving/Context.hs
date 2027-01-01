@@ -46,12 +46,12 @@ import Aihc.Tc.Constraint (CtOrigin (..))
 import Aihc.Tc.Deriving.Functorial (FieldUse, FunctionFields, fieldUse, fieldUseObligations, splitLastArgument)
 import Aihc.Tc.Deriving.References (DerivingReferences (..), StockClassLocation (..), UnliftedFieldReferences (..), referenceIdentity)
 import Aihc.Tc.Deriving.StockClass (StockMethods (..), StockObligations (..), generatesStockMethods, stockClassMethodsOf, stockClassObligationsOf)
-import Aihc.Tc.Env (AssociatedTypeInfo (..), ClassInfo (..), DataConFieldInfo (..), DataConInfo (..), DataTypeInfo (..), InstanceEnv, InstanceInfo (..), TyConFlavor (..), TypeFamilyInstanceInfo (..), instanceEnvForClassArguments)
+import Aihc.Tc.Env (AssociatedTypeInfo (..), ClassInfo (..), DataConFieldInfo (..), DataConInfo (..), DataTypeInfo (..), InstanceEnv, InstanceInfo (..), TyConFlavor (..), TypeFamilyInstanceInfo (..), instanceEnvForClassArguments, instanceInfoKey)
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve (SolveResult (..), solveConstraints)
-import Aihc.Tc.Solve.Dict (matchInstanceKinds, reductionOverflowError, typeLitClassSort)
+import Aihc.Tc.Solve.Dict (matchInstanceKinds, mostSpecificInstances, reductionOverflowError, typeLitClassSort)
 import Aihc.Tc.Solve.Family (reclassifyIrreduciblePred, reducePredFamilies)
 import Aihc.Tc.Solve.FunDep (improveFunDeps)
 import Aihc.Tc.Solve.InertSet (InertSet (..))
@@ -708,22 +708,28 @@ determineSignatureVariables environment owner = go
         then Just substitution
         else Nothing
 
+-- | A plan as an instance. The index makes a name for its dictionary, which
+-- only exists in the search of contexts.
+planInstance :: Int -> [Pred] -> TcDerivingPlan -> InstanceInfo
+planInstance index context plan =
+  InstanceInfo
+    { iiClass = tcDerivingClassTyCon plan,
+      iiDictName = "$fDerivingTrial" <> T.pack (show index),
+      iiDictOrigin = TcModuleIdentity "" "",
+      iiDictType = foldr TcForAllTy (TcQualTy context (TcTyCon (tcDerivingClassTyCon plan) (tcDerivingHeadTypes plan))) (tcDerivingTyVars plan),
+      iiTyVars = tcDerivingTyVars plan,
+      iiContext = context,
+      iiHead = tcDerivingHeadTypes plan,
+      iiHeadSynonyms = [],
+      iiIncoherent = False
+    }
+
 -- | The other plans of the batch whose context is known, as instances with
 -- that context. The names of their dictionaries only exist in the check.
 batchInstances :: DerivingEnv -> TcDerivingPlan -> [InstanceInfo]
 batchInstances environment owner =
-  [ InstanceInfo
-      { iiClass = tcDerivingClassTyCon plan,
-        iiDictName = "$fDerivingTrial" <> T.pack (show index),
-        iiDictOrigin = TcModuleIdentity "" "",
-        iiDictType = foldr TcForAllTy (TcQualTy context (TcTyCon (tcDerivingClassTyCon plan) (tcDerivingHeadTypes plan))) (tcDerivingTyVars plan),
-        iiTyVars = tcDerivingTyVars plan,
-        iiContext = context,
-        iiHead = tcDerivingHeadTypes plan,
-        iiHeadSynonyms = [],
-        iiIncoherent = False
-      }
-  | (index, plan) <- zip [0 :: Int ..] (concatMap snd (MonoidMap.toList (derivingEnvPlans environment))),
+  [ planInstance index context plan
+  | (index, plan) <- zip [0 ..] (concatMap snd (MonoidMap.toList (derivingEnvPlans environment))),
     planKey plan /= planKey owner,
     Right context <- [knownContext plan]
   ]
@@ -832,8 +838,9 @@ simplifyReducedPredicate wiring kinds environment owner predicate
           pure (Left (TooDeep predicate))
         else do
           hitsBefore <- lift getDepthLimitHits
-          existing <- lift (mapM withInstanceKinds matchingExisting)
-          matched <- firstSuccessful (map simplifyExisting (concat existing) <> map simplifyDerived matchingDerived)
+          -- An instance and a plan compete as two instances do.
+          selected <- lift (mostSpecificInstances pure (predArguments predicate) (existing <> map fst derived))
+          matched <- firstSuccessful (map simplifySelected selected)
           hitsAfter <- lift getDepthLimitHits
           -- Where the depth limit stopped a part of the search, a shorter
           -- path to the predicate can have another result. Thus the
@@ -861,23 +868,29 @@ simplifyReducedPredicate wiring kinds environment owner predicate
     deeper = environment {derivingEnvDepth = derivingEnvDepth environment + 1}
     -- Only a class predicate has instances and deriving plans.
     classKeys = [tyConKey classTyCon | ClassPred classTyCon _ <- [predicate]]
-    matchingExisting =
-      [ (instanceInfo, substitution)
+    existing =
+      [ instanceInfo
       | ClassPred classTyCon _ <- [predicate],
-        instanceInfo <- instanceEnvForClassArguments classTyCon (predArguments predicate) (derivingEnvInstances environment),
-        Just substitution <- [matchTypes (iiHead instanceInfo) (predArguments predicate)]
+        instanceInfo <- instanceEnvForClassArguments classTyCon (predArguments predicate) (derivingEnvInstances environment)
       ]
-    matchingDerived =
-      [ (candidate, substitution)
+    derived =
+      [ (planInstance index [] candidate, candidate)
       | classKey <- classKeys,
-        candidate <- MonoidMap.get classKey (derivingEnvPlans environment),
-        Just substitution <- [matchTypes (tcDerivingHeadTypes candidate) (predArguments predicate)]
+        (index, candidate) <- zip [0 ..] (MonoidMap.get classKey (derivingEnvPlans environment))
       ]
-    -- The head match binds only type variables. The kinds of the matched
-    -- types bind the implicit kind variables of the instance, such as @k@
-    -- in @instance (Typeable k, Typeable (a :: k)) => Data (Fixed a)@.
-    withInstanceKinds (instanceInfo, substitution) =
-      maybe [] (\kinded -> [(instanceInfo, kinded)]) <$> matchInstanceKinds (iiTyVars instanceInfo) substitution
+    simplifySelected instanceInfo =
+      case matchTypes (iiHead instanceInfo) (predArguments predicate) of
+        Nothing -> pure (Left (NoInstance predicate))
+        Just headBindings -> do
+          -- The head match binds only type variables. The kinds of the
+          -- matched types bind the implicit kind variables of the
+          -- instance, such as @k@ in @instance (Typeable k, Typeable (a ::
+          -- k)) => Data (Fixed a)@.
+          kinded <- lift (matchInstanceKinds (iiTyVars instanceInfo) headBindings)
+          case (kinded, lookup (instanceInfoKey instanceInfo) [(instanceInfoKey planned, candidate) | (planned, candidate) <- derived]) of
+            (Nothing, _) -> pure (Left (NoInstance predicate))
+            (Just substitution, Just candidate) -> simplifyDerived (candidate, substitution)
+            (Just substitution, Nothing) -> simplifyExisting (instanceInfo, substitution)
     simplifyExisting (instanceInfo, substitution) = do
       context <- lift (improveContextVariables instanceInfo substitution)
       simplifyPredicates kinds (visiting guardedEnvironment) owner context

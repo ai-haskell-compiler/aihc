@@ -1,0 +1,50 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, FlexibleContexts, FlexibleInstances, KindSignatures, MultiParamTypeClasses, PolyKinds, RankNTypes, ScopedTypeVariables, GADTs, UndecidableInstances #-}
+  module C where
+  import GHC.Types (Bool (..), Type)
+  data P (a :: k) = P
+  data Kind = Any | Star | Arrow
+  class R (a :: k) where
+    r :: P a -> Kind
+- |
+  {-# LANGUAGE DataKinds, FlexibleContexts, FlexibleInstances, KindSignatures, MultiParamTypeClasses, PolyKinds, RankNTypes, ScopedTypeVariables, GADTs, UndecidableInstances #-}
+  module A where
+  import GHC.Types (Bool (..), Type)
+  import C
+  instance {-# OVERLAPPING #-} R (f :: j -> Type) where
+    r _ = Arrow
+  instance R (a :: Type) where
+    r _ = Star
+- |
+  {-# LANGUAGE DataKinds, FlexibleContexts, FlexibleInstances, KindSignatures, MultiParamTypeClasses, PolyKinds, RankNTypes, ScopedTypeVariables, GADTs, UndecidableInstances #-}
+  module B where
+  import GHC.Types (Bool (..), Type)
+  import C
+  instance {-# OVERLAPPABLE #-} R (a :: k) where
+    r _ = Any
+- |
+  {-# LANGUAGE DataKinds, FlexibleContexts, FlexibleInstances, KindSignatures, MultiParamTypeClasses, PolyKinds, RankNTypes, ScopedTypeVariables, GADTs, UndecidableInstances #-}
+  module Test where
+  import GHC.Types (Bool (..), Type)
+  import C
+  import A
+  import B
+  data T
+  data F (a :: Bool) = F
+  data All = All Kind Kind Kind Kind Kind Kind Kind
+  known :: P (a :: Type) -> Kind
+  known p = r p
+  class Holds (a :: k) where
+    held :: P a -> Kind
+  instance R a => Holds (a :: k) where
+    held p = r p
+  later :: Kind
+  later = (\p -> r p) (P :: P F)
+  result :: All
+  result = All (r (P :: P T)) (r (P :: P F)) (r (P :: P 'True)) (known (P :: P T)) (held (P :: P T)) (held (P :: P 'True)) later
+expression: result
+output: "All Star Arrow Any Star Star Any Arrow"
+status: pass
+reason: "The kinds of the variables select an imported instance. The module of the general instance is last."
