@@ -107,7 +107,6 @@ module Aihc.Resolve
 
     -- * Names in the scope of a module
     moduleTopLevelName,
-    moduleGroupNames,
     resolveSpliceBodies,
     spliceBodyImports,
     spliceBodyUses,
@@ -402,31 +401,15 @@ withoutBootBodies unit =
 -- one time, for all the names.
 moduleTopLevelName :: Builtins -> ModuleExports -> ModuleUnit -> ResolutionNamespace -> Name -> Maybe GlobalName
 moduleTopLevelName wired exports unit =
-  scopeTopLevelName (moduleScope wired package exports (moduleUnitExtensions unit) modu)
+  \namespace name ->
+    case resolve namespace scope name of
+      Found (EntityGlobal global) -> Just global
+      _ -> Nothing
   where
     package = moduleUnitPackage unit
     modu = moduleUnitAst unit
-
--- | The number of declarations in each declaration group of a module, with
--- the top-level entity of a name in the scope of that group. The last group
--- has the scope of the module. See 'moduleTopLevelName' and
--- 'moduleUnitGroupStarts'.
-moduleGroupNames :: Builtins -> ModuleExports -> ModuleUnit -> [(Int, ResolutionNamespace -> Name -> Maybe GlobalName)]
-moduleGroupNames wired exports unit =
-  zip sizes (map scopeTopLevelName (map fst (moduleGroupScopes wired scopes (groupEnds sizes)) <> [fst (moduleScopeWithTopLevel wired scopes)]))
-  where
-    modu = moduleUnitAst unit
-    scopes = moduleScopes (moduleUnitPackage unit) exports (moduleUnitExtensions unit) modu
-    sizes = declarationGroupSizes (moduleUnitGroupStarts unit) (length (moduleDecls modu))
-
--- | The top-level entity of a name in a scope.
-scopeTopLevelName :: Scope -> ResolutionNamespace -> Name -> Maybe GlobalName
-scopeTopLevelName scope namespace name =
-  case resolve scope name of
-    Found (EntityGlobal global) -> Just global
-    _ -> Nothing
-  where
-    resolve =
+    scope = moduleScope wired package exports (moduleUnitExtensions unit) modu
+    resolve namespace =
       case namespace of
         ResolutionNamespaceType -> resolveTypeName
         _ -> resolveTermName
@@ -512,7 +495,7 @@ resolveModule findWarnings quoteExpansion wired package exports extensions splic
       -- its scope. The last group sees all the declarations.
       groupSizes = declarationGroupSizes groupStarts (length (moduleDecls modu))
       groupScopes =
-        zip groupSizes (moduleGroupScopes wired scopes (groupEnds groupSizes) <> [(scope, topLevelScope)])
+        zip groupSizes (moduleGroupScopes wired scopes (init (drop 1 (scanl (+) 0 groupSizes))) <> [(scope, topLevelScope)])
       info =
         (moduleInfo wired extensions modu)
           { moduleInfoWarnings = findWarnings,
@@ -3005,11 +2988,6 @@ declarationGroupSizes starts total =
   zipWith (-) (inner <> [total]) (0 : inner)
   where
     inner = Set.toAscList (Set.fromList [start | start <- starts, start > 0, start < total])
-
--- | The number of declarations up to the end of each group, without the
--- last group.
-groupEnds :: [Int] -> [Int]
-groupEnds sizes = init (drop 1 (scanl (+) 0 sizes))
 
 resolveBoundDecls :: Map.Map Text Entity -> Map.Map Text Binders -> [Decl] -> ResolveM [R.Decl]
 resolveBoundDecls binderTargets signatureScopes decls =

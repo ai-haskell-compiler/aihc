@@ -1132,10 +1132,11 @@ test_flattenOwnModule getStore =
     assertBool ("the type Unit of the package is not the unit type:\n" <> T.unpack typed) ("Unit) :: Flat.Maker.Unit)" `T.isInfixOf` typed)
     assertEqual "the result with a type variable" ["pass = ((\\ value_1 -> value_1))"] (filter ("pass =" `T.isPrefixOf`) (T.lines typed))
     groups <- TIO.readFile (output </> "Groups.hs")
+    let qualified = filter ("Flat." `T.isInfixOf`) (filter (not . T.isPrefixOf "import ") (T.lines groups))
     assertEqual
-      "the names of the Prelude above the splice"
-      ["above = Flat.Prelude.False", "local id = id", "imported = Flat.Prelude.id", "promoted :: Flag 'Flat.Prelude.True"]
-      (filter (\line -> any (`T.isPrefixOf` line) ["above =", "local id", "imported =", "promoted ::"]) (T.lines groups))
+      "the names that get their module"
+      ["above = Flat.Prelude.False", "imported = Flat.Prelude.id", "promoted :: Flag 'Flat.Prelude.True", "updated field record = record {Flat.Maker.field = field}"]
+      qualified
 
 -- | With @--unsafe-disable-th-sandbox=program@, a build runs the splices
 -- of the executable @program@ in a native program for the host, not in the
