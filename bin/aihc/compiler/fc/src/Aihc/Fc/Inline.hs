@@ -53,20 +53,22 @@ import Aihc.Fc.TypeOf (TypeEnv, evaluateTypeEnv, typeEnvFromProgram, unionTypeEn
 import Aihc.Fc.Views (castedSpine, collectSpine, exprMentionsAny, exprValueNames, functionArity, isConstructorName, maxLocalUnique)
 import Aihc.Resolve (PackageId)
 import Aihc.Util.Occurrences qualified as Occurrences
-import Aihc.Util.Parallel (parallelMap)
-import Control.DeepSeq (NFData (..))
-import Control.Monad (mfilter)
+import Aihc.Util.Parallel (evaluateInOrder, parallelMap)
+import Control.DeepSeq (NFData (..), force)
+import Control.Monad (guard, mfilter)
 import Control.Monad.Trans.State.Strict (State, runState)
 import Data.Foldable (fold)
 import Data.Graph (SCC (..), flattenSCC, stronglyConnComp)
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
+import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, listToMaybe, mapMaybe)
 import Data.Monoid (Sum (..))
 import Data.MonoidMap (MonoidMap)
 import Data.MonoidMap qualified as MonoidMap
+import Data.Ord (Down (..))
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -578,7 +580,38 @@ data Inliner = Inliner
     -- | The size and guidance of each unfolding.
     inUnfoldingGuidance :: !(Map Name Guidance),
     -- | The values each unfolding references.
-    inUnfoldingRefs :: !(MonoidMap Name (Set Name))
+    inUnfoldingRefs :: !(MonoidMap Name (Set Name)),
+    -- | The part that holds the results of each value of the lower levels.
+    -- Only 'inlineRound' fills the map. The entries are lazy, see 'Part'.
+    inParts :: !(Map Name Part)
+  }
+
+-- | The results of some values of one level of 'inlineRound'. The walks of
+-- the higher levels read them.
+--
+-- A part is a lazy value that one thread evaluates. Another thread that
+-- reads the part waits for that thread. An evaluated part has no lazy data
+-- in it: the evaluation of shared lazy data is costly.
+data Part = Part
+  { -- | The decision of each value of the part.
+    partDecisions :: ![(Name, Decision)],
+    -- | The values of the part that are not in the state of the start of
+    -- the round.
+    partStates :: !(Map Name ValueState),
+    -- | The arities that are not the arities of the start of the round.
+    partArities :: !(Map Name Int)
+  }
+
+-- | What the walk of a value reads of another value: its body and the data
+-- of its body at the start of the level of the walk.
+data ValueState = ValueState
+  { stateBody :: Expr,
+    stateVersion :: Int,
+    stateGuidance :: Guidance,
+    stateReferences :: Set Name,
+    stateUses :: MonoidMap Name (Sum Int),
+    -- | A unique above each unique that the round put in the body.
+    stateSupply :: Int
   }
 
 initialInliner :: InlineConfig -> TypeEnv -> Offers -> [Decl] -> Map Name Expr -> Int -> Inliner
@@ -626,7 +659,8 @@ initialInliner config env offers decls givenUnfoldings supply =
       inMissed = mempty,
       inUnfoldings = unfoldings,
       inUnfoldingGuidance = Map.map (candidateGuidance env arities) unfoldings,
-      inUnfoldingRefs = unfoldingRefs
+      inUnfoldingRefs = unfoldingRefs,
+      inParts = Map.empty
     }
   where
     -- An unfolding that names its own value would copy a call of the
@@ -772,14 +806,20 @@ runRounds config rounds st
 -- The values go in the order of their level in the call graph: a value
 -- that calls no other value of the round has level zero, and each other
 -- value has a level one above the highest level of its callees. Only the
--- members of a recursive group call a value of the same level. The walks
--- of one level run in parallel against the state at the start of the
--- level, and the results then go into the state in the order of the
--- level. Thus a walk does not see the changes that the other values of
--- its level make, also not those of the other members of its recursive
--- group. The result does not depend on the number of threads.
+-- members of a recursive group call a value of the same level. The walk of
+-- a value reads the state at the start of its level. Thus a walk does not
+-- see the changes that the other values of its level make, also not those
+-- of the other members of its recursive group. The result does not depend
+-- on the number of threads.
+--
+-- The walks run in parallel, and a walk does not wait for a complete
+-- level. Each level has a number of parts, and a thread evaluates one part
+-- at a time. The state of a level names the parts of the lower levels, and
+-- a walk waits only for the parts of the values that it reads. With a wait
+-- for each complete level, one large body held all the threads.
 inlineRound :: InlineConfig -> Inliner -> Inliner
-inlineRound config st0 = shared `seq` List.foldl' level st0 levels
+inlineRound config st0 =
+  shared `seq` evaluateInOrder (map snd (List.sortOn (Down . fst) parts)) `seq` List.foldl' (\current (name, decision) -> applyDecision config current name decision) st0 (concatMap (partDecisions . snd) parts)
   where
     -- The walks of a level share the facts of the round. They are
     -- evaluated first, so that no two threads evaluate the same fact.
@@ -806,25 +846,41 @@ inlineRound config st0 = shared `seq` List.foldl' level st0 levels
       map (map snd) $
         List.groupBy (\left right -> fst left == fst right) $
           List.sortOn fst [(levelOf Map.! head (flattenSCC scc), scc) | scc <- sccs]
-    -- The walks of each value of a level run against the state at the
-    -- start of the level. A recursive group can hold one large body for
-    -- each member, so its members also walk in parallel.
-    --
-    -- A thread decides each visit, and it walks the body and counts the
-    -- data of the new body too. The main thread only puts the decisions
-    -- into the state, in the order of the level. Thus a decision to keep
-    -- a body by its stable visit also uses the state at the start of the
-    -- level.
+    -- The length of the longest chain of users of each value. A long chain
+    -- of walks must not start late. Thus the parts whose values have the
+    -- longest chains go first. A value has a longer chain than each of its
+    -- users, so it goes before them.
+    chainOf = List.foldl' extendChains Map.empty (reverse (concat levels))
+    extendChains chains scc =
+      let names = flattenSCC scc
+          chain = maximum (0 : [Map.findWithDefault 0 name chains | name <- names])
+          extendCallees current name = Set.foldl' (\inner callee -> Map.insertWith max callee (chain + 1) inner) current (copyReferences st0 name)
+       in List.foldl' (\current name -> Map.insert name chain current) (List.foldl' extendCallees chains names) names
+    -- The parts of all levels, in the order of the levels, each with its
+    -- longest chain. This thread evaluates the states of the levels, so that
+    -- the other threads share no lazy data other than the parts.
+    parts = concat (reverse (snd (List.foldl' (\(st, done) group -> let (next, new) = level st group in next `seq` (next, new : done)) (st0, []) levels)))
     level st group =
-      let names = filter walked (concatMap flattenSCC group)
+      let names = force (partsOf (List.sortOn (\name -> Down (chainOf Map.! name)) (concatMap flattenSCC group)))
+          cycles = [members | CyclicSCC members <- group]
+          inCycle = Set.fromList (concat cycles)
+          -- The state for the walks of the level. The guidance of a member
+          -- of a recursive group can change with the lower levels, and the
+          -- other members read it.
+          current = withParts [(members, cyclePart st members (const DecisionNone)) | members <- cycles] st
           -- The arities for a walk that can copy an offered body. The
           -- arities of the program change in each level. The union does
           -- work only for the values of the program.
           offerArities
             | usesOffers = Map.union (inBodyArities st) (offersArities (inOffers st))
             | otherwise = inBodyArities st
-          decisions = offerArities `seq` parallelMap (decideValue config known knownVersions knownNames diverging blocked reducing inTemplates offerArities st) names
-       in List.foldl' (\current (name, decision) -> applyDecision config current name decision) st (zip names decisions)
+          decide name
+            | walked name = decideValue config known knownVersions knownNames diverging blocked reducing inTemplates offerArities current name
+            | otherwise = DecisionNone
+          new = current `seq` offerArities `seq` inCycle `seq` [(part, valuesPart st inCycle decide part) | part <- names]
+          decisionOf name = fromMaybe DecisionNone (listToMaybe [decision | (part, results) <- new, name `elem` part, Just decision <- [List.lookup name (partDecisions results)]])
+          next = withParts [(members, cyclePart st members decisionOf) | members <- cycles] (withParts new st)
+       in (next, [(chainOf Map.! head part, results) | (part, results) <- new])
     -- The walks of a level share this environment too.
     offerEnv
       | usesOffers = evaluateTypeEnv (inOfferEnv st0) `seq` ()
@@ -932,6 +988,144 @@ copiedReferences st name
   | Map.member name (inUnfoldings st) = MonoidMap.get name (inUnfoldingRefs st)
   | otherwise = MonoidMap.get name (inRefs st)
 
+-- | Split the values of a level into the parts for the threads. The number
+-- of parts does not depend on the number of threads.
+partsOf :: [a] -> [[a]]
+partsOf values = List.unfoldr next values
+  where
+    size = max 1 (length values `div` 32)
+    next rest
+      | null rest = Nothing
+      | otherwise = Just (splitAt size rest)
+
+-- | Add the parts of a level, each with the names of its values. The map of
+-- the arities gets lazy entries, which read the parts.
+withParts :: [([Name], Part)] -> Inliner -> Inliner
+withParts parts st =
+  st
+    { inParts = List.foldl' (\current (names, part) -> List.foldl' (\inner name -> LazyMap.insert name part inner) current names) (inParts st) parts,
+      inBodyArities = List.foldl' (\current (names, part) -> List.foldl' (\inner name -> LazyMap.adjust (\arity -> Map.findWithDefault arity name (partArities part)) name inner) current names) (inBodyArities st) parts
+    }
+
+-- | The state of a value for the walks of a level.
+valueState :: Inliner -> Name -> Maybe ValueState
+valueState st name =
+  case newState st name of
+    Nothing -> startState <$> Map.lookup name (inBodies st)
+    changed -> changed
+  where
+    startState body =
+      ValueState
+        { stateBody = body,
+          stateVersion = inVersions st Map.! name,
+          stateGuidance = inGuidance st Map.! name,
+          stateReferences = MonoidMap.get name (inRefs st),
+          stateUses = MonoidMap.get name (inBodyUses st),
+          stateSupply = inSupply st
+        }
+
+-- | The state of a value, if a lower level changed it.
+newState :: Inliner -> Name -> Maybe ValueState
+newState st name = Map.lookup name (inParts st) >>= Map.lookup name . partStates
+
+-- | The values that a body names, for the walks of a level. This is
+-- 'stateReferences' of 'valueState' without the other lookups.
+currentReferences :: Inliner -> Name -> Set Name
+currentReferences st name = maybe (MonoidMap.get name (inRefs st)) stateReferences (newState st name)
+
+-- | A map of states for a part, with each state evaluated.
+evaluatedStates :: [(Name, ValueState)] -> Map Name ValueState
+evaluatedStates states = Map.fromList [evaluated state `seq` (name, state) | (name, state) <- states]
+  where
+    evaluated state = stateBody state `seq` stateVersion state `seq` stateGuidance state `seq` stateReferences state `seq` stateUses state `seq` stateSupply state `seq` ()
+
+-- | The state of a value at the start of its level, when that is not the
+-- state of the start of the round. The arity of a callee can change the
+-- guidance of the value.
+levelState :: Inliner -> Name -> Maybe ValueState
+levelState st name
+  | any arityChanged (currentReferences st name) = refreshed <$> valueState st name
+  | otherwise = Nothing
+  where
+    refreshed state = state {stateGuidance = refreshGuidance (inEnv st) (inBodyArities st) (stateBody state) (stateGuidance state)}
+    arityChanged callee = maybe False (Map.member callee . partArities) (Map.lookup callee (inParts st))
+
+-- | The new body of a decision and its data.
+changedWalk :: Decision -> Maybe (Walk, BodyFacts)
+changedWalk decision =
+  case decision of
+    DecisionWalked walk | Just facts <- walkFacts walk -> Just (walk, facts)
+    _ -> Nothing
+
+-- | The part of some values with their decisions. The state is that of the
+-- start of the level. The members of the recursive groups get only their
+-- decisions here, see 'cyclePart'.
+--
+-- The thread that evaluates the part does all the work of the decisions.
+valuesPart :: Inliner -> Set Name -> (Name -> Decision) -> [Name] -> Part
+valuesPart st inCycle decide names =
+  Part
+    { partDecisions = decisions,
+      partStates = evaluatedStates [(name, state) | (name, decision) <- alone, Just state <- [settledState name decision]],
+      partArities = Map.fromList [(name, factArity facts) | (name, decision) <- alone, Just (_, facts) <- [changedWalk decision], factArity facts /= inBodyArities st Map.! name]
+    }
+  where
+    decisions = force [(name, decide name) | name <- names]
+    alone = filter (\(name, _) -> Set.notMember name inCycle) decisions
+    settledState name decision =
+      case changedWalk decision of
+        Just (walk, facts) ->
+          Just
+            ValueState
+              { stateBody = walkBody walk,
+                stateVersion = inVersions st Map.! name + 1,
+                stateGuidance = factGuidance facts,
+                stateReferences = factReferences facts,
+                stateUses = factUses facts,
+                stateSupply = ssSupply (walkState walk)
+              }
+        Nothing -> levelState st name
+
+-- | The part of a recursive group, from the state of the start of its level
+-- and the decision of each member.
+--
+-- The part has the state that 'applyDecision' gives. The change of the
+-- arity of a member can change the guidance of the other members.
+cyclePart :: Inliner -> [Name] -> (Name -> Decision) -> Part
+cyclePart st names decisionOf
+  | null changes = Part [] started Map.empty
+  | otherwise =
+      Part
+        { partDecisions = [],
+          partStates = evaluatedStates [(name, settledState name) | name <- names],
+          partArities = Map.fromList [(name, arity) | (name, (_, facts)) <- changes, let arity = factArity facts, arity /= inBodyArities st Map.! name]
+        }
+  where
+    changes = [(name, change) | name <- names, Just change <- [changedWalk (decisionOf name)]]
+    started = evaluatedStates [(name, state) | name <- names, Just state <- [levelState st name]]
+    starts = Map.fromList [(name, state) | name <- names, Just state <- [maybe (valueState st name) Just (Map.lookup name started)]]
+    members = Map.keysSet starts
+    -- The state of the members only, with the changes in the order of the
+    -- level.
+    settled =
+      List.foldl'
+        (\current (name, (walk, facts)) -> updateBodyWith current name (walkBody walk) facts)
+        st
+          { inBodies = Map.map stateBody starts,
+            inVersions = Map.map stateVersion starts,
+            inGuidance = Map.map stateGuidance starts,
+            inRefs = MonoidMap.fromMapWith stateReferences starts,
+            inBodyUses = MonoidMap.fromMapWith stateUses starts,
+            inUsers = MonoidMap.fromListWith (<>) [(callee, Set.singleton name) | (name, state) <- Map.toList starts, callee <- Set.toList (Set.intersection members (stateReferences state))],
+            inParts = Map.empty
+          }
+        changes
+    supplies = Map.fromList [(name, ssSupply (walkState walk)) | (name, (walk, _)) <- changes]
+    settledState name =
+      case valueState settled name of
+        Just state -> state {stateSupply = Map.findWithDefault (inSupply st) name supplies}
+        Nothing -> starts Map.! name
+
 -- | Decide the visit of a value against the given state: keep the body
 -- by its stable visit, leave it alone, or simplify it with the candidates
 -- that it references. The decision holds the walk and the facts of the
@@ -939,10 +1133,11 @@ copiedReferences st name
 -- 'applyDecision'.
 decideValue :: InlineConfig -> Map Name Expr -> Map Name Int -> Map Name (Set Name) -> Diverging -> Set Name -> Set Name -> MonoidMap Name (Sum Int) -> Map Name Int -> Inliner -> Name -> Decision
 decideValue config known knownVersions knownNames diverging blocked reducing inTemplates offerArities st name =
-  case Map.lookup name (inBodies st) of
+  case valueState st name of
     Nothing -> DecisionNone
-    Just body ->
-      let references = MonoidMap.get name (inRefs st)
+    Just own ->
+      let body = stateBody own
+          references = stateReferences own
           -- A copy of a candidate brings the calls of its own body. They
           -- stayed calls in the candidate because nothing was known about
           -- its parameters; at a site that gives a known argument, such a
@@ -964,7 +1159,9 @@ decideValue config known knownVersions knownNames diverging blocked reducing inT
               Map.empty
               (if policyDeepCandidates policy then Set.toList deepReferences else direct)
           direct = Set.toList references <> concatMap calleesOf (Set.toList references)
-          calleesOf = Set.toList . copiedReferences st
+          calleesOf callee
+            | Map.member callee (inUnfoldings st) = Set.toList (MonoidMap.get callee (inUnfoldingRefs st))
+            | otherwise = Set.toList (currentReferences st callee)
           -- Follow a callee only when a copy exposes its calls again: it
           -- is an @INLINE@ value, which gives its source body to each
           -- site, or a known value, such as a dictionary, whose methods a
@@ -993,10 +1190,11 @@ decideValue config known knownVersions knownNames diverging blocked reducing inT
                 Map.lookup name (inAliases st) /= Just callee,
                 let spec = Map.findWithDefault InlineDefault callee (inSpecs st),
                 inliningAllowed (inlinePhase config) spec,
-                Just currentBody <- [Map.lookup callee (inBodies st)],
-                let unfolding = mfilter (usableUnfolding currentBody) (Map.lookup callee (inUnfoldings st))
+                Just current <- [valueState st callee],
+                let currentBody = stateBody current
+                    unfolding = mfilter (usableUnfolding currentBody) (Map.lookup callee (inUnfoldings st))
                     calleeBody = fromMaybe currentBody unfolding
-                    calleeGuidance = fromMaybe (inGuidance st Map.! callee) (unfolding *> Map.lookup callee (inUnfoldingGuidance st)),
+                    calleeGuidance = fromMaybe (stateGuidance current) (unfolding *> Map.lookup callee (inUnfoldingGuidance st)),
                 isInlinable calleeBody,
                 let size = guidanceSize calleeGuidance
                     every = unconditional callee (Sum size)
@@ -1019,7 +1217,7 @@ decideValue config known knownVersions knownNames diverging blocked reducing inT
             Map.mapWithKey
               ( \callee candidate ->
                   CandidateVersion
-                    (inVersions st Map.! callee)
+                    (maybe (inVersions st Map.! callee) stateVersion (newState st callee))
                     (candidateSites candidate)
                     (candidateRequested candidate)
                     (guidanceTailsKnown (candidateGuidanceOf candidate))
@@ -1027,16 +1225,23 @@ decideValue config known knownVersions knownNames diverging blocked reducing inT
               candidates
           -- The bodies that a call with constant arguments can
           -- specialise. See 'constantCallPattern'.
-          patternBodies =
-            Map.filterWithKey
-              ( \callee _ ->
-                  callee /= name
-                    && callPatternSpec (Map.findWithDefault InlineDefault callee (inSpecs st))
-                    && Set.notMember callee (inRuleNames st)
-                    && guidanceSize (inGuidance st Map.! callee) <= callPatternBodyLimit
+          patternStates =
+            Map.mapMaybeWithKey
+              ( \callee () -> do
+                  state <- valueState st callee
+                  guard $
+                    callee /= name
+                      && callPatternSpec (Map.findWithDefault InlineDefault callee (inSpecs st))
+                      && Set.notMember callee (inRuleNames st)
+                      && guidanceSize (stateGuidance state) <= callPatternBodyLimit
+                  pure state
               )
-              (Map.restrictKeys (inBodies st) references)
-          oldSize = guidanceSize (inGuidance st Map.! name)
+              (Map.fromSet (const ()) references)
+          -- The uniques of this walk are above those of each body that it
+          -- can copy, also when a walk of this round made that body.
+          supply = List.foldl' (\highest state -> max highest (stateSupply state)) (inSupply st) (Map.elems patternStates <> candidateStates)
+          candidateStates = mapMaybe (valueState st) (Map.keys candidates)
+          oldSize = guidanceSize (stateGuidance own)
           credit = Map.findWithDefault 0 name (inCallArities st)
           allowance = max 0 (Map.findWithDefault 0 name (inLimits st) - oldSize)
           exemptAllowance = max 0 (Map.findWithDefault 0 name (inExemptAllowances st))
@@ -1054,9 +1259,9 @@ decideValue config known knownVersions knownNames diverging blocked reducing inT
           dependencies = close Set.empty (Set.toList initialReferences)
             where
               initialReferences =
-                MonoidMap.nonNullKeys (MonoidMap.get name (inBodyUses st))
+                MonoidMap.nonNullKeys (stateUses own)
                   <> Map.keysSet candidates
-                  <> Set.unions [MonoidMap.nonNullKeys (MonoidMap.get callee (inBodyUses st)) | callee <- Map.keys candidates]
+                  <> Set.unions [MonoidMap.nonNullKeys (stateUses state) | state <- candidateStates]
               close visited pending = case pending of
                 [] -> visited
                 callee : rest
@@ -1090,7 +1295,7 @@ decideValue config known knownVersions knownNames diverging blocked reducing inT
           skip =
             Map.null candidates
               && Map.null known
-              && not (takesOffers && any offered (MonoidMap.nonNullKeys (MonoidMap.get name (inBodyUses st))))
+              && not (takesOffers && any offered (MonoidMap.nonNullKeys (stateUses own)))
               && not (hasLocalCandidate body)
               && not (hasLiteralPrimitiveCall body)
               && not (any (`Map.member` inRules st) (Set.toList (exprValueNames body)))
@@ -1103,14 +1308,14 @@ decideValue config known knownVersions knownNames diverging blocked reducing inT
                   let simpl =
                         ( startSimpl
                             (if takesOffers then inOfferEnv st else inEnv st)
-                            SimplFixed {spKnown = known, spArity = if takesOffers then offerArities else arities, spSiteLimit = policySiteLimit policy, spRequestedSiteLimit = policyRequestedSiteLimit policy, spProjectionSiteLimit = policyProjectionSiteLimit policy, spReducingSiteLimit = policyReducingSiteLimit policy, spDiscount = policyFunctionArgumentDiscount policy, spRules = inRules st, spSignatures = inSignatures st, spInTemplate = isTemplate st name && Map.notMember name (inUnfoldings st), spDiverging = diverging, spBodies = patternBodies, spRuleNames = inRuleLhsNames st, spListBuild = inListBuild st, spRemarks = inlineRemarks config, spOffers = if takesOffers then offerLookup config st else noOffers}
+                            SimplFixed {spKnown = known, spArity = if takesOffers then offerArities else arities, spSiteLimit = policySiteLimit policy, spRequestedSiteLimit = policyRequestedSiteLimit policy, spProjectionSiteLimit = policyProjectionSiteLimit policy, spReducingSiteLimit = policyReducingSiteLimit policy, spDiscount = policyFunctionArgumentDiscount policy, spRules = inRules st, spSignatures = inSignatures st, spInTemplate = isTemplate st name && Map.notMember name (inUnfoldings st), spDiverging = diverging, spBodies = Map.map stateBody patternStates, spRuleNames = inRuleLhsNames st, spListBuild = inListBuild st, spRemarks = inlineRemarks config, spOffers = if takesOffers then offerLookup config st else noOffers}
                         )
                           { spInline = candidates,
                             spCredit = credit,
                             spCredits = localCredits credit body,
                             spOfferSites = takesOffers
                           }
-                      (walked, simplState) = runState (simplifyExpr simpl body) (initialSimplState (inSupply st) allowance exemptAllowance)
+                      (walked, simplState) = runState (simplifyExpr simpl body) (initialSimplState supply allowance exemptAllowance)
                       changed = walked /= body
                    in DecisionWalked
                         Walk
@@ -1121,7 +1326,7 @@ decideValue config known knownVersions knownNames diverging blocked reducing inT
                             walkVisit =
                               if changed || inlineRounds config <= 1
                                 then Nothing
-                                else Just (visit (inSupply st) simplState),
+                                else Just (visit supply simplState),
                             walkFacts = if changed then Just (bodyFacts st name walked) else Nothing
                           }
   where

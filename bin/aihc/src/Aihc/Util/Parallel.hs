@@ -9,7 +9,8 @@
 -- and the order in which the threads finish do not change it. Each
 -- result is in normal form when the map returns it.
 module Aihc.Util.Parallel
-  ( parallelMap,
+  ( evaluateInOrder,
+    parallelMap,
     parallelMapIO,
   )
 where
@@ -42,6 +43,23 @@ parallelMap f inputs = unsafePerformIO $ do
       runActions capabilities (map (void . evaluate) results)
       concat <$> mapM evaluate results
 {-# NOINLINE parallelMap #-}
+
+-- | Evaluate each element of a list to weak head normal form, on all the
+-- capabilities. The threads take the elements in the order of the list.
+--
+-- An element can read other elements. A thread that reads an element that
+-- another thread evaluates waits for it. Thus each capability gets two
+-- threads, and the elements that the others read must come first.
+--
+-- On one capability, or for a list of one element, the function does
+-- nothing. An element that is an exception gives the exception to each
+-- reader of the element.
+evaluateInOrder :: [a] -> ()
+evaluateInOrder elements = unsafePerformIO $ do
+  capabilities <- getNumCapabilities
+  when (capabilities > 1 && not (null (drop 1 elements))) $
+    runActions (2 * capabilities) (map (void . evaluate) elements)
+{-# NOINLINE evaluateInOrder #-}
 
 -- | Run an action for each element of a list, on all the capabilities. The
 -- results keep the order of the list. An exception of an action goes to the
