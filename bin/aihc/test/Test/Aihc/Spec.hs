@@ -1972,7 +1972,8 @@ replSessionWith engine getStore =
 -- link and the packages of the constraints. The shared module has the
 -- modules of the fixture package @engine-NAME@, with the
 -- position-independent code model. The engine can read the files of the
--- fixture package. The action does not run when the
+-- fixture package. All packages are at @-O0@, as in the engine of a splice,
+-- thus they come from the engine store. The action does not run when the
 -- WebAssembly toolchain or Node.js is not installed.
 withEngineFixture :: IO (Maybe SeedStore) -> [String] -> String -> (Engine -> Assertion) -> Assertion
 withEngineFixture getStore constraints name action = do
@@ -1990,6 +1991,7 @@ withEngineFixture getStore constraints name action = do
               buildPackageConstraints = buildPackageConstraints options <> constraints,
               buildTarget = Wasm32Wasip3,
               buildEngineImage = True,
+              buildDependencyOptimization = Just O0,
               buildOutput = Just (root </> "guest.wasm")
             }
       image <- case images of
@@ -1999,7 +2001,8 @@ withEngineFixture getStore constraints name action = do
       result <-
         install
           ((defaultInstallOptions Wasm32Wasip3 fixtureRoot) {installStoreRoot = Just storeRoot, installBuildRoot = Just (root </> "fixture-build")})
-            { installPositionIndependent = True
+            { installPositionIndependent = True,
+              installDependencyOptimization = Just O0
             }
       linkSharedModule shared [] [installStorePath result </> "lib" </> "libengine-" <> name <> ".a"]
       withEngine (SystemIO.hPutStrLn SystemIO.stderr) (Just fixtureRoot) image $ \engine -> do

@@ -190,9 +190,10 @@ An inliner pass stops when a round makes no progress. At `-O1`, each inliner
 pass has at most 2 rounds. At `-O2` and `-Os`, most have at most 4 rounds. At
 `-O1`, the later passes do most of the work of a third and a fourth round.
 
-At `-O0`, the packages that are not local have the level 1. See
-`defaultDependencyLevel` in `bin/aihc/src/Aihc/Cli/Install.hs`. Thus the plan
-of `-O0` applies to the local packages only.
+By default, the packages that are not local have the level 1 in a build at
+`-O0`. See `defaultDependencyLevel` in `bin/aihc/src/Aihc/Cli/Install.hs`.
+Then the plan of `-O0` applies to the local packages only. With `--lto` or
+`--dependency-optimization 0`, it applies to all packages.
 
 Three rules make `-O0` code allocate less, and none of them is a pass:
 

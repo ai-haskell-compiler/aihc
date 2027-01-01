@@ -89,7 +89,7 @@ At `-O1`, each module writes an optimizer interface.
 The interface gives small function bodies, dictionary facts, and rewrite rules.
 The inliner of an importing module uses them.
 `-O2` and `-Os` do not use interfaces, because they see the whole program.
-`-O0` does not use interfaces. With them, a change to one function body compiles each importer again.
+`-O0` does not use interfaces. With them, a change to one function body can compile the importers again.
 
 ## Steps after System FC
 
@@ -138,6 +138,7 @@ A pass can go into the `-O0` plan only if it obeys these rules:
 
 Use the [benchmarks](https://github.com/ai-haskell-compiler/benchmarks) submodule to get the numbers.
 
-`-O0` applies to the local packages only.
 By default, the dependencies of a build at `-O0` have the level 1.
+Then the plan of `-O0` applies to the local packages only.
+With `--lto` or `--dependency-optimization 0`, it applies to all packages.
 Give the numbers in the PR that adds the pass.
