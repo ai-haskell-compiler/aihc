@@ -197,6 +197,7 @@ module Aihc.Tc.Monad
     lookupReachesFunDep,
     recordReachesFunDep,
     isLargeType,
+    largeTypeSize,
     lookupSettledType,
     recordSettledType,
     lookupKindArgumentsRecord,

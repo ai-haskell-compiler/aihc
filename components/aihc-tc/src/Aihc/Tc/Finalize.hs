@@ -58,14 +58,12 @@ import Aihc.Tc.Types
     typeKind,
     typeKindWith,
     typeMentionsMeta,
-    typesMentionedUniques,
     pattern KFun,
   )
-import Aihc.Tc.Zonk (defaultPredKinds, defaultTyVarKinds, defaultTypeKinds, zonkPred, zonkType)
+import Aihc.Tc.Zonk (SettledWalk (..), defaultPredKinds, defaultTyVarKinds, defaultTypeKinds, openResultKindScheme, walkSettled, zonkPred, zonkType)
 import Control.Applicative ((<|>))
 import Control.DeepSeq (rnf)
 import Control.Monad (mfilter, zipWithM, (>=>))
-import Data.IntSet qualified as IntSet
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust, mapMaybe)
 import Data.Set qualified as Set
@@ -84,6 +82,7 @@ finalizeSyntax =
   walk
     idWalk
       { walkPlainNames = False,
+        walkWrittenTypes = False,
         walkTcAnnotation = finalizeAnnotation,
         walkCheckedType = fmap tcAnnType . finalizeAnnotation . typeAnnotation,
         walkFacts =
@@ -124,16 +123,16 @@ finalizeCastAnnotation cast@(TcCastAnnotation written ty) =
     _ -> pure (Just cast)
   where
     solved orient ev = do
-      evidence <- evidenceForEvVar ty ev >>= zonkEvTerm
+      evidence <- evidenceForEvVar ty ev >>= zonkProofEvidence
       case evidence of
         EvCoercion (Refl _) -> do
-          target <- zonkType ty >>= recordKindArguments Nothing
+          target <- finalizeProofType ty
           pure $ case firstMetaType target of
             Nothing -> Just (TcCastAnnotation Nothing target)
             Just {} -> Nothing
         EvCoercion proof -> do
           let oriented = orient proof
-          target <- zonkType ty >>= recordKindArguments Nothing
+          target <- finalizeProofType ty
           rejectMeta "cast annotation" (firstMetaCoercion oriented <|> firstMetaType target)
           pure (Just (TcCastAnnotation (Just oriented) target))
         EvVarTerm _ -> pure Nothing
@@ -145,7 +144,7 @@ finalizeMatchArityCast :: TcMatchArityCast -> TcM (Maybe TcMatchArityCast)
 finalizeMatchArityCast cast@(TcMatchArityCast written ty) =
   case written of
     Just (CoVar ev) -> do
-      evidence <- evidenceForEvVar ty ev >>= zonkEvTerm
+      evidence <- evidenceForEvVar ty ev >>= zonkProofEvidence
       arrow <- zonkType ty
       case evidence of
         EvCoercion (Refl _) -> do
@@ -207,19 +206,66 @@ finalizeInstanceAnnotation annotation = do
 -- | Finalize an annotation. An evidence term that the generator wrote is
 -- the evidence variable of a wanted constraint, and it gets the solved
 -- evidence of that constraint.
+--
+-- Most annotations have only final types, before or after the zonk. The
+-- test of 'typeIsFinal' then takes the place of the later walks.
 finalizeAnnotation :: TcAnnotation -> TcM TcAnnotation
 finalizeAnnotation pending = do
-  ty <- zonkType (tcAnnType pending)
-  typeBinders <- mapM zonkTypeBinder (tcAnnTypeBinders pending)
-  typeArgs <- mapM zonkType (tcAnnTypeArgs pending)
-  evidenceTerms <- mapM (finalizeEvidence ty) (tcAnnEvidenceTerms pending)
-  evidenceBinders <- mapM (finalizeEvidence ty) (tcAnnEvidenceBinders pending)
-  termArgTypes <- mapM zonkType (tcAnnTermArgTypes pending)
-  let ann = TcAnnotation ty typeBinders typeArgs evidenceTerms evidenceBinders termArgTypes (tcAnnInferredTypeArgs pending)
-  -- The defaults leave no meta variable in the annotation: the walk
-  -- stops only when it finds none.
-  defaulted <- defaultUnsolvedAnnotationMetas ann
-  recordAnnotationKindArguments defaulted
+  final <- annotationHasFinalTypes pending
+  if final
+    then finalizeAnnotationEvidence pending >>= finish
+    else do
+      ty <- zonkType (tcAnnType pending)
+      typeBinders <- mapM zonkTypeBinder (tcAnnTypeBinders pending)
+      typeArgs <- mapM zonkType (tcAnnTypeArgs pending)
+      termArgTypes <- mapM zonkType (tcAnnTermArgTypes pending)
+      annotation <-
+        finalizeAnnotationEvidence
+          pending {tcAnnType = ty, tcAnnTypeBinders = typeBinders, tcAnnTypeArgs = typeArgs, tcAnnTermArgTypes = termArgTypes}
+      finalNow <- annotationHasFinalTypes annotation
+      if finalNow then finish annotation else complete annotation
+  where
+    -- The types are final, thus only the evidence can have a meta variable.
+    finish annotation =
+      case firstOf firstMetaEvTerm (tcAnnEvidenceTerms annotation) <|> firstOf firstMetaEvTerm (tcAnnEvidenceBinders annotation) of
+        Nothing -> pure annotation
+        Just {} -> complete annotation
+    -- The defaults leave no meta variable in the annotation: the walk
+    -- stops only when it finds none.
+    complete = defaultUnsolvedAnnotationMetas >=> recordAnnotationKindArguments
+
+-- | Finalize the evidence of an annotation.
+finalizeAnnotationEvidence :: TcAnnotation -> TcM TcAnnotation
+finalizeAnnotationEvidence annotation =
+  case (tcAnnEvidenceTerms annotation, tcAnnEvidenceBinders annotation) of
+    ([], []) -> pure annotation
+    (terms, binders) -> do
+      terms' <- mapM (finalizeEvidence (tcAnnType annotation)) terms
+      binders' <- mapM (finalizeEvidence (tcAnnType annotation)) binders
+      pure annotation {tcAnnEvidenceTerms = terms', tcAnnEvidenceBinders = binders'}
+
+-- | Whether the finalization of the types of an annotation gives them back
+-- as they are. See 'typeIsFinal'.
+annotationHasFinalTypes :: TcAnnotation -> TcM Bool
+annotationHasFinalTypes annotation = do
+  kinds <- getKinds
+  getsTcState $ \state ->
+    typeIsFinal kinds state (tcAnnType annotation)
+      && all (typeIsFinal kinds state) (tcAnnTypeArgs annotation)
+      && all (typeIsFinal kinds state) (tcAnnTermArgTypes annotation)
+      && all (typeIsFinal kinds state . TcTyVar) (tcAnnTypeBinders annotation)
+
+-- | Whether a type is small, has no meta variable, and stays the same in
+-- 'zonkType', 'defaultTypeKinds', and 'recordKindArguments' with no
+-- expected kind. One walk thus takes the place of a walk for each of them.
+-- A large type gives 'False', because these functions have tables for
+-- large types.
+typeIsFinal :: TcKinds -> TcState -> TcType -> Bool
+typeIsFinal kinds state ty =
+  case ty of
+    -- Many types are a meta variable before the zonk.
+    TcMetaTv {} -> False
+    _ -> walkSettled NeedsFinalization kinds state largeTypeSize ty > 0
 
 -- | Record the kind arguments that no visible argument gives in the types
 -- of an annotation. See 'recordKindArguments'.
@@ -297,6 +343,14 @@ evidenceForEvVar contextType ev = do
         then pure (EvVarTerm ev)
         else abortTc ("internal type annotation error: missing evidence for " <> show ev <> " while finalizing " <> renderTcType (tidyType kinds contextType))
 
+-- | Zonk the evidence of a cast. A reflexive proof stays as it is,
+-- because the cast then drops the proof.
+zonkProofEvidence :: EvTerm -> TcM EvTerm
+zonkProofEvidence evidence =
+  case evidence of
+    EvCoercion (Refl _) -> pure evidence
+    _ -> zonkEvTerm evidence
+
 zonkEvTerm :: EvTerm -> TcM EvTerm
 zonkEvTerm evTerm =
   case evTerm of
@@ -361,7 +415,19 @@ zonkEvTerm evTerm =
       pure (EvExceptionContextEmpty origin)
 
 finalizeType :: TcType -> TcM TcType
-finalizeType = zonkType >=> defaultTypeKinds >=> recordKindArguments Nothing
+finalizeType = unlessFinal (zonkType >=> defaultTypeKinds >=> recordKindArguments Nothing)
+
+-- | Finalize a type of a cast or of a proof. An open kind of a type
+-- variable stays open.
+finalizeProofType :: TcType -> TcM TcType
+finalizeProofType = unlessFinal (zonkType >=> recordKindArguments Nothing)
+
+-- | Do the steps of the finalization only for a type that they can change.
+unlessFinal :: (TcType -> TcM TcType) -> TcType -> TcM TcType
+unlessFinal steps ty = do
+  kinds <- getKinds
+  final <- getsTcState (\state -> typeIsFinal kinds state ty)
+  if final then pure ty else steps ty
 
 -- | Record the kind arguments in the scheme of a term, as
 -- 'recordKindArguments' does for an annotation. Another module reads the
@@ -501,23 +567,6 @@ recordPredKindArguments record kindOf kinds predicate =
     IrredPred constraint -> IrredPred <$> record (Just (constraintKind kinds)) constraint
     _ -> pure predicate
 
--- | The kind variables of a type constructor, when its kind has a variable
--- that only the result kind mentions, for an application to this number
--- of visible arguments.
-openResultKindScheme :: (TyCon -> Maybe TyConInfo) -> TyCon -> Int -> Maybe [TyVarId]
-openResultKindScheme globals tyCon arity = do
-  info <- globals tyCon
-  let ForAll variables _ resultKind = tciKindScheme info
-      mentioned = typesMentionedUniques (take arity (formalKinds resultKind))
-  if any (\variable -> let Unique key = tvUnique variable in IntSet.notMember key mentioned) variables
-    then Just variables
-    else Nothing
-  where
-    formalKinds kind =
-      case kind of
-        KFun argument result -> argument : formalKinds result
-        _ -> []
-
 -- | Whether a type has an application that 'recordKindArguments' can
 -- change. An application that has its kind arguments does not change, but
 -- its visible arguments can.
@@ -554,7 +603,7 @@ zonkCoercion coercion =
         _ -> pure (CoVar ev)
     GivenCo predicate -> GivenCo <$> finalizePred predicate
     Refl ty ->
-      Refl <$> (zonkType ty >>= recordKindArguments Nothing)
+      Refl <$> finalizeProofType ty
     -- A followed evidence variable can give a reflexive proof. Drop it
     -- from a symmetry or a transitivity, as the solver does when it
     -- composes proofs.
