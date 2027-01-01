@@ -10,6 +10,7 @@ module Aihc.Fc.Desugar.Value.Pattern
     patSynHelperName,
     typePattern,
     patternInfoType,
+    patternBelowWrapper,
     patternAnnotation,
     nameAnnotation,
     desugarPatSynCall,
@@ -128,20 +129,29 @@ patternInfoType item =
     Syn.PatternType annotation -> Just (toTcAnnotation annotation)
     _ -> Nothing
 
+-- | The pattern below the outermost wrapper of a pattern. A wrapper is the
+-- location, the information of the type checker, the parentheses, the
+-- strictness, the alias, or the type signature.
+patternBelowWrapper :: Syn.Pattern -> Maybe Syn.Pattern
+patternBelowWrapper pattern' =
+  case pattern' of
+    Syn.PTc _ inner -> Just inner
+    Syn.PSourceSpan _ inner -> Just inner
+    Syn.PParen inner -> Just inner
+    Syn.PStrict inner -> Just inner
+    Syn.PIrrefutable inner -> Just inner
+    Syn.PAs _ inner -> Just inner
+    Syn.PTypeSig inner _ -> Just inner
+    _ -> Nothing
+
 patternAnnotation :: Syn.Pattern -> Maybe TcAnnotation
 patternAnnotation pattern' =
   case pattern' of
     Syn.PTc info inner -> patternInfoType info <|> patternAnnotation inner
-    Syn.PSourceSpan _ inner -> patternAnnotation inner
-    Syn.PParen inner -> patternAnnotation inner
-    Syn.PStrict inner -> patternAnnotation inner
-    Syn.PIrrefutable inner -> patternAnnotation inner
-    Syn.PAs _ inner -> patternAnnotation inner
-    Syn.PTypeSig inner _ -> patternAnnotation inner
     Syn.PLit match _ -> literalMatchAnnotation match
     Syn.PNegLit match _ -> literalMatchAnnotation match
     Syn.PNPlusK match _ _ -> nameAnnotation (Syn.nPlusKFromInteger match)
-    _ -> Nothing
+    _ -> patternAnnotation =<< patternBelowWrapper pattern'
 
 -- | The checked type of an overloaded literal pattern. The type checker
 -- gives the conversion of the literal the scrutinee type as its type.
@@ -404,18 +414,11 @@ patternOccurrence target pattern' =
 patternMatchNames :: Syn.Pattern -> [Syn.Name]
 patternMatchNames pattern' =
   case pattern' of
-    Syn.PTc _ inner -> patternMatchNames inner
-    Syn.PSourceSpan _ inner -> patternMatchNames inner
-    Syn.PParen inner -> patternMatchNames inner
-    Syn.PStrict inner -> patternMatchNames inner
-    Syn.PIrrefutable inner -> patternMatchNames inner
-    Syn.PAs _ inner -> patternMatchNames inner
-    Syn.PTypeSig inner _ -> patternMatchNames inner
     Syn.PLit match _ -> Syn.literalMatchNames match
     Syn.PNegLit match _ -> Syn.literalMatchNames match
     Syn.PNPlusK match _ _ -> Syn.nPlusKMatchNames match
     Syn.PList match _ -> foldMap Syn.listMatchNames match
-    _ -> []
+    _ -> maybe [] patternMatchNames (patternBelowWrapper pattern')
 
 -- | The value of a literal pattern that compares with an equality test.
 data OverloadedLiteral
@@ -439,16 +442,9 @@ overloadedPatternValue pattern' = go pattern'
     overloadedString = isJust (patternOccurrence "fromString" pattern')
     go inner' =
       case inner' of
-        Syn.PSourceSpan _ inner -> go inner
-        Syn.PTc _ inner -> go inner
-        Syn.PParen inner -> go inner
-        Syn.PStrict inner -> go inner
-        Syn.PIrrefutable inner -> go inner
-        Syn.PAs _ inner -> go inner
-        Syn.PTypeSig inner _ -> go inner
         Syn.PLit _ literal -> (,False) <$> overloadedLiteralValue overloadedString literal
         Syn.PNegLit _ literal -> (,True) <$> overloadedLiteralValue overloadedString literal
-        _ -> Nothing
+        _ -> go =<< patternBelowWrapper inner'
 
 overloadedLiteralValue :: Bool -> Syn.Literal -> Maybe OverloadedLiteral
 overloadedLiteralValue overloadedString literal =
@@ -464,13 +460,8 @@ overloadedLiteralValue overloadedString literal =
 patternScrutineeCast :: Syn.Pattern -> Maybe (TcType, Ev.Coercion)
 patternScrutineeCast pattern' = case pattern' of
   Syn.PTc (Syn.PatternCast (TcCastAnnotation (Just proof) target)) _ -> Just (target, proof)
-  Syn.PTc _ inner -> patternScrutineeCast inner
-  Syn.PSourceSpan _ inner -> patternScrutineeCast inner
-  Syn.PParen inner -> patternScrutineeCast inner
-  Syn.PStrict inner -> patternScrutineeCast inner
-  Syn.PAs _ inner -> patternScrutineeCast inner
-  Syn.PTypeSig inner _ -> patternScrutineeCast inner
-  _ -> Nothing
+  Syn.PIrrefutable _ -> Nothing
+  _ -> patternScrutineeCast =<< patternBelowWrapper pattern'
 
 -- | The pattern below its scrutinee cast, or the pattern itself when it has
 -- no cast. A wrapper above the cast, for example the parentheses of
@@ -484,13 +475,8 @@ patternBelowScrutineeCast pattern' = fromMaybe pattern' (go pattern')
   where
     go current = case current of
       Syn.PTc (Syn.PatternCast _) inner -> Just inner
-      Syn.PTc _ inner -> go inner
-      Syn.PSourceSpan _ inner -> go inner
-      Syn.PParen inner -> go inner
-      Syn.PStrict inner -> go inner
-      Syn.PAs _ inner -> go inner
-      Syn.PTypeSig inner _ -> go inner
-      _ -> Nothing
+      Syn.PIrrefutable _ -> Nothing
+      _ -> go =<< patternBelowWrapper current
 
 castPatternScrutinee :: Syn.Pattern -> Expr -> ValueM Expr
 castPatternScrutinee pattern' expression =
@@ -537,15 +523,9 @@ patternGivenPredicates = go
       case pattern' of
         Syn.PTc Syn.PatternInstantiation inner -> skipApplication inner
         Syn.PTc info inner -> infoPredicates info <> go inner
-        Syn.PSourceSpan _ inner -> go inner
-        Syn.PParen inner -> go inner
-        Syn.PStrict inner -> go inner
-        Syn.PIrrefutable inner -> go inner
-        Syn.PAs _ inner -> go inner
-        Syn.PTypeSig inner _ -> go inner
         Syn.PCon name _ _ -> namePredicates name
         Syn.PInfix _ name _ -> namePredicates name
-        _ -> []
+        _ -> maybe [] go (patternBelowWrapper pattern')
     skipApplication (Syn.PTc (Syn.PatternType _) inner) = go inner
     skipApplication (Syn.PTc _ inner) = skipApplication inner
     skipApplication (Syn.PSourceSpan _ inner) = skipApplication inner
@@ -565,13 +545,7 @@ patternTypeVariables = go
     go pattern' =
       case pattern' of
         Syn.PTc info inner -> infoTypeVariables info <> go inner
-        Syn.PSourceSpan _ inner -> go inner
-        Syn.PParen inner -> go inner
-        Syn.PStrict inner -> go inner
-        Syn.PIrrefutable inner -> go inner
-        Syn.PAs _ inner -> go inner
-        Syn.PTypeSig inner _ -> go inner
-        _ -> []
+        _ -> maybe [] go (patternBelowWrapper pattern')
     infoTypeVariables info =
       maybe [] tcAnnTypeBinders (patternInfoType info)
 
@@ -762,15 +736,9 @@ peelPattern pattern' = go pattern'
       case inner of
         _
           | Just view <- overloadedListView inner -> view
-        Syn.PSourceSpan _ next -> go next
-        Syn.PTc _ next -> go next
-        Syn.PParen next -> go next
-        Syn.PStrict next -> go next
-        Syn.PIrrefutable next -> go next
-        Syn.PAs _ next -> go next
-        Syn.PTypeSig next _ -> go next
         Syn.PLit _ literal
           | Just expanded <- stringLiteralListPattern (patternType (patternBelowScrutineeCast pattern')) literal -> expanded
+        _ | Just next <- patternBelowWrapper inner -> go next
         _ -> inner
 
 -- | Under OverloadedLists, the type checker gives the @toList@ name of a
@@ -823,16 +791,11 @@ patternType pattern' =
   case pattern' of
     Syn.PVar name -> nameTcType name
     Syn.PTc info inner -> (tcAnnType <$> patternInfoType info) <|> patternType inner
-    Syn.PSourceSpan _ inner -> patternType inner
     Syn.PLit match literal -> literalType literal <|> (tcAnnType <$> literalMatchAnnotation match)
     Syn.PNegLit match literal -> literalType literal <|> (tcAnnType <$> literalMatchAnnotation match)
     Syn.PNPlusK _ name _ -> nameTcType name
-    Syn.PParen inner -> patternType inner
-    Syn.PStrict inner -> patternType inner
-    Syn.PIrrefutable inner -> patternType inner
     Syn.PAs name inner -> nameTcType name <|> patternType inner
-    Syn.PTypeSig inner _ -> patternType inner
-    _ -> Nothing
+    _ -> patternType =<< patternBelowWrapper pattern'
 
 literalType :: Syn.Literal -> Maybe TcType
 literalType literal =
