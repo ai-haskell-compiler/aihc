@@ -51,6 +51,12 @@ library
     Aihc.Resolve.Monad
     Aihc.Resolve.Result
     Aihc.Resolve.Scope
+    Aihc.Resolve.Scope.Builtins
+    Aihc.Resolve.Scope.DeclExports
+    Aihc.Resolve.Scope.Import
+    Aihc.Resolve.Scope.Member
+    Aihc.Resolve.Scope.ModuleExports
+    Aihc.Resolve.Scope.Names
     Aihc.Resolve.Span
     Aihc.Resolve.Warning
 
