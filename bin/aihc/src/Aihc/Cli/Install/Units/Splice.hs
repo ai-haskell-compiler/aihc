@@ -58,6 +58,7 @@ import Aihc.Resolve
     PackageId (..),
     PreparedUnit,
     ResolveFailure (..),
+    ResolvedModule (..),
     lookupModuleExport,
     moduleExportKeys,
     moduleTopLevelName,
@@ -65,6 +66,8 @@ import Aihc.Resolve
     prepareUnitWithBoots,
     preparedBuiltins,
     preparedOwnExports,
+    resolvePreparedUnit,
+    resolvedModules,
     withResolveWarnings,
   )
 import Aihc.Tc
@@ -365,7 +368,10 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
           createDirectoryIfMissing True (takeDirectory foreignTarget)
           BS.writeFile foreignTarget foreignBytes
           forM_ (compileFlatRoot config) $ \root -> do
-            let flat = Flatten.plainStars (taskPrimIdentity context) (fst expanded)
+            let resolveGroups starts modu =
+                  let preparedGroups = prepareInstallUnit context availableExports bootUnits [moduleUnit {moduleUnitAst = modu, moduleUnitGroupStarts = starts}]
+                   in map resolvedModuleSyntax (either failureModules resolvedModules (resolvePreparedUnit (installBuiltins context preparedGroups) preparedGroups))
+                flat = Flatten.plainStars (taskPrimIdentity context) (Flatten.bindGroupNames resolveGroups (snd expanded) (fst expanded))
                 write = writeFlatModule root config (taskModuleProvider context) ownPackage availableExports belowExports source flat
             -- The type check gives the types of the typed splices.
             if Flatten.hasTypedSpliceResult flat

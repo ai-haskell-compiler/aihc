@@ -27,9 +27,9 @@ module Aihc.Resolve.Scope.ModuleExports
     filterModuleExports,
     lookupImportedModule,
     matchingModuleScopes,
-    lookupImport,
     ImportMatch (..),
     importMatches,
+    importMatchesScope,
     matchingBootEntries,
     isSourceImport,
     lookupBootScope,
@@ -326,13 +326,13 @@ matchingModuleScopes :: Package -> Maybe Text -> Text -> ModuleExports -> [Scope
 matchingModuleScopes currentPackage requestedPackage moduleName' exports =
   map snd (matchingModuleEntries currentPackage requestedPackage moduleName' exports)
 
--- | The scope that one import declaration names, before its import list.
--- An import with a SOURCE pragma names the boot scope of the module. The
--- scope is empty when the import names no module, more than one module,
--- or a module without a boot scope.
-lookupImport :: Package -> ModuleExports -> ImportDecl -> Scope
-lookupImport currentPackage exports importDecl =
-  case importMatches currentPackage exports importDecl of
+-- | The scope that the matches of one import declaration give, before its
+-- import list. An import with a SOURCE pragma names the boot scope of the
+-- module. The scope is empty when the import names no module, more than one
+-- module, or a module without a boot scope.
+importMatchesScope :: [ImportMatch] -> Scope
+importMatchesScope matches =
+  case matches of
     [ImportMatch {importMatchScope = Just scope}] -> scope
     _ -> emptyScope
 

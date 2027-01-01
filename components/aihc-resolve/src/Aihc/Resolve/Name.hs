@@ -61,20 +61,27 @@ resolveTermDefinitionAt span' termDefinition name =
     Nothing -> pure (fromParserUnqualifiedName name)
 
 resolveUnqualifiedNameTo :: Maybe SourceSpan -> ResolutionNamespace -> Resolution -> UnqualifiedName -> ResolveM R.UnqualifiedName
-resolveUnqualifiedNameTo span' namespace resolved name =
-  withResolution span' (IdentifierNamed (R.unqualifiedNameText copy)) namespace resolved $
-    \result -> copy {R.unqualifiedNameResolution = Just result}
+resolveUnqualifiedNameTo span' namespace resolved (UnqualifiedName nameForm !text nameSpan) =
+  case decodeExactText text of
+    Nothing -> named text Nothing
+    exact@(Just global) -> named (globalNameText global) exact
   where
-    -- The text of the copy is the occurrence.
-    !copy = fromParserUnqualifiedName name
+    -- One step makes the full copy, because the copy of a name without its
+    -- resolution would be one more object for each name.
+    named occurrence exact =
+      withResolution span' (IdentifierNamed occurrence) namespace resolved $
+        \result -> R.UnqualifiedName nameForm occurrence nameSpan exact (Just result)
 
 resolveNameTo :: Maybe SourceSpan -> ResolutionNamespace -> Resolution -> Name -> ResolveM R.Name
-resolveNameTo span' namespace resolved name =
-  withResolution span' (IdentifierNamed (R.nameText copy)) namespace resolved $
-    \result -> copy {R.nameResolution = Just result}
+resolveNameTo span' namespace resolved (Name qualifier nameForm !text nameSpan) =
+  case decodeExactText text of
+    Nothing -> named text Nothing
+    exact@(Just global) -> named (globalNameText global) exact
   where
-    -- The text of the copy is the occurrence.
-    !copy = fromParserName name
+    -- See 'resolveUnqualifiedNameTo'.
+    named occurrence exact =
+      withResolution span' (IdentifierNamed occurrence) namespace resolved $
+        \result -> R.Name qualifier nameForm occurrence nameSpan exact (Just result)
 
 -- | A name occurrence with its resolution result.
 nameWithResult :: Name -> ResolutionResult -> R.Name

@@ -356,7 +356,7 @@ instance NFData Resolved where
 -- | The outcome of one resolution in the syntax tree that the resolver
 -- gives: the resolution, or the error that the resolver found.
 data ResolutionResult
-  = ResolutionOk !Resolved
+  = ResolutionOk {-# UNPACK #-} !Resolved
   | ResolutionError !ResolveError
   deriving (Eq, Show, Generic)
 
