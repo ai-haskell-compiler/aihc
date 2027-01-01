@@ -286,7 +286,7 @@ module Aihc.Tc.Monad
     sameTypeFamilyEquation,
     getOwnFamilyInstances,
     getDataFamilyInstanceMap,
-    getFamilyInstances,
+    getImportedFamilyInstances,
     getImportedFamilyPairs,
     getTypeFamilyInstances,
     getTypeFamilyInstanceMap,
@@ -326,8 +326,8 @@ import Aihc.Tc.Deriving.References (DerivingReferences)
 import Aihc.Tc.Env (ClassInfo (..), CompleteSet, DataConInfoKey, DataFamilyInstanceInfo (..), DataTypeInfo (..), FamilyEquationIndex, InstanceEnv, InstanceInfo (..), PatSynInfo (..), RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo, addFamilyEquationIndex, addInstanceEnv, classInfoKey, dataFamilyAxiomKey, dataTypeKey, emptyFamilyEquationIndex, emptyInstanceEnv, instanceEnvForClass, instanceEnvForClassArguments, instanceEnvLocal, instanceEnvLocalForHead, instanceEnvLocalMember, instanceEnvMember, patSynKey, patSynRecordHead, typeFamilyAxiomKey)
 import Aihc.Tc.Error
 import Aihc.Tc.Evidence
-import Aihc.Tc.FamilyOverlap (FamilyInstance, familyInstancesOf)
-import Aihc.Tc.Interface (FactEnv, ModuleOrigin, TcInterface (..), factEnvExtra, emptyFactEnv, termKeysNamed, factEnvClass, factEnvClasses, factEnvDataType, factEnvDataTypes, factEnvFamilyPairs, factEnvInstancesOfModule, factEnvModuleDataTypes, factEnvPatSyn, factEnvPatSyns, factEnvTerm, factEnvTermPackages, factEnvTyCon, factEnvKindPolymorphicTyCon, factEnvTyCons, factEnvTypeFamily, factEnvTypeSynonym)
+import Aihc.Tc.FamilyOverlap (FamilyInstance, FamilyInstanceIndex)
+import Aihc.Tc.Interface (FactEnv, ModuleOrigin, TcInterface (..), factEnvExtra, emptyFactEnv, termKeysNamed, factEnvClass, factEnvClasses, factEnvDataType, factEnvDataTypes, factEnvFamilyInstances, factEnvFamilyPairs, factEnvInstancesOfModule, factEnvModuleDataTypes, factEnvPatSyn, factEnvPatSyns, factEnvTerm, factEnvTermPackages, factEnvTyCon, factEnvKindPolymorphicTyCon, factEnvTyCons, factEnvTypeFamily, factEnvTypeSynonym)
 import Aihc.Tc.Solve.ProofGraph (Components, ProofGraph)
 import Aihc.Tc.Syntax (Name (..), SourceSpan, TupleFlavor (..), UnqualifiedName (..), binderResolved, nameText, termResolved, typeResolved, unqualifiedNameText)
 import Aihc.Tc.TypeScheme (equivalentTypeSchemes)
@@ -2666,9 +2666,9 @@ getOwnFamilyInstances = getsDeclarations tcsOwnFamilyInstances
 getDataFamilyInstanceMap :: TcM (Map TcAxiomKey DataFamilyInstanceInfo)
 getDataFamilyInstanceMap = getsDeclarations tcsDataFamilyInstances
 
--- | The instances of one open type family or data family in scope.
-getFamilyInstances :: TcM (TyCon -> [FamilyInstance])
-getFamilyInstances = getsDeclarations (\state -> familyInstancesOf (tcsFamilyEquations state) (tcsDataFamilyInstances state))
+-- | The imported instances of open type families and data families.
+getImportedFamilyInstances :: TcM FamilyInstanceIndex
+getImportedFamilyInstances = getsDeclarations (factEnvFamilyInstances . tcsFacts)
 
 -- | The pairs of imported family instances that this module group must
 -- compare. See 'factEnvFamilyPairs'.
