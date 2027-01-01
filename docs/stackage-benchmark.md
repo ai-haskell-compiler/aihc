@@ -3,18 +3,21 @@
 `aihc-dev stackage` measures the parser, name resolution, and the type checker over a Stackage snapshot.
 It uses one core.
 
+All platforms use one corpus: the text for AMD64 Linux.
+The front end does not depend on the platform, thus a run on macOS can use this text.
+
 ## Download the corpus
 
 ```sh
 just stackage-corpus download
 ```
 
-This command downloads a published corpus of `lts-25` for this platform, thus you do not need the preparation.
+This command downloads the published corpus of `lts-25`, thus you do not need the preparation.
 To get a different snapshot, put its name after `download`.
 The command needs no credentials.
 
 The corpus contains the core libraries of the checkout that made it.
-If the core libraries changed much after that, run `just stackage prepare`.
+If the core libraries changed much after that, run `just stackage prepare` on AMD64 Linux.
 The preparation uses the splices of the downloaded corpus, thus it does not flatten these packages again.
 
 ## Publish the corpus
@@ -23,7 +26,8 @@ The preparation uses the splices of the downloaded corpus, thus it does not flat
 just stackage-corpus publish
 ```
 
-This command compresses the corpus of a complete preparation, and it uploads the archive to the R2 bucket.
+Run this command on AMD64 Linux.
+It compresses the corpus of a complete preparation, and it uploads the archive to the R2 bucket.
 Set `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and `AWS_ENDPOINT_URL` first.
 The bucket is public.
 The command does not change an earlier archive, but the next downloads use the new archive.
@@ -37,6 +41,12 @@ just stackage prepare
 This command builds `aihc-dev`, and it runs `aihc-dev stackage prepare` in the `stackage` shell.
 This shell has the preprocessors and the C libraries that the packages need.
 Put the options of `aihc-dev` after `prepare`.
+
+Run it on AMD64 Linux.
+A package with C code, such as `clock`, needs the C headers of Linux.
+On a different host, the command stops, thus it does not change a downloaded corpus.
+To prepare the text of a different target, give the option `--target`.
+This text then has a directory of its own, and a measured run uses it only with the same option.
 
 The command does these steps for the library of each package:
 

@@ -1,7 +1,7 @@
 module Test.Stackage (stackageTests) where
 
 import Aihc.Cabal (ModuleRenaming (..))
-import Aihc.Dev.Stackage (StackageAction (..), StackageOptions (..), runStackage)
+import Aihc.Dev.Stackage (StackageAction (..), StackageOptions (..), preparationTarget, runStackage, targetSuffix)
 import Aihc.Dev.Stackage.Corpus
 import Aihc.Dev.Stackage.Prepare (PrepareOptions (..), applyHiddenNames, failureRecord, flattenFailedPath, flattenedBefore, hasFlatText)
 import Aihc.Dev.Stackage.Queue (runBuilds)
@@ -133,6 +133,13 @@ stackageTests =
           "the module that exports its imports, without MagicHash"
           "module N (module M) where\nimport M hiding ((+++), data Hidden, type Kind)\n"
           (change "module N (module M) where\nimport M\n"),
+      -- Defects: a preparation on macOS changes the downloaded Linux corpus,
+      -- or a Linux host puts the same corpus in two directories.
+      testCase "the corpus is for AMD64 Linux on each host" $ do
+        let made host = either (const Nothing) Just . preparationTarget (Just host)
+            portable = LinuxAmd64 Amd64Portable
+        assertEqual "the targets" [Nothing, Just portable, Just AppleArm64] [made AppleArm64 Nothing, made portable Nothing, made portable (Just AppleArm64)]
+        assertEqual "the directories" ["", "", "-arm64-macos-apple"] (map targetSuffix [Nothing, Just portable, Just AppleArm64]),
       -- Defects: a measured run starts a preparation, which runs configure
       -- scripts. Or it changes the files of a different run. Or it reads
       -- the text of a preparation that stopped.
