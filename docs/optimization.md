@@ -37,6 +37,10 @@ A dictionary fact lets the simplifier select a method across module boundaries.
 The simplifier does not copy costly shared dictionary fields.
 `NOINLINE` values and private constructors remain unavailable to consumers.
 
+The equal alternatives of each case merge before the interface measures a body.
+A function that names each constructor of a type often gives the same result for most of them.
+Its source has one alternative for each constructor, but it becomes small after the merge.
+
 A dictionary of an instance with a type variable, such as `Monad (ST s)`, is also a fact.
 A method that the class default gives is an application of the default method.
 The interface copies such an application, because the copy does no more work than the call.

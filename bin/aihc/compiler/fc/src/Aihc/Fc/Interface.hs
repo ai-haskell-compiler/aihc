@@ -310,7 +310,8 @@ exposeInterfaceHelpers :: PackageId -> InterfacePolicy -> Program -> Program
 exposeInterfaceHelpers primPackage policy source =
   program {programDecls = concatMap expose (programDecls program)}
   where
-    program = mergeProgramAlternatives primPackage source
+    -- The merge can remove the last use of an import.
+    program = pruneImports (mergeProgramAlternatives primPackage source)
     env = typeEnvFromProgram primPackage split
     -- Each value takes its messages out of its body. Only a value that a
     -- consumer copies keeps this form. See 'nameMessages'.
