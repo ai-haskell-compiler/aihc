@@ -80,6 +80,7 @@ module Aihc.Grin.Syntax
 where
 
 import Aihc.Util.Occurrences qualified as Occurrences
+import Control.DeepSeq (NFData (..))
 import Data.ByteString (ByteString)
 import Data.Char (isDigit)
 import Data.List (mapAccumL)
@@ -998,3 +999,104 @@ forwardedResultUses expr =
     GrinBind [] (GrinPrimitiveCall (TupleRep []) "touch#" [owner]) body ->
       (owner :) <$> forwardedResultUses body
     _ -> Nothing
+
+-- * Evaluation
+
+-- The fields of the types are strict. Thus only the lists need a walk.
+
+instance NFData FunctionName where
+  rnf name = name `seq` ()
+
+instance NFData GrinFunction where
+  rnf (GrinFunction _ parameters resultRep body) = rnf parameters `seq` rnf resultRep `seq` rnf body
+
+instance NFData GrinExpr where
+  rnf expression =
+    case expression of
+      GrinConstant values -> rnf values
+      GrinBind vars value body -> rnf vars `seq` rnf value `seq` rnf body
+      GrinStore node -> rnf node
+      GrinEnsureHeap size roots -> rnf size `seq` rnf roots
+      GrinAllocate size pinned roots -> rnf size `seq` rnf pinned `seq` rnf roots
+      GrinSafepoint frame roots -> rnf frame `seq` rnf roots
+      GrinStoreUnchecked node -> rnf node
+      GrinStoreRec bindings body -> rnf bindings `seq` rnf body
+      GrinStoreRecUnchecked bindings body -> rnf bindings `seq` rnf body
+      GrinUpdate pointer value -> rnf pointer `seq` rnf value
+      GrinEval _ runtimeRep value -> rnf runtimeRep `seq` rnf value
+      GrinCpsEval _ runtimeRep value continuation -> rnf runtimeRep `seq` rnf value `seq` rnf continuation
+      GrinFetch tag pointer -> rnf tag `seq` rnf pointer
+      GrinIfWhnf value ready slow -> rnf value `seq` rnf ready `seq` rnf slow
+      GrinCall resultRep _ arguments -> rnf resultRep `seq` rnf arguments
+      GrinPrimitiveCall runtimeRep _ arguments -> rnf runtimeRep `seq` rnf arguments
+      GrinCpsPrimitiveCall runtimeRep _ arguments continuation -> rnf runtimeRep `seq` rnf arguments `seq` rnf continuation
+      GrinApply resultRep function groups -> rnf resultRep `seq` rnf function `seq` rnf groups
+      GrinForward -> ()
+      GrinCpsApply resultRep function groups continuation -> rnf resultRep `seq` rnf function `seq` rnf groups `seq` rnf continuation
+      GrinContinue continuation values -> rnf continuation `seq` rnf values
+      GrinCpsRaise continuation exception -> rnf continuation `seq` rnf exception
+      GrinUpdateBlackhole pointer value -> rnf pointer `seq` rnf value
+      GrinCpsUpdate _ place node -> rnf place `seq` rnf node
+      GrinHalt values -> rnf values
+      GrinExit status -> rnf status
+      GrinCase scrutinee binder alternatives -> rnf scrutinee `seq` rnf binder `seq` rnf alternatives
+      GrinThrow exception -> rnf exception
+      GrinCatch runtimeRep action handler values -> rnf runtimeRep `seq` rnf action `seq` rnf handler `seq` rnf values
+      GrinForeignCallExpr call arguments -> rnf (grinForeignCallSignature call) `seq` rnf arguments
+
+instance NFData GrinAlt where
+  rnf (GrinAlt con binders rhs) = rnf con `seq` rnf binders `seq` rnf rhs
+
+instance NFData GrinAltCon where
+  rnf con =
+    case con of
+      GrinDataAlt {} -> ()
+      GrinTagAlt tag -> rnf tag
+      GrinLitAlt literal -> rnf literal
+      GrinDefaultAlt -> ()
+
+instance NFData GrinNode where
+  rnf (GrinNode tag fields) = rnf tag `seq` rnf fields
+
+instance NFData GrinNodeTag where
+  rnf tag =
+    case tag of
+      GrinConstructor {} -> ()
+      GrinClosure _ layouts -> rnf layouts
+      GrinThunk {} -> ()
+
+instance NFData GrinValue where
+  rnf value =
+    case value of
+      GrinVarValue var -> rnf var
+      GrinGlobalValue {} -> ()
+      GrinLitValue literal -> rnf literal
+
+instance NFData GrinVar where
+  rnf var = rnf (grinVarRuntimeRep var)
+
+instance NFData GrinLiteral where
+  rnf literal =
+    case literal of
+      GrinLitInt runtimeRep _ -> rnf runtimeRep
+      GrinLitChar runtimeRep _ -> rnf runtimeRep
+      GrinLitAddr {} -> ()
+
+instance NFData GrinResultRep where
+  rnf resultRep =
+    case resultRep of
+      ResultRep runtimeRep -> rnf runtimeRep
+      ResultForwarded -> ()
+
+instance NFData GrinRep where
+  rnf runtimeRep =
+    case runtimeRep of
+      SumRep alternatives -> rnf alternatives
+      TupleRep components -> rnf components
+      _ -> ()
+
+instance NFData GrinForeignSignature where
+  rnf (GrinForeignSignature arguments _ _) = rnf arguments
+
+instance NFData GrinForeignType where
+  rnf foreignType = foreignType `seq` ()

@@ -28,7 +28,9 @@ where
 
 import Aihc.Grin.Cps (ContinuationFrameKind, mapEnumeration)
 import Aihc.Grin.Gc (GcGrinProgram (..))
+import Aihc.Grin.Parallel (mapFunctions, overFunctions)
 import Aihc.Grin.Syntax
+import Control.DeepSeq (NFData (..))
 import Control.Monad (guard)
 import Control.Monad.Trans.State.Strict (State, evalState, get, put)
 import Data.Bits (xor)
@@ -99,14 +101,17 @@ identicalFunctions facts program = mergeRounds candidates groups users (MonoidMa
     -- function get a key. A merge changes only the functions that a key
     -- refers to, and the shape does not contain them. Thus a function
     -- without a partner here gets no partner in a later round.
-    eligible = [(shapeHash (facts (grinFunctionName function)) function, (index, function)) | (index, function) <- zip [0 ..] (grinFunctions program), not (Set.member (grinFunctionName function) exported)]
+    eligible =
+      [ (shape, (index, function))
+      | (index, function, shape) <- zip3 [0 ..] functions (overFunctions (\function -> shapeHash (facts (grinFunctionName function)) function) functions),
+        not (Set.member (grinFunctionName function) exported)
+      ]
+    functions = grinFunctions program
     shared = IntMap.keysSet (IntMap.filter id (IntMap.fromListWith (\_ _ -> True) [(shape, False) | (shape, _) <- eligible]))
     candidates =
       IntMap.fromList
-        [ (index, (grinFunctionName function, hashedKey (functionKey facts function)))
-        | (shape, (index, function)) <- eligible,
-          IntSet.member shape shared
-        ]
+        (zipWith (\(index, function) key -> (index, (grinFunctionName function, key))) partners (overFunctions (hashedKey . functionKey facts) (map snd partners)))
+    partners = [entry | (shape, entry) <- eligible, IntSet.member shape shared]
     groups = positionsByKey candidates
     users =
       MonoidMap.fromList
@@ -213,12 +218,10 @@ replaceFunctions replacements gc =
 
 replaceProgramFunctions :: Map FunctionName FunctionName -> GrinProgram -> GrinProgram
 replaceProgramFunctions replacements program =
-  program
-    { grinFunctions =
-        [ function {grinFunctionBody = replaceExpr rename (grinFunctionBody function)}
-        | function <- grinFunctions program,
-          not (Map.member (grinFunctionName function) replacements)
-        ],
+  mapFunctions
+    (\function -> function {grinFunctionBody = replaceExpr rename (grinFunctionBody function)})
+    program
+    { grinFunctions = filter (\function -> Map.notMember (grinFunctionName function) replacements) (grinFunctions program),
       grinGlobals =
         [ global {grinGlobalNode = replaceNode rename (grinGlobalNode global)}
         | global <- grinGlobals program
@@ -303,6 +306,10 @@ data Key
 -- order of the keys does not change from one run to the next.
 data HashedKey = HashedKey !Int !Key
   deriving (Eq, Ord)
+
+-- | The hash reads each part of the key.
+instance NFData HashedKey where
+  rnf key = key `seq` ()
 
 hashedKey :: Key -> HashedKey
 hashedKey key = HashedKey (hashKey key) key

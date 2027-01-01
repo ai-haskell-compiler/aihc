@@ -13,7 +13,7 @@ where
 import Aihc.Fc qualified as Fc
 import Aihc.Fc.Simplify (safePrimitiveCall)
 import Aihc.Fc.TypeOf qualified as TypeOf
-import Aihc.Grin.Anf (normalizeGrinProgram)
+import Aihc.Grin.Anf (normalizeGrinFunction, normalizeGrinProgram)
 import Aihc.Grin.Dce (sweptGrinProgram)
 import Aihc.Grin.Lint (GrinLintError (..), lintNodeArities)
 import Aihc.Grin.Lower.Env (FunctionSource (..), LocalFunction (..), LoopEnvironment (..), LowerEnv (..), LowerM, LowerState (..), PublicEntry (..), applyArgumentGroups, applySubstitution, bindLocal, collectApplications, constructorTag, declarePrimitive, emitApplication, emitFunction, emitFunctionAt, emitGlobalApplication, extendTermBinder, extendTypeBinder, freshFunction, freshVar, freshVars, hasValueGlobal, isNullaryConstructor, lambdaSourced, liftEither, localFunctionArity, lookupGlobalName, lookupNameType, partialConstructorArity, privateFunctionNode, reduce, sourcedBy, stableGlobalName, stripValueWrappers, substituteTypeBinder, throwLower, valueGlobalName)
@@ -21,9 +21,10 @@ import Aihc.Grin.Lower.Representation (binderRep, constructorArgumentTypes, cons
 import Aihc.Grin.Lower.Foreign (foreignDependencies, foreignFunction, lowerForeignCallBody, lowerForeignExport, lowerRunRW, splitForAlls, splitOperationalArrows, splitOperationalFunctionType)
 import Aihc.Grin.Simplify (simplifyGrinProgram)
 import Aihc.Grin.Syntax
-import Aihc.Grin.Tidy (tidyGrinProgram)
+import Aihc.Grin.Tidy (tidyGrinProgramWith)
 import Aihc.Resolve (PackageId (..))
 import Aihc.Tc.Types (Unique (..))
+import Control.DeepSeq (rnf)
 import Control.Monad (foldM, forM, forM_, when, zipWithM)
 import Control.Monad.Trans.State.Strict (get, gets, mapStateT, modify', put, runStateT)
 import Data.IntSet qualified as IntSet
@@ -89,31 +90,36 @@ lowerProgramWith compact primPackage program = do
     valueGlobals <- valueGlobalNames env [declaration | Fc.DeclVal declaration <- Fc.programDecls program]
     modify' (\state -> state {lowerValueGlobalNames = valueGlobals})
     mconcat <$> mapM (lowerDecl env) (Fc.programDecls program)
-  finishGrinProgram
-    GrinProgram
-      { grinConstructors = topConstructors parts <> reverse (lowerEnvironmentConstructorsRev finalState),
-        grinPrimitives = Map.elems (lowerPrimitives finalState),
-        grinForeignCalls = Map.elems (lowerForeignCalls finalState),
-        grinGlobals =
-          topGlobals parts
-            -- A static closure exists only because a private
-            -- function of this module is used as a value, so no
-            -- other module can name it.
-            <> [GrinGlobal name node GrinPrivate | (name, node) <- Map.toList (lowerValueGlobals finalState)]
-            -- C code calls a foreign export through its global, so the
-            -- global is a root of reachability.
-            <> [GrinGlobal name node GrinPub | (name, node) <- Map.toList (lowerExportGlobals finalState)],
-        grinFunctions = reverse (lowerFunctionsRev finalState),
-        grinExternFunctions = Map.elems (lowerExternFunctions finalState),
-        grinExportedFunctions = map publicEntryName (Map.elems publicEntries),
-        grinSourceLocations = sourceLocations program (lowerFunctionValuesRev finalState),
-        grinImportedConstructors =
-          Map.fromList
-            [ (constructorTag name, index)
-            | (name, index) <- Map.toList (constructorIndexTable types),
-              name `Set.notMember` declaredConstructors
-            ]
-      }
+  -- The passes that follow give the functions of a whole program to other
+  -- threads. The evaluation of shared lazy data is costly, so this thread
+  -- does it.
+  let functions = reverse (lowerFunctionsRev finalState)
+  rnf functions `seq`
+    finishGrinProgram
+      GrinProgram
+        { grinConstructors = topConstructors parts <> reverse (lowerEnvironmentConstructorsRev finalState),
+          grinPrimitives = Map.elems (lowerPrimitives finalState),
+          grinForeignCalls = Map.elems (lowerForeignCalls finalState),
+          grinGlobals =
+            topGlobals parts
+              -- A static closure exists only because a private
+              -- function of this module is used as a value, so no
+              -- other module can name it.
+              <> [GrinGlobal name node GrinPrivate | (name, node) <- Map.toList (lowerValueGlobals finalState)]
+              -- C code calls a foreign export through its global, so the
+              -- global is a root of reachability.
+              <> [GrinGlobal name node GrinPub | (name, node) <- Map.toList (lowerExportGlobals finalState)],
+          grinFunctions = functions,
+          grinExternFunctions = Map.elems (lowerExternFunctions finalState),
+          grinExportedFunctions = map publicEntryName (Map.elems publicEntries),
+          grinSourceLocations = sourceLocations program (lowerFunctionValuesRev finalState),
+          grinImportedConstructors =
+            Map.fromList
+              [ (constructorTag name, index)
+              | (name, index) <- Map.toList (constructorIndexTable types),
+                name `Set.notMember` declaredConstructors
+              ]
+        }
 
 -- | The source locations of the functions and the constructors of a
 -- program. See 'grinSourceLocations'.
@@ -152,7 +158,7 @@ sourceLocations program functionValues =
 -- Normalizing first gives the simplifier flat bind spines, and normalizing
 -- again folds the copy binds it leaves behind. Sweeping between the two
 -- drops what simplification orphaned, so the rest of the pipeline never
--- sees it and 'tidyGrinProgram' renumbers only what survives.
+-- sees it and 'tidyGrinProgramWith' renumbers only what survives.
 --
 -- The finished program must build each thunk and closure node with the
 -- fields its function takes. The full lint is opt-in, but this check is
@@ -161,7 +167,7 @@ sourceLocations program functionValues =
 finishGrinProgram :: GrinProgram -> Either String GrinProgram
 finishGrinProgram program = do
   swept <- sweptGrinProgram (simplifyGrinProgram (normalizeGrinProgram program))
-  let finished = tidyGrinProgram (normalizeGrinProgram swept)
+  let finished = tidyGrinProgramWith normalizeGrinFunction swept
   case lintNodeArities finished of
     [] -> pure finished
     errors -> Left ("GRIN node arity check failed: " <> List.intercalate "; " (map renderNodeArityError errors))

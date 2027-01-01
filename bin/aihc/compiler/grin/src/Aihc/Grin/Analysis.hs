@@ -8,9 +8,10 @@ module Aihc.Grin.Analysis
     isSaturatedConstructor,
     NodeHolders,
     keepsNoOtherField,
+    functionVarUniqueRange,
+    maximumFunctionVarUnique,
     maximumProgramVarUnique,
     nodeHolders,
-    programVarUniqueRange,
   )
 where
 
@@ -159,14 +160,23 @@ freeValueVars value =
 freeNodeVars :: GrinNode -> Set GrinVar
 freeNodeVars = foldMap freeValueVars . grinNodeFields
 
+-- | The largest unique of a variable of a program, and 0 or more.
 maximumProgramVarUnique :: GrinProgram -> Int
-maximumProgramVarUnique program = snd (programVarUniqueRange program)
-
--- | The smallest and the largest unique of a variable of a program, with 0
--- in the range. One walk of the program gives both.
-programVarUniqueRange :: GrinProgram -> (Int, Int)
-programVarUniqueRange program =
+maximumProgramVarUnique program =
   case foldProgramVars program (UniqueRange 0 0) of
+    UniqueRange _ largest -> largest
+
+-- | The largest unique of a variable of a function, and 0 or more. A pass
+-- that gives a function new variables can number them from here, because
+-- two functions can use the same variable.
+maximumFunctionVarUnique :: GrinFunction -> Int
+maximumFunctionVarUnique function = snd (functionVarUniqueRange function)
+
+-- | The smallest and the largest unique of a variable of a function, with 0
+-- in the range. One walk of the function gives both.
+functionVarUniqueRange :: GrinFunction -> (Int, Int)
+functionVarUniqueRange function =
+  case foldFunctionVars (UniqueRange 0 0) function of
     UniqueRange smallest largest -> (smallest, largest)
 
 data UniqueRange = UniqueRange !Int !Int
@@ -182,29 +192,41 @@ foldProgramVars :: GrinProgram -> UniqueRange -> UniqueRange
 foldProgramVars program range0 =
   foldFunctions (foldGlobals (foldVars range0 (map fst (grinPrimitives program))) (grinGlobals program)) (grinFunctions program)
   where
-    foldVars range vars =
-      case vars of
-        [] -> range
-        var : rest -> let range' = addUnique range var in range' `seq` foldVars range' rest
     foldGlobals range globals =
       case globals of
         [] -> range
-        global : rest -> let range' = values range (grinNodeFields (grinGlobalNode global)) in range' `seq` foldGlobals range' rest
+        global : rest -> let range' = foldValues range (grinNodeFields (grinGlobalNode global)) in range' `seq` foldGlobals range' rest
     foldFunctions range functions =
       case functions of
         [] -> range
-        function : rest ->
-          let range' = expr (foldVars range (grinFunctionParameters function)) (grinFunctionBody function)
-           in range' `seq` foldFunctions range' rest
-    value range current =
-      case current of
-        GrinVarValue var -> addUnique range var
-        GrinGlobalValue {} -> range
-        GrinLitValue {} -> range
-    values range current =
-      case current of
-        [] -> range
-        first : rest -> let range' = value range first in range' `seq` values range' rest
+        function : rest -> let range' = foldFunctionVars range function in range' `seq` foldFunctions range' rest
+
+foldVars :: UniqueRange -> [GrinVar] -> UniqueRange
+foldVars range vars =
+  case vars of
+    [] -> range
+    var : rest -> let range' = addUnique range var in range' `seq` foldVars range' rest
+
+foldValue :: UniqueRange -> GrinValue -> UniqueRange
+foldValue range value =
+  case value of
+    GrinVarValue var -> addUnique range var
+    GrinGlobalValue {} -> range
+    GrinLitValue {} -> range
+
+foldValues :: UniqueRange -> [GrinValue] -> UniqueRange
+foldValues range values =
+  case values of
+    [] -> range
+    first : rest -> let range' = foldValue range first in range' `seq` foldValues range' rest
+
+-- | Add each variable of a function to the range.
+foldFunctionVars :: UniqueRange -> GrinFunction -> UniqueRange
+foldFunctionVars range0 function0 =
+  expr (foldVars range0 (grinFunctionParameters function0)) (grinFunctionBody function0)
+  where
+    value = foldValue
+    values = foldValues
     node range current = values range (grinNodeFields current)
     alternatives range current =
       case current of
