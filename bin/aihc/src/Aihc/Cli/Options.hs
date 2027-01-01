@@ -193,8 +193,8 @@ data BuildOptions = BuildOptions
     buildInfoTableMap :: !Bool,
     buildLto :: !Bool,
     buildOptimization :: !OptimizationLevel,
-    -- | The level of the packages that are not local, if it is not the
-    -- level of 'buildOptimization'.
+    -- | The level of the packages that are not local. Without a level, they
+    -- have the level of 'Aihc.Cli.Install.defaultDependencyLevel'.
     buildDependencyOptimization :: !(Maybe OptimizationLevel),
     -- | How a program at @-O2@ or @-Os@ evaluates and applies.
     buildObjectModel :: !ObjectModel,
@@ -433,9 +433,10 @@ data InstallOptions = InstallOptions
     installCheckPrimBounds :: !Bool,
     installLto :: !Bool,
     installOptimization :: !OptimizationLevel,
-    -- | The level of the packages that are not local, if it is not the
-    -- level of 'installOptimization'. The package that the user names always
-    -- has the level of 'installOptimization'.
+    -- | The level of the packages that are not local. Without a level, they
+    -- have the level of 'Aihc.Cli.Install.defaultDependencyLevel'. The
+    -- package that the user names always has the level of
+    -- 'installOptimization'.
     installDependencyOptimization :: !(Maybe OptimizationLevel),
     installReinstall :: !Bool,
     installNoCode :: !Bool,
@@ -1276,7 +1277,7 @@ dependencyOptimizationOption =
         (OA.eitherReader parseOptimizationLevel)
         ( OA.long "dependency-optimization"
             <> OA.metavar "LEVEL"
-            <> OA.help "Optimization level of the Hackage packages, the core libraries, and the build tools (default: the level of -O). A level that is different from the level of -O needs a build of each module: use the levels 0 and 1 without --lto"
+            <> OA.help "Optimization level of the Hackage packages, the core libraries, and the build tools (default: 1 at -O0 without --lto, and the level of -O in all other cases). A level that is different from the level of -O needs a build of each module: use the levels 0 and 1 without --lto"
         )
     )
 

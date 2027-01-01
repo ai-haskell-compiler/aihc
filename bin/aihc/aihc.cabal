@@ -308,6 +308,11 @@ library
     Aihc.Cli.Install.Tools
     Aihc.Cli.Install.Types
     Aihc.Cli.Install.Units
+    Aihc.Cli.Install.Units.Backend
+    Aihc.Cli.Install.Units.Dependencies
+    Aihc.Cli.Install.Units.Exact
+    Aihc.Cli.Install.Units.Splice
+    Aihc.Cli.Install.Units.Stamp
     Aihc.Cli.InterfaceSlice
     Aihc.Cli.LineEdit
     Aihc.Cli.Link
@@ -489,7 +494,6 @@ library
     Aihc.Cbor
     Aihc.Cbor.Buffer
     Aihc.Cli.InterfaceBytes
-    Aihc.Cli.InterfaceParts
     Aihc.Cli.InterfaceTyCons
     Aihc.DataFiles
     Aihc.Fc.Desugar.Value

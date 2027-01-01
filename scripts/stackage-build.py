@@ -454,6 +454,11 @@ class Run:
             str(self.compiler.executable), "install", package, "--ignore-project", "-w",
             "--unsafe-allow-known-bad-libraries", "-O", self.args.level, *self.constraints,
         ]  # fmt: skip
+        if self.args.level == "0":
+            # By default, the dependencies of a package at level 0 have the
+            # level 1. Each package is also installed on its own, thus it
+            # would compile two times.
+            command += ["--dependency-optimization", "0"]
         if self.args.store:
             command += ["--store", self.args.store]
         code, seconds = self.children.run(command, log, self.args.timeout, cwd=self.work, env=self.environment)

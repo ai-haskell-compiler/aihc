@@ -511,12 +511,13 @@ givenRewrites givens = do
   if any predicateMentionsMeta zonked
     then rewritesOfGivens givens
     else do
-      known <- lookupGivenRewrites zonked
+      set <- numberGivens zonked
+      known <- lookupGivenRewrites set
       case known of
         Just rewrites -> pure rewrites
         Nothing -> do
           rewrites <- rewritesOfGivens givens
-          recordGivenRewrites zonked rewrites
+          recordGivenRewrites set rewrites
           pure rewrites
 
 -- | The rewrites of 'givenRewrites', without the cache.
