@@ -1370,30 +1370,9 @@ mentionsGiven :: Pred -> EvTerm -> Bool
 mentionsGiven predicate evidence =
   case evidence of
     EvGiven given -> equalPred given predicate
-    EvDict _ _ _ arguments -> any (mentionsGiven predicate) arguments
-    EvSuperClass inner _ _ _ _ -> mentionsGiven predicate inner
-    EvCast inner _ -> mentionsGiven predicate inner
-    EvTypeable _ _ _ kindArguments arguments -> any (mentionsGiven predicate . snd) kindArguments || any (mentionsGiven predicate) arguments
-    EvTypeableLiteral _ _ _ _ inner -> mentionsGiven predicate inner
-    EvTypeableApp _ _ _ functionEvidence argumentEvidence -> mentionsGiven predicate functionEvidence || mentionsGiven predicate argumentEvidence
-    EvTypeLam _ body -> mentionsGiven predicate body
-    EvDictLam _ _ body -> mentionsGiven predicate body
-    EvTypeApp function _ -> mentionsGiven predicate function
-    EvDictApp function argument -> mentionsGiven predicate function || mentionsGiven predicate argument
-    EvCallStackPush _ _ _ parent -> mentionsGiven predicate parent
-    EvRecursive inner _ body -> not (equalPred inner predicate) && mentionsGiven predicate body
-    EvRecursiveGroup bindings body ->
-      not (or [equalPred inner predicate | (inner, _, _) <- bindings])
-        && (any (\(_, _, dictionary) -> mentionsGiven predicate dictionary) bindings || mentionsGiven predicate body)
-    EvVarTerm {} -> False
-    EvEqualityDict {} -> False
-    EvCoercible {} -> False
-    EvCoercion {} -> False
-    EvTypeLit {} -> False
-    EvHasField {} -> False
-    EvWithDict {} -> False
-    EvCallStackEmpty {} -> False
-    EvExceptionContextEmpty {} -> False
+    EvRecursive inner _ _ | equalPred inner predicate -> False
+    EvRecursiveGroup bindings _ | or [equalPred inner predicate | (inner, _, _) <- bindings] -> False
+    _ -> any (mentionsGiven predicate) (evidenceParts evidence)
 
 -- | Whether evidence holds a recursive dictionary or a group of recursive
 -- dictionaries.
@@ -1402,55 +1381,42 @@ containsRecursiveDictionary evidence =
   case evidence of
     EvRecursive {} -> True
     EvRecursiveGroup {} -> True
-    EvDict _ _ _ arguments -> any containsRecursiveDictionary arguments
-    EvSuperClass inner _ _ _ _ -> containsRecursiveDictionary inner
-    EvCast inner _ -> containsRecursiveDictionary inner
-    EvTypeable _ _ _ kindArguments arguments -> any (containsRecursiveDictionary . snd) kindArguments || any containsRecursiveDictionary arguments
-    EvTypeableLiteral _ _ _ _ inner -> containsRecursiveDictionary inner
-    EvTypeableApp _ _ _ functionEvidence argumentEvidence -> containsRecursiveDictionary functionEvidence || containsRecursiveDictionary argumentEvidence
-    EvTypeLam _ body -> containsRecursiveDictionary body
-    EvDictLam _ _ body -> containsRecursiveDictionary body
-    EvTypeApp function _ -> containsRecursiveDictionary function
-    EvDictApp function argument -> containsRecursiveDictionary function || containsRecursiveDictionary argument
-    EvCallStackPush _ _ _ parent -> containsRecursiveDictionary parent
-    EvVarTerm {} -> False
-    EvGiven {} -> False
-    EvEqualityDict {} -> False
-    EvCoercible {} -> False
-    EvCoercion {} -> False
-    EvTypeLit {} -> False
-    EvHasField {} -> False
-    EvWithDict {} -> False
-    EvCallStackEmpty {} -> False
-    EvExceptionContextEmpty {} -> False
+    _ -> any containsRecursiveDictionary (evidenceParts evidence)
 
 -- | Whether evidence names an evidence variable.
 mentionsEvidenceVariable :: EvTerm -> Bool
 mentionsEvidenceVariable evidence =
   case evidence of
     EvVarTerm {} -> True
-    EvGiven {} -> False
-    EvDict _ _ _ arguments -> any mentionsEvidenceVariable arguments
-    EvSuperClass inner _ _ _ _ -> mentionsEvidenceVariable inner
-    EvCast inner _ -> mentionsEvidenceVariable inner
-    EvTypeable _ _ _ kindArguments arguments -> any (mentionsEvidenceVariable . snd) kindArguments || any mentionsEvidenceVariable arguments
-    EvTypeableLiteral _ _ _ _ inner -> mentionsEvidenceVariable inner
-    EvTypeableApp _ _ _ functionEvidence argumentEvidence -> mentionsEvidenceVariable functionEvidence || mentionsEvidenceVariable argumentEvidence
-    EvTypeLam _ body -> mentionsEvidenceVariable body
-    EvDictLam _ _ body -> mentionsEvidenceVariable body
-    EvTypeApp function _ -> mentionsEvidenceVariable function
-    EvDictApp function argument -> mentionsEvidenceVariable function || mentionsEvidenceVariable argument
-    EvCallStackPush _ _ _ parent -> mentionsEvidenceVariable parent
-    EvRecursive _ _ body -> mentionsEvidenceVariable body
-    EvRecursiveGroup bindings body -> any (\(_, _, dictionary) -> mentionsEvidenceVariable dictionary) bindings || mentionsEvidenceVariable body
-    EvEqualityDict {} -> False
-    EvCoercible {} -> False
-    EvCoercion {} -> False
-    EvTypeLit {} -> False
-    EvHasField {} -> False
-    EvWithDict {} -> False
-    EvCallStackEmpty {} -> False
-    EvExceptionContextEmpty {} -> False
+    _ -> any mentionsEvidenceVariable (evidenceParts evidence)
+
+-- | The evidence terms directly inside an evidence term.
+evidenceParts :: EvTerm -> [EvTerm]
+evidenceParts evidence =
+  case evidence of
+    EvDict _ _ _ arguments -> arguments
+    EvSuperClass inner _ _ _ _ -> [inner]
+    EvCast inner _ -> [inner]
+    EvTypeable _ _ _ kindArguments arguments -> map snd kindArguments <> arguments
+    EvTypeableLiteral _ _ _ _ inner -> [inner]
+    EvTypeableApp _ _ _ function argument -> [function, argument]
+    EvTypeLam _ body -> [body]
+    EvDictLam _ _ body -> [body]
+    EvTypeApp function _ -> [function]
+    EvDictApp function argument -> [function, argument]
+    EvCallStackPush _ _ _ parent -> [parent]
+    EvRecursive _ _ body -> [body]
+    EvRecursiveGroup bindings body -> [dictionary | (_, _, dictionary) <- bindings] <> [body]
+    EvVarTerm {} -> []
+    EvGiven {} -> []
+    EvEqualityDict {} -> []
+    EvCoercible {} -> []
+    EvCoercion {} -> []
+    EvTypeLit {} -> []
+    EvHasField {} -> []
+    EvWithDict {} -> []
+    EvCallStackEmpty {} -> []
+    EvExceptionContextEmpty {} -> []
 
 -- | The instances of a class that can match the arguments now or later. A
 -- type family application can reduce to each type, so it selects no
