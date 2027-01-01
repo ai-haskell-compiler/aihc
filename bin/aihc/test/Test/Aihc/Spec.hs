@@ -1100,6 +1100,11 @@ test_testSuiteSplices getStore getEngineStore = do
 -- text-builder-linear showed this. A type with a type variable gets no
 -- signature, because the variable has no name in the module. A type @Unit@
 -- of the package keeps its name. Before, the compiler wrote it as @()@.
+--
+-- A declaration does not see the declarations below a top-level splice. The
+-- flat module has no splices. Thus an imported name has its module when a
+-- lower declaration has the same name, and a local variable does not.
+-- Before, such a name was ambiguous. The package plotlyhs showed this.
 test_flattenOwnModule :: IO SeedStore -> Assertion
 test_flattenOwnModule getStore =
   withSandbox getStore "aihc-flatten-own-module" $ \sandbox -> do
@@ -1113,6 +1118,12 @@ test_flattenOwnModule getStore =
     assertBool ("the result of the splice has its type:\n" <> T.unpack typed) ("minBound) :: Flat.Prelude.Char)" `T.isInfixOf` typed)
     assertBool ("the type Unit of the package is not the unit type:\n" <> T.unpack typed) ("Unit) :: Flat.Maker.Unit)" `T.isInfixOf` typed)
     assertEqual "the result with a type variable" ["pass = ((\\ value_1 -> value_1))"] (filter ("pass =" `T.isPrefixOf`) (T.lines typed))
+    groups <- TIO.readFile (output </> "Groups.hs")
+    let qualified = filter ("Flat." `T.isInfixOf`) (filter (not . T.isPrefixOf "import ") (T.lines groups))
+    assertEqual
+      "the names that get their module"
+      ["above = Flat.Prelude.False", "imported = Flat.Prelude.id", "promoted :: Flag 'Flat.Prelude.True", "updated field record = record {Flat.Maker.field = field}"]
+      qualified
 
 -- | With @--unsafe-disable-th-sandbox=program@, a build runs the splices
 -- of the executable @program@ in a native program for the host, not in the

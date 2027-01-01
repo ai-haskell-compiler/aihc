@@ -4,9 +4,11 @@ version: 0.1.0.0
 build-type: Simple
 
 -- The splice of User names Hidden, which User does not import. Only the
--- body of the first splice of Typed gives the type of its result.
+-- body of the first splice of Typed gives the type of its result. The
+-- declarations below the splice of Groups have names of the Prelude.
 library
   exposed-modules:
+    Groups
     Typed
     User
 
