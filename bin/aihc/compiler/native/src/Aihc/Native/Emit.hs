@@ -11,7 +11,6 @@ module Aihc.Native.Emit
     compileLirObjectWith,
     writeLirObjectWith,
     writeGrinObjectWith,
-    writeGrinObjectPartsWith,
     ModuleParts (..),
     largeModuleParts,
   )
@@ -39,7 +38,7 @@ import Data.ByteString.Lazy qualified as BL
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (mapAccumL)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (isJust)
+import Data.Maybe (fromMaybe, isJust)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text.IO qualified as TIO
@@ -93,7 +92,7 @@ nativeStepName step = case step of
   StepFinish -> "finish"
 
 -- | The time of each native step, in the units of a clock that the caller
--- gives. The threads of 'writeGrinObjectPartsWith' add to the same value.
+-- gives. The threads of 'writeGrinObjectParts' add to the same value.
 data NativeSteps = NativeSteps !(IO Word64) !(IORef (Map.Map NativeStep Word64))
 
 newNativeSteps :: IO Word64 -> IO NativeSteps
@@ -217,10 +216,20 @@ writeLirObjectWith backend lint lirModule path =
   withObjectWriter False path (obImage backend False) $ \object ->
     compileNativeTo lint (obNative backend) (writeStatement backend object) (seal object) lirModule >>= checked
 
--- | Consume each LIR item as GC-GRIN conversion completes it.
-writeGrinObjectWith :: (Ord register, Show error) => ObjectBackend statement register error -> Maybe TemplateCache -> Maybe NativeSteps -> Bool -> Lower.ModuleSettings -> Maybe FilePath -> GcGrinProgram -> FilePath -> IO ()
+-- | Write the object of a GC-GRIN program. With parts, a large module goes
+-- to more than one thread. The object depends on the module only, not on
+-- the threads.
+writeGrinObjectWith :: (Ord register, Show error) => ObjectBackend statement register error -> Maybe ModuleParts -> Maybe NativeSteps -> Bool -> Lower.ModuleSettings -> Maybe FilePath -> GcGrinProgram -> FilePath -> IO ()
 {-# INLINEABLE writeGrinObjectWith #-}
-writeGrinObjectWith backend templates steps lint settings dumpPath gcProgram path = do
+writeGrinObjectWith backend parts steps lint settings dumpPath gcProgram path =
+  fromMaybe
+    (writeWholeGrinObject backend (parts >>= modulePartsTemplates) steps lint settings dumpPath gcProgram path)
+    (parts >>= \moduleParts -> writeGrinObjectParts backend steps lint settings moduleParts dumpPath gcProgram path)
+
+-- | Consume each LIR item as GC-GRIN conversion completes it.
+writeWholeGrinObject :: (Ord register, Show error) => ObjectBackend statement register error -> Maybe TemplateCache -> Maybe NativeSteps -> Bool -> Lower.ModuleSettings -> Maybe FilePath -> GcGrinProgram -> FilePath -> IO ()
+{-# INLINEABLE writeWholeGrinObject #-}
+writeWholeGrinObject backend templates steps lint settings dumpPath gcProgram path = do
   -- The optional declaration pass repeats conversion without retention of bodies.
   symbols <- if lint then declarations else pure Map.empty
   consumed <- newIORef 0
@@ -295,7 +304,7 @@ data ModuleParts = ModuleParts
 largeModuleParts :: Int -> (IO () -> IO ()) -> Maybe TemplateCache -> ModuleParts
 largeModuleParts = ModuleParts Lower.partitionedModuleSize
 
--- | 'writeGrinObjectWith' for a large module, on more than one thread. The
+-- | 'writeWholeGrinObject' for a large module, on more than one thread. The
 -- lowering divides the module into parts (see
 -- 'Lower.lowerModulePartsTo'). Each part goes to its own object in memory,
 -- on the next free thread. Then the images of the parts join into one
@@ -306,11 +315,11 @@ largeModuleParts = ModuleParts Lower.partitionedModuleSize
 -- The Lir dump holds the items of each part, in the order of the parts.
 -- For a small module, with a Lir lint, or with settings that
 -- 'Lower.lowerPartitionable' refuses, there is no action, and the caller
--- uses 'writeGrinObjectWith'. These conditions do not depend on the number
+-- uses 'writeWholeGrinObject'. These conditions do not depend on the number
 -- of threads either.
-writeGrinObjectPartsWith :: (Ord register, Show error) => ObjectBackend statement register error -> Maybe NativeSteps -> Bool -> Lower.ModuleSettings -> ModuleParts -> Maybe FilePath -> GcGrinProgram -> FilePath -> Maybe (IO ())
-{-# INLINEABLE writeGrinObjectPartsWith #-}
-writeGrinObjectPartsWith backend steps lint settings moduleParts dumpPath gcProgram path
+writeGrinObjectParts :: (Ord register, Show error) => ObjectBackend statement register error -> Maybe NativeSteps -> Bool -> Lower.ModuleSettings -> ModuleParts -> Maybe FilePath -> GcGrinProgram -> FilePath -> Maybe (IO ())
+{-# INLINEABLE writeGrinObjectParts #-}
+writeGrinObjectParts backend steps lint settings moduleParts dumpPath gcProgram path
   | not lint,
     Lower.lowerPartitionable settings,
     Just (parts, tables) <- Lower.lowerModulePartsTo (modulePartsLeastSize moduleParts) (obLowerTarget backend) settings gcProgram = Just $ do
