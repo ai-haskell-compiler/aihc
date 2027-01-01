@@ -327,6 +327,15 @@ typedef enum {
   AIHC_SPARK_EVENT_COUNT
 } AihcSparkEvent;
 
+/* The state of the oldest spark of a private pool. See aihc_spark_take_old. */
+typedef enum {
+  AIHC_SPARK_KEPT_NO,
+  /* The running handoff or the last handoff kept it back. */
+  AIHC_SPARK_KEPT_NOW,
+  /* A handoff before the running handoff kept it back. */
+  AIHC_SPARK_KEPT_BEFORE
+} AihcSparkKept;
+
 /* The execution state of one capability. */
 struct AihcCapability {
   AihcMachine *machine;
@@ -600,10 +609,21 @@ struct AihcCapability {
   /* Not zero from a wake-up for a shared spark to the end of the idle
      wait. */
   uint64_t spark_wake;
+  /* Whether a handoff kept the oldest spark of the private pool back. See
+     AihcSparkKept. */
+  uint64_t spark_kept;
   /* Not zero when the next handoff of a spark must wait until
      spark_collect_ns, because it needs a collection. */
   uint64_t spark_deferred;
   uint64_t spark_collect_ns;
+  /* The start of the shared spark that a spark thread evaluates, or zero, and
+     the number of the updates of global thunks at that time. See
+     aihc_spark_shared_end. */
+  uint64_t spark_shared_ns;
+  uint64_t spark_shared_updates;
+  /* The time of the first check that found a spark thread in the run queue, or
+     zero after a spark thread ran. */
+  uint64_t spark_wait_ns;
   /* Not zero when the spark threads of the run queue do not move. */
   uint64_t spark_threads_stay;
   /* The counts of the sparks. See AihcSparkEvent. */
@@ -846,6 +866,8 @@ struct AihcMachine {
   /* The number of capabilities that run a shared spark and have no private
      spark. Each of them soon needs the next shared spark. */
   uint64_t spark_hungry_count;
+  /* No capability gives a spark away before this time. */
+  uint64_t spark_share_ns;
   /* Not zero after the start of the first spark thread. */
   uint64_t spark_threads_used;
   /* The bytes that the gen2 cycle marked, and the mark work that the

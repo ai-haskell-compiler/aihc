@@ -1621,6 +1621,8 @@ typedef struct AihcGcProfile {
 
 /* The sum of the collector profiles of all capabilities. */
 void aihc_gc_profile_sum(const AihcMachine *machine, AihcGcProfile *sum);
+/* The number of updates of global thunks by one capability. */
+uint64_t aihc_gc_old_updates(const AihcCapability *capability);
 
 /* The stops of the machine: the time from the request of a stop to its
    end, the time from the request until every other capability parked, and

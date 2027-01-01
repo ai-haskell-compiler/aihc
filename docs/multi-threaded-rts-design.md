@@ -729,6 +729,13 @@ asks too, and the owner gives two sparks for it. Thus that capability does not
 wait between two small sparks. An owner that does not allocate does not fail a
 heap check, thus it does not give sparks away.
 
+**The oldest spark.** A thread that makes a list of sparks usually evaluates
+the oldest one next. If a handoff gives that spark away, both capabilities
+evaluate it at the same time. Then both go to the next spark, and the second
+capability gives no gain. Thus a handoff keeps the oldest spark back one time
+and gives the sparks behind it. In a recursive computation, the oldest spark
+has no value at the next handoff. That handoff then gives it away.
+
 **Spark threads.** A capability without a runnable thread starts a spark
 thread. That thread evaluates one spark after the other: first the newest
 private sparks, then the shared sparks. It stops when it finds no spark or
@@ -750,11 +757,26 @@ sparks and a large local heap. Thus these collections use at most one fifth of
 the time of the capability. Before the next collection is permitted, the sparks
 and the spark thread stay on their capability.
 
+**The move of a spark thread.** A spark thread that stopped in the middle of a
+spark moves only after it waited for 5 ms. Frequently the other thread only
+takes the value of an earlier spark and then waits for the next one. Then the
+spark thread continues on its capability. A move makes the data of the
+evaluation global, and the rest of the evaluation is then slower. While a spark
+thread runs, the thread that waits on the same capability does not move. It
+runs after the next context switch. That thread usually made the sparks, and
+its move makes all data that it reaches global.
+
 **The cost of a result.** A shared thunk is global, so its value must be global
 too. The update of the thunk promotes the value. When the value is a lazy
 list, its tail is a thunk, which is then also global. Thus each cell of the
 list has its own promotion. A spark that gives a small or a strict value does
 not have this cost.
+
+The runtime counts the updates of global thunks during each shared spark. One
+update needs approximately 200 ns. When the updates took more than half of the
+time of a spark, the next handoffs wait for four times that time. Thus sparks
+that cost more than they give use at most one fifth of the time. The owner
+evaluates the other sparks itself, without promotions.
 
 The runtime statistics count the sparks. See "Runtime statistics" in
 [native-runtime-objects.md](native-runtime-objects.md).

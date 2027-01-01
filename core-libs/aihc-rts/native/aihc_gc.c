@@ -746,6 +746,10 @@ void aihc_gc_profile_sum(const AihcMachine *machine, AihcGcProfile *sum) {
       __atomic_load_n(&aihc_marker_thread_deferred, __ATOMIC_RELAXED);
 }
 
+uint64_t aihc_gc_old_updates(const AihcCapability *capability) {
+  return aihc_gc_profiles[capability->index].update_old_count;
+}
+
 /* The bytes that the capabilities had copied into gen2 when the active
    cycle started, and whether the last cycle that ended was not a
    collection of every generation. A stop or the single capability guards
@@ -4439,12 +4443,13 @@ static void aihc_update_stable_names(AihcGcContext *context) {
 /* Sparks. See "Sparks" in docs/multi-threaded-rts-design.md. A spark pool
    has weak references, as in GHC: a spark whose thunk no thread can reach is
    work that no thread needs. A pool also drops the thunks that a thread
-   evaluated. */
-static void aihc_sparks_prune_pool(AihcGcContext *context, AihcValue **sparks,
-                                   uint64_t capacity, uint64_t first,
-                                   uint64_t *count) {
+   evaluated. The result says whether the oldest spark stays in the pool. */
+static int aihc_sparks_prune_pool(AihcGcContext *context, AihcValue **sparks,
+                                  uint64_t capacity, uint64_t first,
+                                  uint64_t *count) {
   AihcCapability *capability = context->capability;
   uint64_t kept = 0;
+  int oldest = 0;
   for (uint64_t index = 0; index < *count; ++index) {
     AihcValue *live =
         aihc_live_value(context, sparks[(first + index) % capacity]);
@@ -4455,8 +4460,10 @@ static void aihc_sparks_prune_pool(AihcGcContext *context, AihcValue **sparks,
       continue;
     }
     sparks[(first + kept++) % capacity] = thunk;
+    oldest |= index == 0;
   }
   __atomic_store_n(count, kept, __ATOMIC_RELAXED);
+  return oldest;
 }
 
 /* Prune the private pools of the local heaps of the collection. A thunk of
@@ -4467,13 +4474,14 @@ static void aihc_sparks_prune(AihcGcContext *context) {
   for (uint64_t index = 0; index < machine->capability_count; ++index) {
     AihcCapability *each = machine->capabilities[index];
     if ((context->local == NULL || each == context->local) &&
-        each->spark_count != 0) {
-      aihc_sparks_prune_pool(context, each->sparks, AIHC_SPARK_POOL_SIZE,
-                             each->spark_first, &each->spark_count);
+        each->spark_count != 0 &&
+        !aihc_sparks_prune_pool(context, each->sparks, AIHC_SPARK_POOL_SIZE,
+                                each->spark_first, &each->spark_count)) {
+      each->spark_kept = AIHC_SPARK_KEPT_NO;
     }
   }
   if (context->collected == 2 && machine->shared_spark_count != 0) {
-    aihc_sparks_prune_pool(
+    (void)aihc_sparks_prune_pool(
         context, machine->shared_sparks, machine->shared_spark_capacity,
         machine->shared_spark_first, &machine->shared_spark_count);
   }

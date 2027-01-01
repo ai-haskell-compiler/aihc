@@ -2948,6 +2948,7 @@ static const AihcResume *aihc_select_thread(AihcCapability *capability,
   if (capability->spark_running != thread->spark) {
     __atomic_store_n(&capability->spark_running, thread->spark,
                      __ATOMIC_RELAXED);
+    capability->spark_wait_ns = 0;
   }
   if (resume->kind != AIHC_RESUME_APPLY &&
       resume->kind != AIHC_RESUME_CONTINUE &&
@@ -3098,12 +3099,20 @@ static uint64_t aihc_surplus_threads(const AihcCapability *capability,
 
 /* Decide if the spark threads of the run queue can move now. A spark thread
    that stopped in the middle of a spark is a surplus thread, for example when
-   the thread that waited for an earlier spark wakes. Its move usually needs a
-   collection of this local heap, and the program can have thousands of sparks.
-   Thus these collections get only a part of the time of the capability. When
+   the thread that waited for an earlier spark wakes. Frequently that thread
+   only takes the value and waits for the next spark, and then the spark thread
+   continues here. A move makes the data of the evaluation global, and the rest
+   of the evaluation can then be much slower. Thus the spark thread moves only
+   after it waited for some time.
+
+   The move usually needs a collection of this local heap, and the program can
+   have thousands of sparks. Thus these collections get only a part of the time
+   of the capability. When
    the spark threads can move, put them behind the other threads, because the
    last thread of the queue moves first. The thread that made the sparks
    usually reaches much more of the local heap, so it stays here. */
+#define AIHC_SPARK_WAIT_NS UINT64_C(5000000)
+
 static void aihc_spark_threads_check(AihcCapability *capability) {
   uint64_t sparks = 0;
   uint64_t others = 0;
@@ -3118,8 +3127,16 @@ static void aihc_spark_threads_check(AihcCapability *capability) {
       }
     }
   }
-  capability->spark_threads_stay =
-      sparks != 0 && aihc_host_monotonic_ns() < capability->spark_collect_ns;
+  capability->spark_threads_stay = 0;
+  if (sparks != 0) {
+    uint64_t now = aihc_host_monotonic_ns();
+    if (capability->spark_wait_ns == 0) {
+      capability->spark_wait_ns = now;
+    }
+    capability->spark_threads_stay =
+        now < capability->spark_wait_ns + AIHC_SPARK_WAIT_NS ||
+        now < capability->spark_collect_ns;
+  }
   if (capability->spark_threads_stay || others == 0) {
     return;
   }
@@ -3312,9 +3329,18 @@ static void aihc_busy_check(AihcCapability *capability, uint64_t root_count,
                      AIHC_FOREIGN_UNSAFE);
   (void)machine->io_backend->poll(capability, 0);
   /* A finalizer thread takes the place of the thread that the collection
-     interrupted, so that thread stays. See aihc_push_threads. */
-  aihc_move_runnable_threads(capability, capability->current_thread->id ==
-                                             capability->weak_thread);
+     interrupted, so that thread stays. See aihc_push_threads. The first thread
+     also stays when a spark thread runs. It comes before the spark, so it runs
+     after the next context switch, and then the spark thread can move. The
+     first thread usually made the sparks, and its move makes all data that it
+     reaches global. */
+  int spark = capability->current_thread->spark != 0;
+  aihc_move_runnable_threads(capability,
+                             spark || capability->current_thread->id ==
+                                          capability->weak_thread);
+  if (spark && capability->run_queue_head != NULL) {
+    __atomic_store_n(&capability->context_switch, 1, __ATOMIC_SEQ_CST);
+  }
   aihc_foreign_leave(capability, &frame);
   errno = saved_errno;
 }
@@ -3433,6 +3459,9 @@ static AihcValue *aihc_spark_take_private(AihcCapability *capability,
     if (thunk != NULL) {
       return thunk;
     }
+    if (oldest) {
+      capability->spark_kept = AIHC_SPARK_KEPT_NO;
+    }
     ++capability->spark_events[AIHC_SPARK_FIZZLED];
   }
   return NULL;
@@ -3451,6 +3480,28 @@ static void aihc_spark_put_private(AihcCapability *capability, AihcValue *thunk,
     capability->sparks[(first + count) % AIHC_SPARK_POOL_SIZE] = thunk;
   }
   __atomic_store_n(&capability->spark_count, count + 1, __ATOMIC_RELAXED);
+}
+
+/* Take an old spark for another capability. A thread that made a list of sparks
+   usually evaluates the oldest one next. When another capability gets that
+   spark, both evaluate it, and then both go to the next one. Thus a handoff
+   keeps the oldest spark back one time and gives the sparks behind it. When the
+   oldest spark has no value at the next handoff, the thread did not need it,
+   for example in a recursive computation. Then it is the best spark to give. */
+static AihcValue *aihc_spark_take_old(AihcCapability *capability) {
+  AihcValue *oldest = aihc_spark_take_private(capability, 1);
+  uint64_t kept = capability->spark_kept;
+  capability->spark_kept = AIHC_SPARK_KEPT_NO;
+  if (oldest == NULL || kept == AIHC_SPARK_KEPT_BEFORE) {
+    return oldest;
+  }
+  AihcValue *next = aihc_spark_take_private(capability, 1);
+  if (next == NULL && kept == AIHC_SPARK_KEPT_NO) {
+    return oldest;
+  }
+  aihc_spark_put_private(capability, oldest, 1);
+  capability->spark_kept = AIHC_SPARK_KEPT_NOW;
+  return next;
 }
 
 /* Put a global thunk into the shared pool and wake one idle capability. The
@@ -3563,10 +3614,18 @@ static void aihc_spark_handoff(AihcCapability *capability, AihcValue *top,
        aihc_host_monotonic_ns() < capability->spark_collect_ns)) {
     return;
   }
+  uint64_t share = __atomic_load_n(&machine->spark_share_ns, __ATOMIC_RELAXED);
+  if (share != 0 && aihc_host_monotonic_ns() < share) {
+    __atomic_store_n(&capability->spark_deferred, 1, __ATOMIC_RELAXED);
+    return;
+  }
   __atomic_store_n(&capability->spark_deferred, 0, __ATOMIC_RELAXED);
   aihc_thread_pause(capability, top);
+  if (capability->spark_kept == AIHC_SPARK_KEPT_NOW) {
+    capability->spark_kept = AIHC_SPARK_KEPT_BEFORE;
+  }
   for (; wanted != 0; --wanted) {
-    AihcValue *thunk = aihc_spark_take_private(capability, 1);
+    AihcValue *thunk = aihc_spark_take_old(capability);
     if (thunk == NULL) {
       return;
     }
@@ -3631,6 +3690,33 @@ static void aihc_spark_forget(AihcCapability *capability, AihcValue *value) {
     ++capability->spark_events[AIHC_SPARK_FIZZLED];
   } else {
     aihc_spark_put_private(capability, oldest, 1);
+  }
+}
+
+/* The estimated time of one update of a global thunk, with the promotion of its
+   value. */
+#define AIHC_SPARK_UPDATE_NS UINT64_C(200)
+
+/* A spark thread evaluated a shared spark or stops. The value of a shared spark
+   is global, and each thunk that the value names is then global too. When the
+   value is a lazy list of small elements, the updates of these thunks take more
+   time than the other work. Another capability that evaluates such a spark does
+   not make the program faster. When the updates took more than half of the time
+   of the spark, the next handoffs wait. Thus such sparks also use at most one
+   part in AIHC_SPARK_COLLECT_SHARE of the time. */
+static void aihc_spark_shared_end(AihcCapability *capability) {
+  uint64_t start = capability->spark_shared_ns;
+  if (start == 0) {
+    return;
+  }
+  capability->spark_shared_ns = 0;
+  uint64_t updates =
+      aihc_gc_old_updates(capability) - capability->spark_shared_updates;
+  uint64_t end = aihc_host_monotonic_ns();
+  if (2 * updates * AIHC_SPARK_UPDATE_NS > end - start) {
+    __atomic_store_n(&capability->machine->spark_share_ns,
+                     end + (AIHC_SPARK_COLLECT_SHARE - 1) * (end - start),
+                     __ATOMIC_RELAXED);
   }
 }
 
@@ -7275,6 +7361,7 @@ const AihcResume *aihc_yield(AihcCapability *capability,
    does not end the thread, because nothing would clear it. */
 static const AihcResume *aihc_spark_next(AihcCapability *capability,
                                          AihcThread *thread, AihcValue *done) {
+  aihc_spark_shared_end(capability);
   for (;;) {
     if (aihc_switch_has_work(capability) || thread->pending_head != NULL ||
         __atomic_load_n(&capability->inbox_head, __ATOMIC_RELAXED) != NULL ||
@@ -7290,11 +7377,14 @@ static const AihcResume *aihc_spark_next(AihcCapability *capability,
     AihcValue *thunk = aihc_spark_take_private(capability, 0);
     if (thunk != NULL) {
       aihc_spark_set_hungry(capability, 0);
+      capability->spark_shared_ns = 0;
     } else {
       thunk = aihc_spark_take_shared(capability);
       if (thunk == NULL) {
         return NULL;
       }
+      capability->spark_shared_ns = aihc_host_monotonic_ns();
+      capability->spark_shared_updates = aihc_gc_old_updates(capability);
       aihc_spark_set_hungry(capability, 1);
       aihc_spark_ask(capability);
     }
