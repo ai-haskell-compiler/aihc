@@ -33,9 +33,10 @@ the score cannot show this cost.
 The score of a level uses three numbers for each benchmark:
 
 - `compile` is the cost of the compile of the benchmark and its dependencies.
-  At `-O0`, the dependencies have their default level, which is 1. Their
-  compile is then most of this cost. Thus a change to the plan of `-O0` has a
-  small effect on the score.
+  All packages have the level of the score. Thus the score of `-O0` uses
+  `--dependency-optimization 0`, because the default level of the
+  dependencies is then 1. Many benchmarks have only a few lines, and most of
+  their code is in the dependencies.
 - `run` is the cost of one run of the compiled program.
 - `size` is the size of the stripped executable.
 
@@ -202,6 +203,7 @@ same compiler. These are the causes of the spread, and what the command does:
 | The first compile on a machine downloads the packages. | A compile that counts runs with `--offline`. |
 | Linux puts a program at different addresses in each run. | Each program runs at fixed addresses. |
 | macOS puts the compiler at different addresses in each compile. | Each compile that counts runs at fixed addresses. |
+| macOS removes the files of a compile from its file cache. | The command reads these files before each compile that counts. |
 | macOS removes the files of a program from its file cache. | The run that does not count goes directly before the run that counts. |
 | A program does more work for a longer path. | The two sides have copies of the compiler and of the checkout at paths of the same length. If a length differs, the command stops. |
 | On macOS, the counts include the kernel. | The score on macOS leaves out `aihc-cpp-stackage` and `aihc-parser-stackage`. |
@@ -240,8 +242,6 @@ Some noise stays:
   or less data. Without the threads for the remote build cache, the spread of
   `rsa-verify` at `-O0` on Linux decreased from 2.43% to 0.08%. The spread of
   `pubgrub-solve` did not decrease. It is 0.3% to 0.6%.
-- macOS can remove the compiler and the source files from its file cache when
-  other programs open many files. The next compile then costs up to 3.5% more.
 - On macOS, the counts include the kernel. macOS has no counter for user mode
   only.
 - On macOS, a busy machine has higher counts. At load averages of 60 and 25,
