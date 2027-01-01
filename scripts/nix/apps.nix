@@ -155,59 +155,69 @@
   # Linux distribution. The Nix glibc is not usable for this: an executable
   # that links it needs the program interpreter of the Nix store.
   #
-  # aihc runs `clang` with --target=x86_64-unknown-linux-gnu, and with -pie
-  # or -no-pie. This clang replaces the target with musl and links
-  # statically. Static linking with libc++ needs the unwinder of LLVM.
+  # aihc runs `clang` with --target=x86_64-unknown-linux-gnu or
+  # --target=aarch64-unknown-linux-gnu, and with -pie or -no-pie. This clang
+  # replaces the target with musl and links statically. Static linking with
+  # libc++ needs the unwinder of LLVM.
   #
   # Without a sysroot, clang searches /lib, /usr/lib and the multiarch
   # directories of the host before the directories of LIBRARY_PATH. Then
   # the linker can use a host library, for example the libz.a of the runner.
   # An empty sysroot stops this search. The wrapper of Nix gives the paths
   # of musl and of the compiler, so the build needs no other directory.
-  muslStatic = pkgs.pkgsStatic;
-  muslClang = muslStatic.buildPackages.llvmPackages.clang;
-  releaseMuslClang = pkgs.writeShellApplication {
-    name = "clang";
-    text = ''
-      link=1
-      arguments=("--sysroot=${pkgs.emptyDirectory}")
-      for argument in "$@"; do
-        case "$argument" in
-        -c | -S | -E | -M | -MM | -fsyntax-only | --version | -### | -print-* | --print-*) link=0 ;;
-        esac
-        case "$argument" in
-        --target=x86_64-unknown-linux-gnu | -pie | -no-pie) ;;
-        *) arguments+=("$argument") ;;
-        esac
-      done
-      if [ "$link" -eq 1 ]; then
-        arguments+=(-static --rtlib=compiler-rt --unwindlib=libunwind "-L${muslStatic.llvmPackages.libunwind}/lib")
-      fi
-      exec ${muslClang}/bin/${muslClang.targetPrefix}clang "''${arguments[@]}"
-    '';
-  };
+  #
+  # The argument is the static musl package set of the target.
+  mkReleaseMuslClang = muslStatic: let
+    muslClang = muslStatic.buildPackages.llvmPackages.clang;
+  in
+    pkgs.writeShellApplication {
+      name = "clang";
+      text = ''
+        link=1
+        arguments=("--sysroot=${pkgs.emptyDirectory}")
+        for argument in "$@"; do
+          case "$argument" in
+          -c | -S | -E | -M | -MM | -fsyntax-only | --version | -### | -print-* | --print-*) link=0 ;;
+          esac
+          case "$argument" in
+          --target=x86_64-unknown-linux-gnu | --target=aarch64-unknown-linux-gnu | -pie | -no-pie) ;;
+          *) arguments+=("$argument") ;;
+          esac
+        done
+        if [ "$link" -eq 1 ]; then
+          arguments+=(-static --rtlib=compiler-rt --unwindlib=libunwind "-L${muslStatic.llvmPackages.libunwind}/lib" "-L${muslStatic.zlib}/lib")
+        fi
+        exec ${muslClang}/bin/${muslClang.targetPrefix}clang "''${arguments[@]}"
+      '';
+    };
 
   # The tools and the environment of a release build. On Linux, the static
   # musl clang comes first on PATH, and the C libraries are the static musl
   # libraries. On macOS, a release build is the same as a self-compile.
   releaseCompileInputs =
     if pkgs.stdenv.hostPlatform.isLinux
-    then [releaseMuslClang] ++ selfCompileInputs
+    then [(mkReleaseMuslClang pkgs.pkgsStatic)] ++ selfCompileInputs
     else selfCompileInputs;
+  # Clang ignores LIBRARY_PATH when it links for a different processor. Thus
+  # mkReleaseMuslClang also gives the directory of zlib to the linker.
+  mkReleaseMuslEnvironment = muslStatic: ''
+    set -euo pipefail
+    ${repoRootGuard}
+    export GHCRTS=-N
+    export LANG=C.UTF-8
+    export LC_ALL=C.UTF-8
+    export CPATH="${muslStatic.zlib.dev}/include"
+    export LIBRARY_PATH="${muslStatic.zlib}/lib"
+    export SSL_CERT_FILE="''${SSL_CERT_FILE:-${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt}"
+    ${wasmSpliceEnvironment}
+  '';
   releaseCompileEnvironment =
     if pkgs.stdenv.hostPlatform.isLinux
-    then ''
-      set -euo pipefail
-      ${repoRootGuard}
-      export GHCRTS=-N
-      export LANG=C.UTF-8
-      export LC_ALL=C.UTF-8
-      export CPATH="${muslStatic.zlib.dev}/include"
-      export LIBRARY_PATH="${muslStatic.zlib}/lib"
-      export SSL_CERT_FILE="''${SSL_CERT_FILE:-${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt}"
-      ${wasmSpliceEnvironment}
-    ''
+    then mkReleaseMuslEnvironment pkgs.pkgsStatic
     else selfCompileEnvironment;
+
+  # The static musl packages for ARM64 Linux that an AMD64 host builds.
+  arm64MuslStatic = pkgs.pkgsCross.aarch64-multiplatform-musl.pkgsStatic;
 
   mkAppWithInputs = name: runtimeInputs: text: {
     type = "app";
@@ -523,10 +533,25 @@ in {
 
   # Build one stage of a release executable. The options are the options of
   # self-compile-stage. On Linux, the executable is a static musl executable.
+  # A system without a release has no stage 0. There, AIHC must be set.
   release-compile-stage = mkAppWithInputs "release-compile-stage" releaseCompileInputs ''
     ${releaseCompileEnvironment}
-    export AIHC="''${AIHC:-${aihcExe}}"
+    ${
+      if aihcCompiler != null
+      then ''export AIHC="''${AIHC:-${aihcExe}}"''
+      else ''export AIHC="''${AIHC:?aihc has no release for this system. Set AIHC to a compiler}"''
+    }
     exec bash ./scripts/self-compile-stage.sh "$@"
+  '';
+
+  # Compile a static musl aihc for ARM64 Linux on an AMD64 host. No release
+  # of aihc runs on ARM64 Linux, so this executable is the first compiler
+  # there.
+  release-cross-compile-linux-arm64 = mkAppWithInputs "release-cross-compile-linux-arm64" selfCompileInputs ''
+    ${mkReleaseMuslEnvironment arm64MuslStatic}
+    export AIHC="''${AIHC:-${aihcExe}}"
+    export AIHC_LINUX_ARM64_CLANG=${mkReleaseMuslClang arm64MuslStatic}/bin/clang
+    exec bash ./scripts/self-compile-stage.sh --target linux-arm64 "$@"
   '';
 
   # Build and run one example with a release executable. The --aihc option
