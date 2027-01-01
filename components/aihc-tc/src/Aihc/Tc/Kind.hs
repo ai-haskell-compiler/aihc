@@ -63,6 +63,8 @@ module Aihc.Tc.Kind
     zonkKinds,
     kindNeedsZonkIn,
     anyKindNeedsZonkIn,
+    kindIsUnsettledIn,
+    anyKindIsUnsettledIn,
     expandTcTypeSynonyms,
     kindMentionsMeta,
     predicateKindsMentionMeta,
@@ -2604,17 +2606,33 @@ zonkKinds list =
 -- | Whether 'rebuildZonkedKind' would change anything in a kind: a solved
 -- meta-variable, a type synonym to expand, or an application that
 -- 'mkAppTy' normalises. The two walk the same shapes.
+kindNeedsZonkIn :: TcKinds -> TcState -> TcType -> Bool
+kindNeedsZonkIn = kindIsUnsettledIn False
+
+-- | 'kindNeedsZonkIn' for a list.
+anyKindNeedsZonkIn :: TcKinds -> TcState -> [TcType] -> Bool
+anyKindNeedsZonkIn = anyKindIsUnsettledIn False
+
+-- | Whether a kind needs a zonk. With 'True' as the first argument, a kind
+-- that mentions an open meta-variable is also unsettled. This one walk
+-- gives the answer of 'kindMentionsMeta' and of 'kindNeedsZonkIn'.
 --
 -- The functions are at the top level, and they take the state as an
 -- argument. Local functions would be new closures at each call.
-kindNeedsZonkIn :: TcKinds -> TcState -> TcType -> Bool
-kindNeedsZonkIn kinds state kind =
+kindIsUnsettledIn :: Bool -> TcKinds -> TcState -> TcType -> Bool
+kindIsUnsettledIn open kinds state kind =
+  -- Most kinds are the object of 'Type' that the checker has.
+  not (sameObject kind (typeKind kinds)) && kindPartIsUnsettledIn open kinds state kind
+
+-- | 'kindIsUnsettledIn' for a kind that is not the object of 'Type'.
+kindPartIsUnsettledIn :: Bool -> TcKinds -> TcState -> TcType -> Bool
+kindPartIsUnsettledIn open kinds state kind =
   case kind of
     TcArrowTy -> False
     TcTyLit {} -> False
-    TcMetaTv (Unique key) -> IntMap.member key (tcsMetaSolutions state)
-    TcTyVar tyVar -> kindNeedsZonkIn kinds state (tvKind tyVar)
-    -- Most kinds are 'Type'. It needs no lookup of its constructor.
+    TcMetaTv (Unique key) -> open || IntMap.member key (tcsMetaSolutions state)
+    TcTyVar tyVar -> kindIsUnsettledIn open kinds state (tvKind tyVar)
+    -- A different object of 'Type' needs no lookup of its constructor.
     KType -> False
     TcTyConApp tyCon kindArguments arguments
       | not (tyConIsGenerative tyCon || isPlainKindTyCon kinds tyCon),
@@ -2622,32 +2640,32 @@ kindNeedsZonkIn kinds state kind =
         Just {} <- tsiBody synonym,
         length arguments >= length (tsiParams synonym) ->
           True
-      | otherwise -> anyKindNeedsZonkIn kinds state kindArguments || anyKindNeedsZonkIn kinds state arguments
-    TcKindedTyCon _ kindArguments -> anyKindNeedsZonkIn kinds state kindArguments
-    TcFunTy argument result -> kindNeedsZonkIn kinds state argument || kindNeedsZonkIn kinds state result
-    TcForAllTy tyVar body -> kindNeedsZonkIn kinds state (tvKind tyVar) || kindNeedsZonkIn kinds state body
-    TcQualTy predicates body -> any (kindPredNeedsZonkIn kinds state) predicates || kindNeedsZonkIn kinds state body
+      | otherwise -> anyKindIsUnsettledIn open kinds state kindArguments || anyKindIsUnsettledIn open kinds state arguments
+    TcKindedTyCon _ kindArguments -> anyKindIsUnsettledIn open kinds state kindArguments
+    TcFunTy argument result -> kindIsUnsettledIn open kinds state argument || kindIsUnsettledIn open kinds state result
+    TcForAllTy tyVar body -> kindIsUnsettledIn open kinds state (tvKind tyVar) || kindIsUnsettledIn open kinds state body
+    TcQualTy predicates body -> any (kindPredIsUnsettledIn open kinds state) predicates || kindIsUnsettledIn open kinds state body
     -- The first two shapes are those that 'mkAppTy' rewrites.
     TcAppTy TcTyCon {} _ -> True
     TcAppTy (TcAppTy TcArrowTy _) _ -> True
-    TcAppTy function argument -> kindNeedsZonkIn kinds state function || kindNeedsZonkIn kinds state argument
+    TcAppTy function argument -> kindIsUnsettledIn open kinds state function || kindIsUnsettledIn open kinds state argument
 
--- | Whether one kind of a list needs a zonk. See 'kindNeedsZonkIn'.
-anyKindNeedsZonkIn :: TcKinds -> TcState -> [TcType] -> Bool
-anyKindNeedsZonkIn kinds state list =
+-- | Whether one kind of a list is unsettled. See 'kindIsUnsettledIn'.
+anyKindIsUnsettledIn :: Bool -> TcKinds -> TcState -> [TcType] -> Bool
+anyKindIsUnsettledIn open kinds state list =
   case list of
     [] -> False
-    kind : rest -> kindNeedsZonkIn kinds state kind || anyKindNeedsZonkIn kinds state rest
+    kind : rest -> kindIsUnsettledIn open kinds state kind || anyKindIsUnsettledIn open kinds state rest
 
-kindPredNeedsZonkIn :: TcKinds -> TcState -> Pred -> Bool
-kindPredNeedsZonkIn kinds state predicate =
+kindPredIsUnsettledIn :: Bool -> TcKinds -> TcState -> Pred -> Bool
+kindPredIsUnsettledIn open kinds state predicate =
   case predicate of
-    ClassPredApp _ classKindArguments arguments -> anyKindNeedsZonkIn kinds state classKindArguments || anyKindNeedsZonkIn kinds state arguments
-    EqPred left right -> kindNeedsZonkIn kinds state left || kindNeedsZonkIn kinds state right
-    IParamPred _ payload -> kindNeedsZonkIn kinds state payload
-    IrredPred constraint -> kindNeedsZonkIn kinds state constraint
+    ClassPredApp _ classKindArguments arguments -> anyKindIsUnsettledIn open kinds state classKindArguments || anyKindIsUnsettledIn open kinds state arguments
+    EqPred left right -> kindIsUnsettledIn open kinds state left || kindIsUnsettledIn open kinds state right
+    IParamPred _ payload -> kindIsUnsettledIn open kinds state payload
+    IrredPred constraint -> kindIsUnsettledIn open kinds state constraint
     QuantifiedPred variables antecedents consequent ->
-      any (kindNeedsZonkIn kinds state . tvKind) variables || any (kindPredNeedsZonkIn kinds state) antecedents || kindPredNeedsZonkIn kinds state consequent
+      any (kindIsUnsettledIn open kinds state . tvKind) variables || any (kindPredIsUnsettledIn open kinds state) antecedents || kindPredIsUnsettledIn open kinds state consequent
 
 -- | The kind variables of a synonym at one use, from the kinds of its
 -- arguments. The body keeps the kind arguments of its poly-kinded
