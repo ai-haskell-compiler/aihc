@@ -222,6 +222,7 @@ tests =
                        testCase "links each framework of a package" (test_buildFrameworks coreStore),
                        testCase "keeps the intermediate output of the executable modules" (test_buildModuleKeepIntermediates coreStore),
                        testCase "reuses the store packages that cannot run splices in each splice mode" (test_buildSpliceModeReusesStore coreStore),
+                       testCase "gives the passes of -O0 to a module with -O0 in its options" (test_unoptimizedModule coreStore),
                        testCase "reuses the modules that import a store package of the same build" (test_buildReusesAfterStorePackage coreStore),
                        testCase "compiles again when the package stamp does not agree with the library or the artifacts" (test_buildPackageStamp coreStore),
                        testCase "compiles a module again when an earlier build with an error changed the interface below" (test_buildAfterError coreStore),
@@ -2512,6 +2513,24 @@ test_ltoIgnoreAsserts getStore =
     outputs <- build options {buildInput = fixtureRoot, buildOptimization = O2}
     assertEqual "built executables" [targetRoot </> "bin" </> "level", targetRoot </> "bin" </> "options"] outputs
     forM_ [("level", "ignored\n"), ("options", "kept\nignored\nkept\n")] $ \(name, expected) -> do
+      (status, stdout, stderr) <- readProcessWithExitCode (targetRoot </> "bin" </> name) [] ""
+      assertEqual (name <> " exit status") ExitSuccess status
+      assertEqual (name <> " stdout") expected stdout
+      assertEqual (name <> " stderr") "" stderr
+
+-- | At @-O1@, a module with @-O0@ in its options gets the passes of @-O0@,
+-- as in GHC. The pragma of a module replaces the option of its component.
+-- Before, such a module got all passes of the level. The test suites of
+-- Parun turn the passes off in 183 modules, and the passes of these modules
+-- took one sixth of the compile time.
+test_unoptimizedModule :: IO SeedStore -> Assertion
+test_unoptimizedModule getStore =
+  withBuildPackageSandbox getStore "aihc-unoptimized-module" $ \_sandbox buildRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/unoptimized-module"
+    let targetRoot = buildRoot </> nativeTargetStoreDirectory (buildTarget options)
+    outputs <- build options {buildInput = fixtureRoot, buildOptimization = O1}
+    assertEqual "built executables" [targetRoot </> "bin" </> "level", targetRoot </> "bin" </> "options"] outputs
+    forM_ [("level", "main: rule\noptimized: rule\nunoptimized: source\n"), ("options", "main: source\noptimized: rule\nunoptimized: source\n")] $ \(name, expected) -> do
       (status, stdout, stderr) <- readProcessWithExitCode (targetRoot </> "bin" </> name) [] ""
       assertEqual (name <> " exit status") ExitSuccess status
       assertEqual (name <> " stdout") expected stdout

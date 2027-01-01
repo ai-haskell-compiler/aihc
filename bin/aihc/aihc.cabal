@@ -1,6 +1,6 @@
 cabal-version: 3.8
 name: aihc
-version: 1.4.1
+version: 1.5.0
 build-type: Simple
 license: Unlicense
 license-file: LICENSE
@@ -156,6 +156,11 @@ extra-source-files:
   test/Test/Fixtures/build/unlisted-modules/app/Greeting.hs
   test/Test/Fixtures/build/unlisted-modules/app/Main.hs
   test/Test/Fixtures/build/unlisted-modules/unlisted-modules.cabal
+  test/Test/Fixtures/build/unoptimized-module/Main.hs
+  test/Test/Fixtures/build/unoptimized-module/Optimized.hs
+  test/Test/Fixtures/build/unoptimized-module/Source.hs
+  test/Test/Fixtures/build/unoptimized-module/Unoptimized.hs
+  test/Test/Fixtures/build/unoptimized-module/unoptimized-module.cabal
   test/Test/Fixtures/build/workspace/duplicate/System/IO.hs
   test/Test/Fixtures/build/workspace/duplicate/duplicate.cabal
   test/Test/Fixtures/build/workspace/same-a/Shared/Types.hs
@@ -476,6 +481,12 @@ library
     Aihc.Th.Flatten
     Aihc.Th.Prepare
     Aihc.Th.Quote
+    Aihc.Th.Quote.Binder
+    Aihc.Th.Quote.Find
+    Aihc.Th.Quote.Library
+    Aihc.Th.Quote.Name
+    Aihc.Th.Quote.TypeVariable
+    Aihc.Th.Quote.Typed
     Aihc.Th.Reify
     Aihc.Th.Request
     Aihc.Th.Run
@@ -501,6 +512,11 @@ library
     Aihc.Fc.Desugar.Value.Coverage
     Aihc.Fc.Desugar.Value.Evidence
     Aihc.Fc.Desugar.Value.Expr
+    Aihc.Fc.Desugar.Value.Expr.Application
+    Aihc.Fc.Desugar.Value.Expr.Command
+    Aihc.Fc.Desugar.Value.Expr.Location
+    Aihc.Fc.Desugar.Value.Expr.Match
+    Aihc.Fc.Desugar.Value.Expr.Statement
     Aihc.Fc.Desugar.Value.Group
     Aihc.Fc.Desugar.Value.Literal
     Aihc.Fc.Desugar.Value.Match
@@ -555,8 +571,8 @@ library
     aihc-cabal-syntax >=2.0 && <2.1,
     aihc-cpp >=2.0 && <2.1,
     aihc-parser:{aihc-parser, data, flat, generic, nfdata} ^>=12.0.0.0,
-    aihc-resolve ==0.7.1,
-    aihc-tc ==0.9.0,
+    aihc-resolve ==0.7.2,
+    aihc-tc ==0.10.0,
     array >=0.5 && <0.6,
     async >=2.2 && <3,
     base >=4.20 && <4.23,
@@ -656,7 +672,7 @@ library doc
   hs-source-dirs: libs/doc/src
   build-depends:
     aihc-parser ^>=12.0.0.0,
-    aihc-resolve ==0.7.1,
+    aihc-resolve ==0.7.2,
     base >=4.20 && <4.23,
     containers >=0.5 && <0.9,
     monoidmap >=0.2.0.0 && <0.3,
@@ -950,8 +966,8 @@ test-suite spec
     aihc:json,
     aihc:package-plan,
     aihc-parser:{aihc-parser, data, flat, generic, nfdata} ^>=12.0.0.0,
-    aihc-resolve ==0.7.1,
-    aihc-tc ==0.9.0,
+    aihc-resolve ==0.7.2,
+    aihc-tc ==0.10.0,
     async >=2.2 && <3,
     base >=4.20 && <4.23,
     bytestring >=0.10.8 && <0.13,

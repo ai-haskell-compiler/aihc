@@ -96,7 +96,7 @@ runBackendUnit context runtime pending = do
         Just stamp -> (stamp, mempty, []) <$ reportReuse
         Nothing -> do
           let unit = runtimeUnit runtime
-              roots = Fc.interfaceRoots (Fc.mergePrograms (map fcProgram (pendingFcModules backend)))
+              roots = Fc.interfaceRoots (Fc.mergePrograms (map fcProgram (filter (not . fcModuleUnoptimized) (pendingFcModules backend))))
           selection <- selectInterfaces context unit roots
           let code = backendCodeDigest unitCode (selectionDigest selection)
           case recorded of
@@ -194,7 +194,7 @@ backendUnitDigest context backend
   where
     moduleParts fcModule =
       [ TE.encodeUtf8 (fcModuleName fcModule),
-        BS8.pack (show (fcModuleHome fcModule)),
+        BS8.pack (show (fcModuleHome fcModule, fcModuleUnoptimized fcModule)),
         TE.encodeUtf8 (bytesDigest ((if backendSeesLocations context then Fc.encodeProgram else Fc.encodeProgramWithoutLocations) (fcProgram fcModule)))
       ]
 
@@ -277,11 +277,14 @@ interfaceIsBelow context unit name =
 -- module.
 unitInterfaceStart :: PackageTaskContext -> SourceUnit -> [((PackageId, Text), FilePath)]
 unitInterfaceStart context unit
-  | compileModuleInterfaces config = concatMap candidatePaths (nub (concatMap sourceDependencies (sourceUnitSources unit)))
+  | compileModuleInterfaces config = concatMap candidatePaths (nub (concatMap sourceDependencies optimized))
   | otherwise = []
   where
     config = taskModuleCompileConfig context
     own = map sourceName (sourceUnitSources unit)
+    -- The passes of a module that asks for no optimization read no
+    -- interfaces.
+    optimized = filter (not . sourceModuleUnoptimized) (sourceUnitSources unit)
     resolvePackage = taskResolvePackage context
     candidatePaths dependency@(qualifier, name) =
       [ ((packageId resolvePackage, name), outputInterfacePath (moduleOutputPaths (taskStorePath context) (compileTarget config) name))

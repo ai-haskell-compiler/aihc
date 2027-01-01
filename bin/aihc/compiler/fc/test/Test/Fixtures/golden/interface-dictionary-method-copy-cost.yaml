@@ -1,0 +1,117 @@
+extensions: []
+scope: module
+modules:
+- |
+  module Lib where
+  import GHC.Types (Bool(..))
+  class Pick a where
+    pick :: a -> a -> a -> a
+  instance Pick Bool where
+    pick x y z = case x of
+      True -> case y of
+        True -> case z of
+          True -> False
+          False -> True
+        False -> case z of
+          True -> True
+          False -> False
+      False -> case y of
+        True -> case z of
+          True -> True
+          False -> False
+        False -> case z of
+          True -> False
+          False -> True
+- |
+  module Test where
+  import GHC.Types (Bool(..))
+  import Lib (Pick(..))
+  use :: Bool -> Bool
+  use x = pick x x x
+passes:
+- inline:
+    policy: shrink
+    callee-limit: 20
+expected: |-
+  scope 1 = "" Lib
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cFalse, 2.cTrue] 2.tBool :: sType;
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cFalse :: tBool;
+    2.cLifted :: tLevity;
+    2.cTrue :: tBool
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.t$Dict$Pick (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$Pick (a : sType) : t$Dict$Pick a ~R a → a → a → a
+
+  pub val 1.vpick :: ∀(a : sType). t$Dict$Pick a → a → a → a → a
+    = Λ(a : sType). λ($dPick : t$Dict$Pick a).
+      $dPick ▷ axiom-co $ax$Dict$Pick @a
+
+  pub val 1.v$fPickBool :: t$Dict$Pick tBool
+    = v$fPickBool$cpick ▷ sym (axiom-co $ax$Dict$Pick @tBool)
+
+  pub val 1.v$fPickBool$cpick :: tBool → tBool → tBool → tBool
+    = λ(x : tBool) (y : tBool) (z : tBool).
+      case x of {
+        cTrue →
+          case y of {
+            cTrue →
+              case z of {
+                cTrue →
+                  cFalse;
+                cFalse →
+                  cTrue
+              };
+            cFalse →
+              z
+          };
+        cFalse →
+          case y of {
+            cTrue →
+              z;
+            cFalse →
+              case z of {
+                cTrue →
+                  cFalse;
+                cFalse →
+                  cTrue
+              }
+          }
+      }
+  scope 1 = "" Lib
+  scope 2 = "" Test
+  scope 3 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [3.cFalse, 3.cTrue] 3.tBool :: sType;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    1.v$fPickBool$cpick :: tBool → tBool → tBool → tBool;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cLifted :: tLevity
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub val 2.vuse :: tBool → tBool
+    = λ(x : tBool).
+      v$fPickBool$cpick x x x
+status: pass
+reason: The method of 'Bool' is larger than the limit of a method that each consumer copies. Thus 'Lib' makes it public, and 'Test' selects the method from the dictionary and calls it. Before, 'Test' had a private copy of the method with one use, and the inliner put it into 'use' whatever its size. The derived methods of a tree of types then went into the method of each type above them.

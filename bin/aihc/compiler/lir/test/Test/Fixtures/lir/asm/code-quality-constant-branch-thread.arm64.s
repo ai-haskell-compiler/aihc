@@ -10,12 +10,11 @@ _update:
 	bl _slow
 	and x0, x0, #0x1
 	ldp x29, x30, [sp], #16
-.Llir_0_3:
-	cbnz x0, .Llir_0_4
-.Llir_0_5:
+	cbnz x0, .Llir_0_3
+.Llir_0_4:
 	b _again
 .Llir_0_1:
 	mov x16, #1
 	str x16, [x23, #8]
-.Llir_0_4:
+.Llir_0_3:
 	b _done

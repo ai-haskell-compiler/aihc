@@ -143,7 +143,9 @@ async function copy(directory, relative = "") {
     }
   }
 }
-for (const directory of ["bin/aihc-play/app", "bin/aihc-play/src", "bin/aihc/src", "bin/aihc/libs/doc/src", "bin/aihc/prim-wiring", ...["fc", "grin", "lir", "native", "th", "wasm"].map((name) => "bin/aihc/compiler/" + name + "/src")]) {
+// Aihc.Native imports Aihc.Native.HostLevel. The helper has no native host,
+// thus each of the two host levels gives the same result.
+for (const directory of ["bin/aihc-play/app", "bin/aihc-play/src", "bin/aihc/src", "bin/aihc/libs/doc/src", "bin/aihc/prim-wiring", "bin/aihc/host-level/modern", ...["fc", "grin", "lir", "native", "th", "wasm"].map((name) => "bin/aihc/compiler/" + name + "/src")]) {
   await copy(join(root, directory));
 }
 JS

@@ -1,0 +1,94 @@
+---
+extensions:
+- MagicHash
+modules:
+- |
+  module Test (depth) where
+
+  import GHC.Prim ((+#))
+  import GHC.Types (Bool (..), Int (..))
+
+  class Weight a where
+    weight :: a -> Int
+
+  instance Weight Bool where
+    weight b = case b of
+      True -> I# 1#
+      False -> I# 0#
+
+  depth :: Int -> Bool -> Int
+  depth n b = go b n b
+    where
+      go :: Weight b => b -> Int -> a -> Int
+      go w m v = case m of
+        I# 0# -> weight w
+        I# k -> go w (I# (k +# -1#)) [v]
+passes:
+- specialise
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Types
+
+  import prims
+    +# = 2.v+# :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#)
+
+  import headers
+    constructors [3.cFalse, 3.cTrue] 3.tBool :: sType;
+    constructors [3.cI#] 3.tInt :: sType;
+    2.tInt# :: tTYPE cIntRep;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    constructors [3.c[], 3.c:] 3.t[] :: ∀(a : sType). sType;
+    3.c: :: ∀(a : sType). a → t[] a → t[] a;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cFalse :: tBool;
+    3.cI# :: FUN @cIntRep @sLiftedRep tInt# tInt;
+    3.cIntRep :: tRuntimeRep;
+    3.cLifted :: tLevity;
+    3.cTrue :: tBool;
+    3.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  type 1.t$Dict$Weight (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$Weight (a : sType) : t$Dict$Weight a ~R a → tInt
+
+  val 1.vweight :: ∀(a : sType). t$Dict$Weight a → a → tInt
+    = Λ(a : sType). λ($dWeight : t$Dict$Weight a).
+      $dWeight ▷ axiom-co $ax$Dict$Weight @a
+
+  pub val 1.v$fWeightBool :: t$Dict$Weight tBool
+    = v$fWeightBool$cweight ▷ sym (axiom-co $ax$Dict$Weight @tBool)
+
+  val 1.v$fWeightBool$cweight :: tBool → tInt
+    = λ(x : tBool).
+      case x of {
+        cTrue →
+          cI# lit (1#cIntRep) :: tInt#;
+        cFalse →
+          cI# lit (0#cIntRep) :: tInt#
+      }
+
+  pub val 1.vdepth :: tInt → tBool → tInt
+    = λ(x : tInt) (y : tBool).
+      rec {
+        $sgo : ∀(a : sType). tBool → tInt → a → tInt =
+          Λ(a : sType). λ(x{1} : tBool) (y{1} : tInt) (z : a).
+            let! cI# (_pat : tInt#) = y{1};
+            case _pat of {
+              0#cIntRep →
+                vweight @tBool v$fWeightBool x{1};
+              _ →
+                $sgo @(t[] a) x{1} (cI# (prim +# _pat lit (-1#cIntRep) :: tInt#)) (c: @a z (c[] @a))
+            }
+      } in
+      $sgo @tBool y x y
+status: pass
+reason: The recursive call changes the type of 'v' but gives the same dictionary. The copy replaces the dictionary and keeps the type parameter 'a'.

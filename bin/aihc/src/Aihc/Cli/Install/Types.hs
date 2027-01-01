@@ -137,6 +137,7 @@ import Aihc.Resolve
   )
 import Aihc.Tc
   ( DerivingReference (..),
+    DerivingTables,
     InstanceFacts,
     ModuleOrigin,
     TcDiagnostic (..),
@@ -233,6 +234,10 @@ data SourceModule = SourceModule
     -- or in its own @OPTIONS_GHC@ pragmas. The boot file of the module
     -- uses the same choice.
     sourceModuleUnboxStrictFields :: !Bool,
+    -- | Whether the module asks for no optimization, from @-O0@ in the
+    -- @ghc-options@ of its component or in its own @OPTIONS_GHC@ pragmas.
+    -- See 'fcModuleUnoptimized'.
+    sourceModuleUnoptimized :: !Bool,
     -- | The options for warnings from the @OPTIONS_GHC@ pragmas of the
     -- module.
     sourceModuleWarningOptions :: ![Text],
@@ -345,11 +350,16 @@ data FcModule = FcModule
     -- top-level values in. The merged program of a whole-program plan has
     -- no home module.
     fcModuleHome :: !Fc.Home,
+    -- | Whether the module gets the passes of @-O0@ in place of the passes
+    -- of a per-module plan, as GHC does for a module with @-O0@ in its
+    -- options. A whole-program plan merges the module with the other
+    -- modules, and the program gets the passes of the plan.
+    fcModuleUnoptimized :: !Bool,
     fcProgram :: !Fc.Program
   }
 
 instance NFData FcModule where
-  rnf (FcModule name home program) = rnf name `seq` rnf home `seq` rnf program
+  rnf (FcModule name home unoptimized program) = rnf name `seq` rnf home `seq` unoptimized `seq` rnf program
 
 -- | What the type-check task of a unit checks: the modules as the resolve
 -- task resolved them, or the parsed modules when the resolve artifacts were
@@ -615,6 +625,9 @@ data ModuleCompileConfig = ModuleCompileConfig
     compileObjectModel :: !ObjectModel,
     -- | Whether a function can return a constructor in registers.
     compileGrinNodeResults :: !Bool,
+    -- | The derived instances that the type checker writes as tables, from
+    -- the plan of the optimization level.
+    compileDerivingTables :: !DerivingTables,
     -- | Write the optimizer interface of each module, and read the
     -- interfaces of the modules it imports. Only a plan that optimizes
     -- each module on its own sets it. See "Aihc.Fc.Interface".

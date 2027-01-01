@@ -96,8 +96,8 @@ data Gen = Gen
     -- | The unlifted field types that a derived @Eq@ or @Ord@ compares
     -- with primitive operators, by identity.
     genUnliftedFields :: ![(UnliftedFieldType, UnliftedFieldReferences)],
-    -- | Whether an instance can be a table. See 'tableConstructors'.
-    genTables :: !Bool,
+    -- | The instances that are tables. See 'tableConstructors'.
+    genTables :: !DerivingTables,
     genPlan :: !TcDerivingPlan,
     -- | Package and module of the class, where its methods live, and where
     -- a reference of the class package comes from.

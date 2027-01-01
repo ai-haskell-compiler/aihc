@@ -102,7 +102,8 @@ module Aihc.Fc.Demand
     productConstructor,
     sumConstructors,
     hasStrictLiftedField,
-    maxStrictWorkerArguments,
+    staysWhole,
+    maxWorkerArguments,
     buildProduct,
     splitTypeApplication,
     strictLiftedVariables,
@@ -110,6 +111,8 @@ module Aihc.Fc.Demand
 where
 
 import Aihc.Fc.Name
+import Aihc.Fc.Simplify.Primitive (safePrimitiveCall)
+import Aihc.Fc.Simplify.View (isTrivial)
 import Aihc.Fc.Size (isLiftedRepresentation, isLiftedType, isStrictBinder)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyDeclaration, tidyProgramImports)
@@ -131,7 +134,7 @@ import Data.List.NonEmpty qualified as NE
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isNothing)
+import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.MonoidMap (MonoidMap)
 import Data.MonoidMap qualified as MonoidMap
 import Data.Set (Set)
@@ -720,13 +723,21 @@ hasStrictLiftedField env con fields =
   where
     strict = MonoidMap.get con (teConStrictFields env)
 
+-- | Whether a worker takes a value of a constructor apart only where it
+-- never needs the value whole, and only while it keeps few parameters. This
+-- is a constructor with a lifted strict field, or with many fields. Such a
+-- value often goes on to other functions as it is, and the worker then
+-- builds it again for each of them. A record with 70 fields costs 71 words
+-- each time. Also, each call of a worker with 70 parameters must move them
+-- all.
+staysWhole :: TypeEnv -> Name -> [Type] -> Bool
+staysWhole env con fields = length fields > maxWorkerArguments || hasStrictLiftedField env con fields
+
 -- | The most parameters that a worker can have when it takes the fields of
--- a constructor with a lifted strict field. Such a value often goes on to
--- other functions as it is, for example the state of a state monad, and
--- the worker then builds it again for each of them. GHC uses the same
--- limit (@-fmax-worker-args@).
-maxStrictWorkerArguments :: Int
-maxStrictWorkerArguments = 10
+-- a constructor for which 'staysWhole' holds. GHC uses the same limit
+-- (@-fmax-worker-args@).
+maxWorkerArguments :: Int
+maxWorkerArguments = 10
 
 -- | The constructor applied to its type arguments and its fields, where
 -- each field has its type. A lifted strict field that is a variable is
@@ -1502,7 +1513,9 @@ applyArgument function argument =
 
 -- | Whether an expression is already a value, so that a thunk for it costs
 -- nothing to enter: a literal, a lambda, a variable, a constructor
--- application, or a partial application of a known function.
+-- application, or a partial application of a known function. The
+-- application of a constructor to an unlifted field that is a call, such as
+-- @I# (go x)@, is not a value: a lazy let would run the call in a thunk.
 isValueLike :: Env -> Expr -> Bool
 isValueLike env expr =
   case expr of
@@ -1517,11 +1530,15 @@ isValueLike env expr =
     ExApp {} ->
       case castedSpine expr of
         (ExVar name, arguments)
-          | isConstructorName name -> True
+          | isConstructorName name -> not (or [runsCall argument | Right argument <- arguments])
           | Just signature <- Map.lookup name (envSignatures env) ->
               length [() | Right _ <- arguments] < length (signatureDemands signature)
         _ -> False
     _ -> False
+  where
+    runsCall argument =
+      not (isTrivial argument || isJust (safePrimitiveCall (envTypes env) argument))
+        && maybe False (not . isLiftedType (envTypes env)) (exprType (envTypes env) argument)
 
 -- * Types
 

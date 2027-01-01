@@ -1,0 +1,25 @@
+; expect: 42, 113
+; An edge of a switch gives a constant to a parameter of its block, and the
+; default block comes directly after the switch. The move of the constant comes
+; after the tests of the switch, so the default path must jump past it.
+func @select(%value: i64) -> i64 {
+entry:
+  switch i64 %value {
+    1 -> result(42)
+    default -> other
+  }
+
+other:
+  %sum = add i64 %value, 100
+  jump result(%sum)
+
+result(%chosen: i64):
+  return %chosen
+}
+
+func @main() -> (i64, i64) {
+entry:
+  %first = call @select(1)
+  %second = call @select(13)
+  return %first, %second
+}

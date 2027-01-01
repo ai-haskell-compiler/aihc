@@ -11,13 +11,12 @@ update:
 	call slow
 	movzx rax, al
 	add rsp, 0x8
-.Llir_0_3:
 	test rax, rax
-	jne .Llir_0_4
-.Llir_0_5:
+	jne .Llir_0_3
+.Llir_0_4:
 	jmp again
 .Llir_0_1:
 	mov [r15 + 8], 0x1
-.Llir_0_4:
+.Llir_0_3:
 	jmp done
 	.section .note.GNU-stack
