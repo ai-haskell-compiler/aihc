@@ -264,6 +264,10 @@ let
         cp -R --no-preserve=mode ${source} "$out"
         cp ${pkgs.fetchurl {
           url = "https://hackage.haskell.org/package/${name}-${version}/revision/${toString revision.number}.cabal";
+          # A reset of an HTTP/2 stream stops the download, because the retries of
+          # fetchurl continue a file and Hackage does not support that. HTTP/1.1
+          # does not have such resets.
+          curlOptsList = ["--http1.1"];
           inherit (revision) hash;
         }} "$out/${name}.cabal"
       '';
