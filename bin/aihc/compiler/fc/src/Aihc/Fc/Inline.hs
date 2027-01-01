@@ -406,13 +406,14 @@ expandDictionaries decls
   | otherwise = mapMaybe expand decls
   where
     dictionaries = dictionaryValues decls
+    dictionaryNames = Map.keysSet dictionaries
     substitute = expandDictionariesIn decls
     expand decl =
       case decl of
         DeclVal declaration
           | Map.member (valName declaration) dictionaries -> Nothing
           -- A declaration without a use keeps its object.
-          | not (exprMentionsAny (Map.keysSet dictionaries) (valBody declaration)) -> Just decl
+          | not (exprMentionsAny dictionaryNames (valBody declaration)) -> Just decl
           | otherwise -> Just (DeclVal declaration {valBody = substitute (valBody declaration)})
         DeclRule rule -> Just (DeclRule rule {ruleLhs = substitute (ruleLhs rule), ruleRhs = substitute (ruleRhs rule)})
         _ -> Just decl
