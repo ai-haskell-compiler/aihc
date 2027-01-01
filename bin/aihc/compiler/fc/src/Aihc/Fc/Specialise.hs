@@ -491,11 +491,7 @@ walkCallsTyped action = go Map.empty Map.empty
       ExTyLam binder body -> ExTyLam binder <$> go (Map.insert (binderName binder) binder types) (forget [binder] aliases) body
       ExLet (Bind binder rhs) body -> do
         rhs' <- go types aliases rhs
-        let argument = substExpr aliases rhs'
-            inner = forget [binder] aliases
-            next
-              | isDictionaryType (binderType binder), staticKey Set.empty [Right argument] = Map.insert (binderName binder) argument inner
-              | otherwise = inner
+        let next = bindDictionaryAlias binder (substExpr aliases rhs') aliases
         ExLet (Bind binder rhs') <$> go types next body
       -- The value binder does not become an alias of the package.
       ExUnpack typeBinder binder package body -> do
@@ -629,11 +625,7 @@ walkCalls action = go Map.empty
       ExTyLam binder body -> ExTyLam binder <$> go (forget [binder] aliases) body
       ExLet (Bind binder rhs) body -> do
         rhs' <- go aliases rhs
-        let argument = substExpr aliases rhs'
-            inner = forget [binder] aliases
-            next
-              | isDictionaryType (binderType binder), staticKey Set.empty [Right argument] = Map.insert (binderName binder) argument inner
-              | otherwise = inner
+        let next = bindDictionaryAlias binder (substExpr aliases rhs') aliases
         ExLet (Bind binder rhs') <$> go next body
       -- The value binder does not become an alias of the package.
       ExUnpack typeBinder binder package body -> do
@@ -673,11 +665,7 @@ foldCalls action = go Map.empty Map.empty
       ExLam binder body -> go types (forget binder aliases) found body
       ExTyLam binder body -> go (Map.insert (binderName binder) binder types) (forget binder aliases) found body
       ExLet (Bind binder rhs) body ->
-        let argument = substExpr aliases rhs
-            inner = forget binder aliases
-            next
-              | isDictionaryType (binderType binder), staticKey Set.empty [Right argument] = Map.insert (binderName binder) argument inner
-              | otherwise = inner
+        let next = bindDictionaryAlias binder (substExpr aliases rhs) aliases
          in go types next (go types aliases found rhs) body
       ExUnpack typeBinder binder package body ->
         go (Map.insert (binderName typeBinder) typeBinder types) (forget binder (forget typeBinder aliases)) (go types aliases found package) body
@@ -919,6 +907,14 @@ rewriteCalls target count choose = go
                   rebuild (ExVar (choose (take count arguments))) (drop count arguments')
             _ -> rebuild (go function) arguments'
     rebuild = List.foldl' (\function argument -> either (ExTyApp function) (ExApp function) argument)
+
+-- | The aliases in the body of a let. A dictionary binder is an alias of its
+-- right-hand side when that is static without a local name. Any other binder
+-- hides an outer alias of the same name.
+bindDictionaryAlias :: Binder -> Expr -> Map.Map Name Expr -> Map.Map Name Expr
+bindDictionaryAlias binder argument
+  | isDictionaryType (binderType binder), staticKey Set.empty [Right argument] = Map.insert (binderName binder) argument
+  | otherwise = Map.delete (binderName binder)
 
 -- | Whether every name a prefix uses is in scope at the binding. A type
 -- constructor or a top-level value always is; a local name has to be in
