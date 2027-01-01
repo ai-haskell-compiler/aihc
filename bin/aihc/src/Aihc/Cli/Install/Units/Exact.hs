@@ -223,6 +223,7 @@ unitExactTypedFacts context runtimes keys = do
                   typedModuleReach = reach,
                   typedModuleBootFacts = unitFactsBootFacts unitFacts,
                   typedModuleTypeDigests = typeUnitDigests result,
+                  typedModuleInstances = Nothing,
                   typedModuleSuccess = typeUnitSuccess result
                 }
             )

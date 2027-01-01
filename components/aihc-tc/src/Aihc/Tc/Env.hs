@@ -657,10 +657,10 @@ type InstanceIndex = Map GlobalName IndexedInstances
 
 -- | The imported instances of one class.
 --
--- The heads are lazy: a module group uses only a few of the classes that
+-- The fields are lazy: a module group uses only a few of the classes that
 -- it sees.
 data IndexedInstances = IndexedInstances
-  { indexedAll :: !(Map InstanceKey InstanceInfo),
+  { indexedAll :: Map InstanceKey InstanceInfo,
     indexedHeads :: InstanceHeads
   }
   deriving (Show)
@@ -677,8 +677,9 @@ data InstanceHeads = InstanceHeads
 emptyInstanceIndex :: InstanceIndex
 emptyInstanceIndex = Map.empty
 
--- | Add instances to an index. The index must not have the instances.
-addInstanceIndex :: Map InstanceKey InstanceInfo -> InstanceIndex -> InstanceIndex
+-- | Add instances to an index. The index must not have the instances. The
+-- cost is the least when the keys ascend.
+addInstanceIndex :: [(InstanceKey, InstanceInfo)] -> InstanceIndex -> InstanceIndex
 addInstanceIndex added index =
   Map.foldlWithKey' addClass index byClass
   where
@@ -686,13 +687,13 @@ addInstanceIndex added index =
       Map.fromListWith
         (<>)
         [ (tyConKey (iiClass info), [entry])
-        | entry@(_, info) <- Map.toDescList added
+        | entry@(_, info) <- reverse added
         ]
     addClass classes classKey entries = Map.alter (Just . addEntries entries . fromMaybe noInstances) classKey classes
     noInstances = IndexedInstances Map.empty (InstanceHeads Map.empty Map.empty)
     addEntries entries (IndexedInstances instances heads) =
       IndexedInstances
-        (Map.union instances (Map.fromDistinctAscList entries))
+        (Map.union instances (Map.fromList entries))
         (foldl' addHead heads entries)
     addHead (InstanceHeads open byTyCon) (key, info) =
       case instanceHeadTyCon info of
@@ -889,14 +890,16 @@ instanceEnvLocalForHead classTyCon arguments env =
 data DataFamilyInstanceInfo = DataFamilyInstanceInfo
   { dfiiFamilyName :: !Text,
     dfiiFamilyType :: !TcType,
-    dfiiTyVars :: ![TyVarId],
+    -- | The variables and the constructors are lazy, as in
+    -- 'TypeFamilyInstanceInfo'.
+    dfiiTyVars :: [TyVarId],
     dfiiRepresentationTyCon :: !TyCon,
     dfiiAxiomName :: !Text,
-    dfiiConstructorNames :: ![Text],
+    dfiiConstructorNames :: [Text],
     -- | The checked constructors, in source order. A record selector and
     -- a pattern on one of them find its fields here, as they do for a
     -- data type in 'dtiConstructors'.
-    dfiiConstructors :: ![DataConInfo],
+    dfiiConstructors :: [DataConInfo],
     dfiiIsNewtype :: !Bool
   }
   deriving (Eq, Show, Read, Generic)
@@ -924,9 +927,12 @@ data TypeFamilyInstanceInfo = TypeFamilyInstanceInfo
   { tfiiFamilyName :: !Text,
     tfiiAxiomName :: !Text,
     tfiiOrigin :: !TcModuleIdentity,
-    tfiiTyVars :: ![TyVarId],
+    -- | The variables and the right side are lazy, as the fields of
+    -- 'InstanceInfo' are: the family indexes read the left side of each
+    -- equation, and a module group reduces only a few families.
+    tfiiTyVars :: [TyVarId],
     tfiiLeft :: !TcType,
-    tfiiRight :: !TcType,
+    tfiiRight :: TcType,
     tfiiClosed :: !Bool
   }
   deriving (Eq, Show, Read, Generic)

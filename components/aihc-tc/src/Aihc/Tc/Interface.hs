@@ -28,6 +28,8 @@ module Aihc.Tc.Interface
     InstanceFacts,
     instanceFactsInterface,
     instanceFactsFromInterface,
+    instanceFactsFromInterfaces,
+    addNewInstanceFacts,
     addInstanceFacts,
     comparedInstanceFacts,
 
@@ -350,7 +352,26 @@ data InstanceFacts = InstanceFacts
   }
 
 instanceFactsFromInterface :: TcInterface -> InstanceFacts
-instanceFactsFromInterface = addInstanceFacts (InstanceFacts emptyTcInterface emptyInstanceIndex emptyFamilyEquationIndex emptyFamilyInstanceIndex [])
+instanceFactsFromInterface interface = instanceFactsFromInterfaces [interface]
+
+-- | The facts of some interfaces. Each fact must be in one interface only.
+instanceFactsFromInterfaces :: [TcInterface] -> InstanceFacts
+instanceFactsFromInterfaces = addNewInstanceFacts (InstanceFacts emptyTcInterface emptyInstanceIndex emptyFamilyEquationIndex emptyFamilyInstanceIndex [])
+
+-- | Add the facts of some interfaces. Each fact must be in one interface
+-- only, and not in the first argument. Thus the indexes do not need the
+-- merged interface.
+addNewInstanceFacts :: InstanceFacts -> [TcInterface] -> InstanceFacts
+addNewInstanceFacts (InstanceFacts known index equations familyInstances pairs) added =
+  InstanceFacts
+    (mergeTcInterface TrustMergedFacts known (mergeTcInterfaces TrustMergedFacts added))
+    (addInstanceIndex (concatMap (Map.toAscList . tcInterfaceInstanceMap) added) index)
+    (addFamilyEquationIndex newEquations equations)
+    (addFamilyInstanceIndex newInstances familyInstances)
+    (overlapCandidates (not . tyConIsGenerative) familyInstances newInstances <> pairs)
+  where
+    newEquations = Map.unions (map tcInterfaceTypeFamilyInstanceMap added)
+    newInstances = openFamilyInstances newEquations (Map.unions (map tcInterfaceDataFamilyInstanceMap added))
 
 -- | Add the facts of an interface. The interfaces must agree on each fact
 -- that they share.
@@ -358,7 +379,7 @@ addInstanceFacts :: InstanceFacts -> TcInterface -> InstanceFacts
 addInstanceFacts (InstanceFacts known index equations familyInstances pairs) added =
   InstanceFacts
     (mergeTcInterface TrustMergedFacts known added)
-    (addInstanceIndex (Map.difference (tcInterfaceInstanceMap added) (tcInterfaceInstanceMap known)) index)
+    (addInstanceIndex (Map.toAscList (Map.difference (tcInterfaceInstanceMap added) (tcInterfaceInstanceMap known))) index)
     (addFamilyEquationIndex newEquations equations)
     (addFamilyInstanceIndex newInstances familyInstances)
     (overlapCandidates (not . tyConIsGenerative) familyInstances newInstances <> pairs)

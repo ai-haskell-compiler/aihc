@@ -44,6 +44,7 @@ module Aihc.Cli.ModuleProvider
     providerTyped,
     providerTypedDigests,
     providerInstanceFacts,
+    providerInstanceInterfaces,
     interfaceInstanceProviders,
     reachesInstanceProviders,
     otherInstanceProviders,
@@ -66,7 +67,7 @@ import Aihc.Cli.TypeArtifact (TypeArtifact (..), decodeTypeArtifact)
 import Aihc.Fc (interfaceFileName)
 import Aihc.Fc qualified as Fc
 import Aihc.Resolve (Builtins, Exports, ModuleExports, ModuleKey (..), Package (..), PackageId (..), moduleExportsFromList, moduleExportsWithOrigins, packageIdText)
-import Aihc.Tc (CompleteSet (..), DataFamilyInstanceInfo (..), FactEnv, InstanceFacts, InstanceInfo (..), MergeCheck (..), ModuleOrigin, TcInterface (..), TypeFamilyInstanceInfo (..), emptyTcInterface, factEnvFromInstanceFacts, instanceFactsFromInterface, mergeTcInterfaces, tcInterfaceDataFamilyInstances, tcInterfaceInstances, tcInterfaceTypeFamilyInstances)
+import Aihc.Tc (CompleteSet (..), DataFamilyInstanceInfo (..), FactEnv, InstanceFacts, InstanceInfo (..), ModuleOrigin, TcInterface (..), TypeFamilyInstanceInfo (..), emptyTcInterface, factEnvFromInstanceFacts, instanceFactsFromInterfaces, tcInterfaceDataFamilyInstances, tcInterfaceInstances, tcInterfaceTypeFamilyInstances)
 import Aihc.Tc.Types (TcModuleIdentity (..), tyConModuleIdentity)
 import Aihc.Util.Parallel (parallelMapIO)
 import Control.Exception (evaluate)
@@ -154,6 +155,11 @@ data TypedModuleFacts = TypedModuleFacts
     -- | The digests of the facts of the unit of the module and of each unit
     -- below it. The field is lazy: only the result of a splice needs it.
     typedModuleTypeDigests :: TypeDigests,
+    -- | The instance facts of the modules in 'reachInstanceProviders', if the
+    -- provider has them already. The unit of the module compared the family
+    -- instances in them, see 'comparedInstanceFacts'. The field is lazy: only
+    -- the start of a package needs it.
+    typedModuleInstances :: Maybe InstanceFacts,
     -- | Whether the module type checked. A module from the store did.
     typedModuleSuccess :: !Bool
   }
@@ -337,6 +343,9 @@ data ModuleProvider = ModuleProvider
     -- the facts of the units below it. The provider keeps the result for
     -- each set of providers.
     providerInstanceFacts :: Set InstanceProvider -> IO InstanceFacts,
+    -- | The instance facts of each module group of the given providers. Each
+    -- fact is in one interface only.
+    providerInstanceInterfaces :: Set InstanceProvider -> IO [TcInterface],
     -- | Decode an optimizer interface with the given action one time for
     -- each path. The caller reads only a file that exists, so the cache
     -- never holds an interface that a running unit has not written yet.
@@ -575,6 +584,7 @@ newModuleProvider indexOf cache locator dependencies = do
                   typedModuleReach = reach {reachOrigin = origin},
                   typedModuleBootFacts = storeGroupBootFacts group,
                   typedModuleTypeDigests = digests,
+                  typedModuleInstances = Nothing,
                   typedModuleSuccess = True
                 }
       typedDigests key@(ModuleKey package exposed) = do
@@ -654,9 +664,10 @@ newModuleProvider indexOf cache locator dependencies = do
         unless (typeArtifactModuleName artifact == name) (ioError (userError ("Type artifact module name does not match " <> path)))
         pure (typeArtifactInterface artifact)
       -- Many units of a package see the same providers.
-      instanceFacts providers = instanceMemo providers $ do
+      instanceFacts providers = instanceMemo providers (instanceInterfaces providers >>= evaluate . instanceFactsFromInterfaces)
+      instanceInterfaces providers = do
         let byPackage = Map.fromListWith (<>) [(packageId', [name]) | TcModuleIdentity packageId' name <- Set.toList providers]
-        interfaces <- forM (Map.toList byPackage) $ \(packageId', names) -> do
+        fmap concat . forM (Map.toList byPackage) $ \(packageId', names) -> do
           source <- locate packageId'
           case source of
             GraphPackage {graphOwnFacts} -> graphOwnFacts names
@@ -664,9 +675,6 @@ newModuleProvider indexOf cache locator dependencies = do
               modules <- storeModules packageId' directory directoryKey
               let groups = nubOrd (mapMaybe (packageImportsModule modules) names)
               pure (map (storeGroupInstances . arrayEntry (packageImportsGroups modules)) groups)
-        -- The facts of each unit are complete, so the merge needs no walk
-        -- of the facts.
-        evaluate (instanceFactsFromInterface (mergeTcInterfaces TrustMergedFacts (concat interfaces)))
   pure
     ModuleProvider
       { providerModules = moduleSources,
@@ -678,6 +686,7 @@ newModuleProvider indexOf cache locator dependencies = do
         providerForeignCode = Map.mapMaybe foreignCode packages,
         providerReexports = reexports,
         providerInstanceFacts = instanceFacts,
+        providerInstanceInterfaces = instanceInterfaces,
         providerReadInterface = cacheInterfaces cache
       }
 

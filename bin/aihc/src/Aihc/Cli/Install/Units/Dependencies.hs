@@ -48,6 +48,7 @@ import Aihc.Cli.ModuleProvider
     interfaceInstanceProviders,
     otherInstanceProviders,
     providerInstanceFacts,
+    providerInstanceInterfaces,
     reachModules,
     reachesInstanceProviders,
   )
@@ -64,18 +65,20 @@ import Aihc.Tc
     TcInterface (..),
     TcModuleIdentity (..),
     addInstanceFacts,
-    emptyTcInterface,
+    addNewInstanceFacts,
+    comparedInstanceFacts,
     factEnvInterface,
-    instanceFactsFromInterface,
     instanceFactsInterface,
   )
 import Control.Concurrent.STM (TMVar, atomically, readTMVar)
 import Data.IntSet qualified as IntSet
+import Data.Foldable (maximumBy)
 import Data.List (foldl', sortOn)
+import Data.List.NonEmpty qualified as NonEmpty
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, listToMaybe)
 import Data.MonoidMap qualified as MonoidMap
-import Data.Ord (Down (..))
+import Data.Ord (Down (..), comparing)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -187,12 +190,13 @@ completeInstanceFacts provider resolvePackage unitBelow ownFacts unit dependency
   let baseProviders = maybe Set.empty (\(_, _, facts) -> unitFactsInstanceProviders facts) base
       baseFacts = fmap (\(_, facts, _) -> facts) base
       visibleProviders = addExternalProviders (maybe Map.empty (\(_, _, facts) -> modulesBelow facts) base) baseProviders
-  start <-
-    if Set.size visibleProviders == Set.size baseProviders
-      then pure (fromMaybe (instanceFactsFromInterface emptyTcInterface) baseFacts)
-      else do
-        external <- providerInstanceFacts provider (addExternalProviders Map.empty Set.empty)
-        pure (maybe external (`addInstanceFacts` instanceFactsInterface external) baseFacts)
+  start <- case baseFacts of
+    Nothing -> packageInstanceFacts visibleProviders
+    Just known
+      | Set.size visibleProviders == Set.size baseProviders -> pure known
+      | otherwise -> do
+          external <- providerInstanceFacts provider (addExternalProviders Map.empty Set.empty)
+          pure (addInstanceFacts known (instanceFactsInterface external))
   pure
     ( foldl' addInstanceFacts start own,
       foldl' addProviders visibleProviders (map interfaceInstanceProviders own)
@@ -210,6 +214,24 @@ completeInstanceFacts provider resolvePackage unitBelow ownFacts unit dependency
           Just complete <- [unitFactsInstances facts]
         ]
     missing = maybe id (\(covered, _, _) -> (`IntSet.difference` covered)) base (sourceUnitBelow unit)
+    -- The facts of the given providers, when no unit below has complete
+    -- facts. This is the start of a package.
+    --
+    -- The function starts with the facts that the largest imported module
+    -- gives. The unit of that module saw all of these facts, thus it compared
+    -- their family instances, and this unit compares only the instances that
+    -- it adds to them. If the module is in a package of the same graph, its
+    -- unit also has the facts with their indexes.
+    packageInstanceFacts providers =
+      case maximumBy (comparing (reachSize . typedModuleReach)) <$> NonEmpty.nonEmpty (map snd externalTyped) of
+        Nothing -> providerInstanceFacts provider providers
+        Just largest -> do
+          let known = reachInstanceProviders (typedModuleReach largest)
+              others = Set.difference providers known
+          start <- maybe (comparedInstanceFacts <$> providerInstanceFacts provider known) pure (typedModuleInstances largest)
+          if Set.null others
+            then pure start
+            else addNewInstanceFacts start <$> providerInstanceInterfaces provider others
     -- The providers that the modules of the dependency packages add to the
     -- given providers.
     --
