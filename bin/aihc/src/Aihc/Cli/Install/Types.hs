@@ -657,9 +657,7 @@ data ModuleCompileConfig = ModuleCompileConfig
     -- | The level Clang receives for C sources.
     compileOptimization :: !OptimizationLevel,
     -- | The level of the dependencies: the packages that are not local, and
-    -- the build tools. It is the level of the local packages if
-    -- @--dependency-optimization@ does not give a different one. See
-    -- 'Aihc.Cli.Install.withDependencyLevel'.
+    -- the build tools. See 'Aihc.Cli.Install.withDependencyLevel'.
     compileDependencyOptimization :: !OptimizationLevel,
     compileTarget :: !NativeTarget,
     -- | The code model of the WebAssembly modules of a package the user

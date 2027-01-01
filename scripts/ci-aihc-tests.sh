@@ -232,12 +232,13 @@ install_core_libraries() {
 #
 # The level is -O0, because it is the fastest. The Self-Compile workflow
 # checks a self-compile at -O2 each day. The caches are off and the store is
-# new. Thus the new compiler compiles each module.
+# new. Thus the new compiler compiles each module. For the same reason, the
+# dependencies also have the level 0 and not their default level.
 self_compile() {
   local aihc="$1" directory="$2"
   # `step` runs this function in a condition, where `set -e` has no effect.
   # Thus, each command returns on a failure.
-  AIHC_CACHE=off "$aihc" build exe:aihc --locked --target "$target" -O 0 \
+  AIHC_CACHE=off "$aihc" build exe:aihc --locked --target "$target" -O 0 --dependency-optimization 0 \
     --store "$directory/store" --build-root "$directory/build" -o "$directory/bin" \
     +RTS "-N$threads" -RTS || return 1
   # The compiler that the new aihc made must start.

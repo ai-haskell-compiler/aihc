@@ -1,0 +1,55 @@
+---
+extensions: []
+modules:
+  - |
+    module Test where
+
+    import GHC.Classes ((&&), (||))
+    import GHC.Types (Bool)
+
+    connectives :: Bool -> Bool -> Bool -> Bool
+    connectives x y z = x && y || z
+
+    partial :: Bool -> Bool -> Bool
+    partial x = (&&) x
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Classes
+  scope 3 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [3.cFalse, 3.cTrue] 3.tBool :: sType;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    2.v&& :: tBool → tBool → tBool;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cFalse :: tBool;
+    3.cLifted :: tLevity;
+    3.cTrue :: tBool
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub val 1.vconnectives :: tBool → tBool → tBool → tBool
+    = λ(x : tBool) (y : tBool) (z : tBool).
+      case case x of {
+        cTrue →
+          y;
+        cFalse →
+          cFalse
+      } of {
+        cTrue →
+          cTrue;
+        cFalse →
+          z
+      }
+
+  pub val 1.vpartial :: tBool → tBool → tBool
+    = λ(x : tBool).
+      v&& x
+status: pass
+reason: A saturated && or || is a case on the first operand. Thus the second operand is no thunk at -O0. A partial application keeps the call.
