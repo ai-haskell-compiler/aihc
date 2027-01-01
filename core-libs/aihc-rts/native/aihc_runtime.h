@@ -563,6 +563,10 @@ struct AihcCapability {
   /* The number of the finalizer thread, or zero. The thread takes the
      objects of the queue of this capability, so it stays here. */
   uint64_t weak_thread;
+  /* The bytes of the gen2 slots that the promotions of this capability took
+     and that the count of the machine does not include. See
+     aihc_gen2_account_local. */
+  uint64_t gen2_pending_bytes;
 };
 
 /* The reason that starts a collection. The statistics report a count for
@@ -715,8 +719,6 @@ struct AihcMachine {
   uint64_t gen2_cycle_active;
   /* Whether a full collection started the last cycle. */
   uint64_t gen2_cycle_full;
-  uint64_t gen2_marked_bytes;
-  uint64_t mark_debt;
   uint64_t mark_factor;
   uint64_t mark_slice_floor;
   uint64_t mark_slice_cap;
@@ -787,6 +789,12 @@ struct AihcMachine {
      collection served. */
   uint64_t gc_request_count;
   uint64_t gc_request_served;
+  /* The bytes that the gen2 cycle marked, and the mark work that the
+     promotions since the last slice ask for. The marker changes the count for
+     each object while the other capabilities read the fields above. Thus
+     these two fields have their own cache line. */
+  _Alignas(64) uint64_t gen2_marked_bytes;
+  uint64_t mark_debt;
 };
 
 /* Compiled code calls the write barrier before a pointer store outside the

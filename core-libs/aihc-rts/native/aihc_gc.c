@@ -1476,6 +1476,23 @@ static void aihc_gen2_account(AihcMachine *machine, uint64_t slot_bytes) {
   }
 }
 
+/* The bytes of a capability that the count of the machine can miss. */
+#define AIHC_GEN2_PENDING_BYTES (UINT64_C(1) << 15)
+
+/* Count the gen2 slots of a promotion by a copy. Most promotions copy a few
+   small objects, and a store into the same counter from each capability for
+   each of them made the capabilities wait for one cache line. Thus the
+   machine gets the sum of many promotions. A stop adds the rest, because a
+   cycle starts and ends in a stop. */
+static void aihc_gen2_account_local(AihcCapability *capability,
+                                    uint64_t slot_bytes) {
+  capability->gen2_pending_bytes += slot_bytes;
+  if (capability->gen2_pending_bytes >= AIHC_GEN2_PENDING_BYTES) {
+    aihc_gen2_account(capability->machine, capability->gen2_pending_bytes);
+    capability->gen2_pending_bytes = 0;
+  }
+}
+
 /* Allocate a slot for a copied object in gen2, in a current segment of
    the capability. The slot is occupied from now on: in a full collection
    the object is live by construction. The slot bytes go to pending, which
@@ -6857,11 +6874,23 @@ static uint64_t aihc_soft_limit_room(uint64_t kept, uint64_t minimum) {
 
 /* The gen2 bytes that start a cycle. This is the limit of the growth
    factor. At the soft limit, it is the bytes that the last cycle kept and
-   a small room, when that is less. */
+   a small room, when that is less.
+
+   With several capabilities, the snapshot of a cycle also copies gen1 of each
+   capability. Thus the cost of a cycle grows with the bytes of these
+   generations, and the limit grows with them too. Otherwise a program with a
+   large local heap and a small gen2 copies the large heap again after each
+   few megabytes of promotions. */
 static uint64_t aihc_gen2_cycle_limit(const AihcCapability *capability,
                                       int *soft) {
   const AihcMachine *machine = capability->machine;
   uint64_t limit = machine->gen2_limit_bytes;
+  for (uint64_t index = 0;
+       machine->capability_count > 1 && index < machine->capability_count;
+       ++index) {
+    limit += __atomic_load_n(&machine->capabilities[index]->gen1.bytes,
+                             __ATOMIC_RELAXED);
+  }
   uint64_t kept = machine->gen2_kept_bytes;
   uint64_t room = aihc_soft_limit_room(kept, AIHC_GEN2_MINIMUM_BYTES);
   *soft = 0;
@@ -7560,7 +7589,9 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
   aihc_trace(&context);
   aihc_trace_kept_stacks(&context);
   aihc_weak_trace_young(&context);
-  aihc_gen2_account(machine, context.gen2_slot_bytes);
+  aihc_gen2_account(machine,
+                    context.gen2_slot_bytes + capability->gen2_pending_bytes);
+  capability->gen2_pending_bytes = 0;
   if (context.promoted_lookup) {
     for (uint64_t index = 0; index < capability_count; ++index) {
       AihcCapability *other = machine->capabilities[index];
@@ -7791,10 +7822,15 @@ void aihc_gc_stop_started(AihcCapability *capability, AihcStopCause cause) {
     }
     aihc_host_lock_release(aihc_marker_lock);
   }
+  AihcMachine *machine = capability->machine;
+  for (uint64_t index = 0; index < machine->capability_count; ++index) {
+    AihcCapability *each = machine->capabilities[index];
+    aihc_gen2_account(machine, each->gen2_pending_bytes);
+    each->gen2_pending_bytes = 0;
+  }
   if (cause == AIHC_STOP_CAUSE_GEN2_STEP) {
     return;
   }
-  AihcMachine *machine = capability->machine;
   aihc_heap_lock(machine);
   (void)aihc_snapshot_resolve_all(capability);
   aihc_heap_unlock(machine);
@@ -8658,7 +8694,7 @@ static AihcSlot aihc_promote_copy(AihcCapability *capability, AihcSlot slot,
     aihc_visit_plain_fields(object, aihc_promote_slot, &state);
   }
   aihc_promote_restore(&state);
-  aihc_gen2_account(machine, state.gen2_slot_bytes);
+  aihc_gen2_account_local(capability, state.gen2_slot_bytes);
   AihcGcProfile *profile = &aihc_gc_profiles[capability->index];
   if (state.blocked) {
     ++profile->promotion_blocked_count;
@@ -9285,6 +9321,7 @@ void aihc_heap_reset(AihcCapability *capability, size_t nursery_bytes) {
     each->weak_young[0] = NULL;
     each->weak_young[1] = NULL;
     each->weak_queue_count = 0;
+    each->gen2_pending_bytes = 0;
   }
   capability->machine->weak_old = NULL;
   aihc_gen2_release(capability);
