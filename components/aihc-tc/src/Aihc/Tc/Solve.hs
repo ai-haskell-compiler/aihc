@@ -29,6 +29,7 @@ module Aihc.Tc.Solve
   )
 where
 
+import Aihc.Tc.Condition (anyM)
 import Aihc.Tc.Constraint
 import Aihc.Tc.Env (ClassInfo (..), FunDep (..))
 import Aihc.Tc.Error (TcErrorKind (..))
@@ -48,7 +49,7 @@ import Aihc.Tc.Solve.Injective (improveInjectivity)
 import Aihc.Tc.Solve.Interact (improveSharedFamilyApplications)
 import Aihc.Tc.Solve.NormalForm (differentConstructors, givenNormalRules, normalForm, rewritePredicateWithRules, unfoldBreakers)
 import Aihc.Tc.Solve.Worklist
-import Aihc.Tc.Types (Pred (..), TcKinds, TcType (..), TyVarId, foldMapPredParts, foldMapTypeParts, isUnknownConstraint, predMetas, samePred, sameTyVar, sameType, tvKind, tvName, typeMentionsMeta, typeMetas)
+import Aihc.Tc.Types (Pred (..), TcType (..), TyVarId, foldMapPredParts, foldMapTypeParts, isUnknownConstraint, mapPredTypes, predMetas, samePred, sameTyVar, sameType, tvKind, tvName, typeMentionsMeta, typeMetas)
 import Aihc.Tc.Zonk (zonkPred, zonkType)
 import Control.Monad (filterM, forM_, unless, when, (<=<))
 import Data.List (nub, partition)
@@ -528,12 +529,6 @@ improveWithBranchGivens givens entailed ct
   | otherwise = do
       branchGivens <- mapM (zonkPred . ctPred) (ctBranchGivens ct)
       improveStuckEqualities (givens <> branchGivens) entailed [ctPred ct]
-
-anyM :: (Monad m) => (a -> m Bool) -> [a] -> m Bool
-anyM _ [] = pure False
-anyM predicate (x : rest) = do
-  result <- predicate x
-  if result then pure True else anyM predicate rest
 
 -- | Improve the stuck equalities from the injectivity annotations of the
 -- families they mention, and from the family applications they share.
@@ -1021,10 +1016,9 @@ solveWantedWithGivens skolems branchGivens givenEqualities ct = do
         DictSolved -> pure []
         DictStuck stuck -> deferOrReport skolems givenPredicates stuck
     IParamPred name payload -> do
-      kinds <- getKinds
       payload' <- zonkType payload
       let rewritten = IParamPred name (applyGivenSubst givenEqualities payload')
-          rewrittenGivens = map (rewritePred kinds givenEqualities) branchGivens
+          rewrittenGivens = map (rewritePred givenEqualities) branchGivens
       result <- solveDictWithGivens rewrittenGivens (ct {ctPred = rewritten})
       case result of
         DictSolved -> pure []
@@ -1156,15 +1150,8 @@ typeTyVars ty =
     TcForAllTy tyVar body -> typeTyVars (tvKind tyVar) <> filter (/= tyVar) (typeTyVars body)
     _ -> foldMapTypeParts predTyVars typeTyVars ty
 
-rewritePred :: TcKinds -> [(TcType, TcType)] -> Pred -> Pred
-rewritePred kinds equalities predicate =
-  case predicate of
-    ClassPredApp className classKindArguments arguments -> ClassPredApp className (map (applyGivenSubst equalities) classKindArguments) (map (applyGivenSubst equalities) arguments)
-    EqPred left right -> EqPred (applyGivenSubst equalities left) (applyGivenSubst equalities right)
-    QuantifiedPred variables antecedents consequent ->
-      QuantifiedPred variables (map (rewritePred kinds equalities) antecedents) (rewritePred kinds equalities consequent)
-    IParamPred name payload -> IParamPred name (applyGivenSubst equalities payload)
-    IrredPred constraint -> IrredPred (applyGivenSubst equalities constraint)
+rewritePred :: [(TcType, TcType)] -> Pred -> Pred
+rewritePred equalities = mapPredTypes (applyGivenSubst equalities)
 
 zonkCtEqProvenance :: Ct -> TcM (Maybe EqProvenance)
 zonkCtEqProvenance ct =

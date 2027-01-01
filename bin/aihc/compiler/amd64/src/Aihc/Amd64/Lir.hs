@@ -38,9 +38,7 @@ module Aihc.Amd64.Lir
     compileLirObjectWith,
     writeLirObjectWith,
     writeGrinObjectWith,
-    writeGrinObjectPartsWith,
     compileLirStatements,
-    lirSymbol,
   )
 where
 
@@ -58,7 +56,6 @@ import Aihc.Native.Emit qualified as Emit
 import Aihc.Native.Lir
 import Aihc.Native.Lir qualified as Native
 import Aihc.Native.Move (orderMoves)
-import Aihc.Native.Template (TemplateCache)
 import Control.Monad (when)
 import Data.Array (Array, listArray, (!))
 import Data.Bits (shiftR)
@@ -97,14 +94,9 @@ compileLirObjectWith = Emit.compileLirObjectWith . objectBackend
 writeLirObjectWith :: Amd64Level -> Bool -> Module -> FilePath -> IO ()
 writeLirObjectWith = Emit.writeLirObjectWith . objectBackend
 
--- | Consume each LIR item as GC-GRIN conversion completes it.
-writeGrinObjectWith :: Amd64Level -> Maybe TemplateCache -> Maybe Emit.NativeSteps -> Bool -> ModuleSettings -> Maybe FilePath -> GcGrinProgram -> FilePath -> IO ()
+-- | Write the object of a GC-GRIN program. See 'Emit.writeGrinObjectWith'.
+writeGrinObjectWith :: Amd64Level -> Maybe Emit.ModuleParts -> Maybe Emit.NativeSteps -> Bool -> ModuleSettings -> Maybe FilePath -> GcGrinProgram -> FilePath -> IO ()
 writeGrinObjectWith = Emit.writeGrinObjectWith . objectBackend
-
--- | 'writeGrinObjectWith' for a large module in parts. See
--- 'Emit.writeGrinObjectPartsWith'.
-writeGrinObjectPartsWith :: Amd64Level -> Maybe Emit.NativeSteps -> Bool -> ModuleSettings -> Emit.ModuleParts -> Maybe FilePath -> GcGrinProgram -> FilePath -> Maybe (IO ())
-writeGrinObjectPartsWith = Emit.writeGrinObjectPartsWith . objectBackend
 
 objectBackend :: Amd64Level -> Emit.ObjectBackend Amd64Statement Amd64Register Amd64LirError
 objectBackend level =
@@ -1424,11 +1416,6 @@ amd64PtrAdd ctx a offset dst =
       | right == dest = [amd64Instruction (AmdAdd (Amd64RmRegister dest) (Amd64BinaryRegister left))]
       | otherwise = move dest left <> [amd64Instruction (AmdAdd (Amd64RmRegister dest) (Amd64BinaryRegister right))]
 
-data CArgumentLocation
-  = CGeneral Amd64Register
-  | CFloat Int
-  | CStack Int
-
 -- | The bytes of the stack area of C arguments with these types.
 cArgumentAreaBytes :: [Type] -> Int
 cArgumentAreaBytes = snd . cArgumentLayout
@@ -1436,21 +1423,8 @@ cArgumentAreaBytes = snd . cArgumentLayout
 -- | The System V layout of the C arguments. Integer and float arguments use
 -- independent register counters. Each stack argument takes eight bytes, in
 -- the order of the arguments, and the area is a multiple of 16 bytes.
-cArgumentLayout :: [Type] -> ([(Int, Type, CArgumentLocation)], Int)
-cArgumentLayout = go 0 0 0 0
-  where
-    go _ _ _ offset [] = ([], ((offset + 15) `div` 16) * 16)
-    go index general floating offset (ty : rest)
-      | isFloatType ty && floating < 8 =
-          next (CFloat floating) general (floating + 1) offset
-      | not (isFloatType ty) && general < length argumentRegisters =
-          next (CGeneral (argumentRegisters !! general)) (general + 1) floating offset
-      | otherwise =
-          next (CStack offset) general floating (offset + 8)
-      where
-        next location general' floating' offset' =
-          let (locations, bytes) = go (index + 1) general' floating' offset' rest
-           in ((index, ty, location) : locations, bytes)
+cArgumentLayout :: [Type] -> ([(Int, Type, CArgumentLocation Amd64Register)], Int)
+cArgumentLayout = cArgumentLayoutWith (const 8) argumentRegisters
 
 -- | Move the C arguments to their places. A slot operand is at the given
 -- displacement above its usual offset, and the stack arguments start at
@@ -1470,15 +1444,12 @@ cArgumentMoves ctx displacement stackBase parameterTypes arguments =
         let (loads, register) = operandIn' ctx displacement ty scratchLeft (arguments !! index)
       ]
     <> parallelMove'
-      [ (LocRegister register, Native.displaceSource displacement (source ty (arguments !! index)))
+      [ (LocRegister register, Native.displaceSource displacement (operandSource ctx ty (arguments !! index)))
       | (index, ty, CGeneral register) <- locations
       ]
     <> [immediate RAX (length [() | (_, _, CFloat _) <- locations])]
   where
     (locations, _) = cArgumentLayout (take (length arguments) (parameterTypes <> repeat I64))
-    source ty operand = case operand of
-      OperandVar var -> SourceLocation (home ctx var)
-      OperandLiteral literal -> SourceLiteral ty literal
 
 -- | Move the C parameters to their homes. The stack parameters start eight
 -- bytes above the return address.

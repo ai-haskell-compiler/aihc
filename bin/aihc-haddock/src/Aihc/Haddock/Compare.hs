@@ -29,8 +29,6 @@ module Aihc.Haddock.Compare
     NormalizationConfig (..),
     defaultNormalization,
     ComparisonModule (..),
-    comparisonFromModel,
-    comparisonFromReference,
     Difference (..),
     Verdict (..),
     Report (..),

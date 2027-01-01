@@ -26,6 +26,7 @@ module Aihc.Hackage.Preprocessor
     unboxStrictFieldsOption,
     moduleUnboxStrictFields,
     moduleWarningOptions,
+    usesCompilerPlugin,
   )
 where
 
@@ -217,6 +218,15 @@ moduleChoice choiceOf componentChoice source =
 moduleWarningOptions :: Text -> [Text]
 moduleWarningOptions source =
   [T.pack option | option <- concat (headerOptions source), any (`isPrefixOf` option) ["-w", "-W", "-fwarn-", "-fno-warn-"]]
+
+-- | Whether the @ghc-options@ of a component or the pragmas of a module
+-- load a plugin of GHC. The forms are @-fplugin=\<module\>@ and
+-- @-fplugin \<module\>@. An option such as @-fplugin-opt@ does not load one.
+usesCompilerPlugin :: [String] -> Text -> Bool
+usesCompilerPlugin componentOptions source =
+  any loads (componentOptions <> concat (headerOptions source))
+  where
+    loads option = option == "-fplugin" || "-fplugin=" `isPrefixOf` option
 
 -- | The words of each @OPTIONS_GHC@ and @OPTIONS@ pragma before the first
 -- token of the module that is not a comment or a pragma.

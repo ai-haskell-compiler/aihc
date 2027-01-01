@@ -219,12 +219,12 @@ walkRecStmt :: (Applicative f) => Walk f -> TcRecStmt -> f TcRecStmt
 walkRecStmt w (TcRecStmt tuple occurrences) =
   TcRecStmt <$> walkAnn w tuple <*> traverse (\(key, occurrence) -> (key,) <$> walkAnn w occurrence) occurrences
 
--- | The checked type of one node, if it has one.
 -- | The checked types of a @proc@ expression.
 walkProc :: (Applicative f) => Walk f -> TcProc -> f TcProc
 walkProc w (TcProc ty arrow unit pair either') =
   TcProc <$> walkCheckedType w ty <*> walkCheckedType w arrow <*> walkCheckedType w unit <*> pure pair <*> pure either'
 
+-- | The checked type of one node, if it has one.
 walkCheckedTypeOf :: (Applicative f) => Walk f -> Maybe TcType -> f (Maybe TcType)
 walkCheckedTypeOf w = traverse (walkCheckedType w)
 

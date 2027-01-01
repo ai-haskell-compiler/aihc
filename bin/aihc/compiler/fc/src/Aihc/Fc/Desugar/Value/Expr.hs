@@ -18,7 +18,7 @@ import Aihc.Fc.Desugar.Value.Evidence (constructorSubstitution, convertNewtypeAx
 import Aihc.Fc.Desugar.Value.Reference (desugarResolvedOccurrence, desugarTermReference, foreignConstructorField, seqTermArgumentTypes)
 import Aihc.Fc.Desugar.Value.Literal (desugarOverloadedInteger, desugarOverloadedString, desugarRationalLiteral, desugarString, negatableIntegerLiteral, negateFoldsIntoLiteral, primitiveFloatLiteral, stringLiteralCharacters, syntaxResolved)
 import Aihc.Fc.Desugar.Value.Constructor (barePatternBinder, freshPatternBinder, prepareRebuiltFields)
-import Aihc.Fc.Desugar.Value.Pattern (MatchLocals (..), MatchWork, OverloadedLiteral (..), annotatePattern, binderEntry, castPatternScrutinee, constructorResultType, desugarNPlusKPattern, desugarOverloadedLiteralPatternTest, desugarPatSynCall, firstFamilyPattern, flattenChildren, matchBinderLocals, nameAnnotation, numericRepresentation, overloadedListView, overloadedPatternValue, patternAnnotation, patternBelowScrutineeCast, patternBinderAnnotations, patternBinderSchemes, patternBinderSpecs, patternChildren, patternConstructor, patternConstructorSourceName, patternDataCon, patternFieldTypes, patternGivenPredicates, patternInfoType, patternIsDefault, patternIsIrrefutable, patternKey, patternMatchBindings, patternScrutineeCast, patternType, patternTypeVariables, peelPattern, requiredPatternMethodResultType, requiredPatternType, specializeFlattened, typePattern)
+import Aihc.Fc.Desugar.Value.Pattern (MatchColumn, MatchLocals (..), MatchWork, OverloadedLiteral (..), annotatePattern, binderEntry, castPatternScrutinee, constructorResultType, desugarNPlusKPattern, desugarOverloadedLiteralPatternTest, desugarPatSynCall, firstFamilyPattern, flattenChildren, matchBinderLocals, nameAnnotation, numericRepresentation, overloadedListView, overloadedPatternValue, patternAnnotation, patternBelowScrutineeCast, patternBinderAnnotations, patternBinderSchemes, patternBinderSpecs, patternChildren, patternConstructor, patternConstructorSourceName, patternDataCon, patternFieldTypes, patternGivenPredicates, patternInfoType, patternIsDefault, patternIsIrrefutable, patternKey, patternMatchBindings, patternScrutineeCast, patternType, patternTypeVariables, peelPattern, requiredPatternMethodResultType, requiredPatternType, specializeFlattened, typePattern)
 import Aihc.Fc.Desugar.Value.Occurrence (applyWrapper, desugarCastMethod, desugarFieldSelection, desugarGetFieldProjection, desugarInfixOperator, desugarVariable, familyConstructorData, requiredSyntaxAnnotation, sectionArgumentType)
 import Aihc.Fc.Desugar.Value.Coverage (binaryTicks, expressionBox, patternBindingSpan, rhsSourceSpan, withExprMatchContext, withExprSpan, withFunctionMatchContext, withMatchContext, withTick)
 import Aihc.Fc.Desugar.Value.Match (allRowsFlatten, emptyMatch, extendMatchWork, hasFixedRuntimeRep, isAtom, mergeRows, scrutineeRefinement, shareExpr, shareFailure, specializeMatchWork, takeMatchFallback, withMatchLocals)
@@ -52,6 +52,7 @@ import Control.Applicative ((<|>))
 import Control.Monad (filterM, foldM, mapAndUnzipM, unless, when, zipWithM)
 import Control.Monad.Trans.State.Strict (gets, modify')
 import Data.ByteString qualified as BS
+import Data.Containers.ListUtils (nubOrd)
 import Data.List qualified as List
 import Data.List.NonEmpty (NonEmpty ((:|)))
 import Data.Map.Strict (Map)
@@ -110,9 +111,8 @@ emptyCaseFailure resultType binder = do
 -- | Compile a row whose first pattern uses a pattern synonym. The matcher
 -- gets the argument, a continuation over the fields, and the failure. The
 -- fields become new match columns.
-desugarPatSynPattern :: TcType -> Maybe Expr -> Binder -> [Binder] -> [TcType] -> MatchWork -> [MatchWork] -> PatSynInfo -> TcAnnotation -> ValueM Expr
-desugarPatSynPattern resultType fallback argument arguments argumentTypes (match, locals) rest info annotation = do
-  (ty, restTypes) <- requiredArgumentTypes argumentTypes
+desugarPatSynPattern :: TcType -> Maybe Expr -> MatchColumn -> [MatchColumn] -> MatchWork -> [MatchWork] -> PatSynInfo -> TcAnnotation -> ValueM Expr
+desugarPatSynPattern resultType fallback column@(argument, ty) remaining (match, locals) rest info annotation = do
   pattern' <-
     case Syn.matchPats match of
       pattern' : _ -> pure pattern'
@@ -120,13 +120,13 @@ desugarPatSynPattern resultType fallback argument arguments argumentTypes (match
   failure <-
     if null rest
       then maybe (emptyCaseFailure resultType argument) pure fallback
-      else desugarMatchArguments resultType fallback (argument : arguments) argumentTypes rest
+      else desugarMatchArguments resultType fallback (column : remaining) rest
   shareFailure resultType (Just failure) $ \shared -> do
     failureExpression <- maybe (emptyCaseFailure resultType argument) pure shared
     extra <- patternMatchBindings pattern' argument ty
     let match' = match {Syn.matchPats = patternChildren pattern' <> drop 1 (Syn.matchPats match)}
     desugarPatSynCall info annotation resultType argument pattern' failureExpression $ \fields fieldTypes ->
-      desugarMatchArguments resultType (Just failureExpression) (fields <> arguments) (fieldTypes <> restTypes) [(match', locals <> matchBinderLocals extra)]
+      desugarMatchArguments resultType (Just failureExpression) (zip fields fieldTypes <> remaining) [(match', locals <> matchBinderLocals extra)]
 
 -- | Match one binder against a pattern synonym pattern with a success
 -- continuation.
@@ -210,7 +210,7 @@ desugarMatches ty matches = do
             ([], _) -> failValue "lambda-case with no alternative does not have a function type"
             _ -> do
               fallback <- takeMatchFallback resultType
-              desugarMatchArguments resultType fallback arguments argumentTypes (map emptyMatchWork matches)
+              desugarMatchArguments resultType fallback (zip arguments argumentTypes) (map emptyMatchWork matches)
       -- The dictionary scope stays below each argument lambda, so the
       -- function keeps its arity.
       let (shownArguments, hiddenArguments) = splitAt (length shownTypes) arguments
@@ -223,16 +223,16 @@ desugarMatches ty matches = do
       pure (dictionaries, foldr ExLam casted shownArguments)
   pure (foldr ExTyLam (foldr ExLam body dictionaries) typeBinders)
 
--- | Compile match rows against argument binders. The fallback expression,
+-- | Compile match rows against argument columns. The fallback expression,
 -- when given, runs when no row matches. Without a fallback, an empty case
 -- reports the failure.
-desugarMatchArguments :: TcType -> Maybe Expr -> [Binder] -> [TcType] -> [MatchWork] -> ValueM Expr
-desugarMatchArguments resultType fallback binders argumentTypes works = withJoinArgument (zip binders argumentTypes) $ do
+desugarMatchArguments :: TcType -> Maybe Expr -> [MatchColumn] -> [MatchWork] -> ValueM Expr
+desugarMatchArguments resultType fallback columns works = withJoinArgument columns $ do
   -- A lazy pattern never fails, so it must not reach the match compiler.
   -- Expand it first: its variables become selector thunks and the column
   -- itself becomes a wildcard.
-  expanded <- mapM (expandLazyPatterns binders argumentTypes) works
-  desugarMatchColumns resultType fallback binders argumentTypes expanded
+  expanded <- mapM (expandLazyPatterns columns) works
+  desugarMatchColumns resultType fallback columns expanded
 
 -- | Whether a type quantifies type variables or has a context at the top.
 isSigmaType :: TcType -> Bool
@@ -241,14 +241,13 @@ isSigmaType ty = case ty of
   TcQualTy {} -> True
   _ -> False
 
-desugarMatchColumns :: TcType -> Maybe Expr -> [Binder] -> [TcType] -> [MatchWork] -> ValueM Expr
-desugarMatchColumns resultType fallback [] _ ((match, locals) : rest) = do
-  failure <- matchFailure resultType fallback [] [] (Syn.matchRhs match) rest
+desugarMatchColumns :: TcType -> Maybe Expr -> [MatchColumn] -> [MatchWork] -> ValueM Expr
+desugarMatchColumns resultType fallback [] ((match, locals) : rest) = do
+  failure <- matchFailure resultType fallback [] (Syn.matchRhs match) rest
   withMatchLocals locals (desugarRhsWithFailure resultType failure (Syn.matchRhs match))
-desugarMatchColumns _ fallback [] _ [] = maybe (failValue "pattern match has no result") pure fallback
-desugarMatchColumns resultType fallback binders@(argument : arguments) argumentTypes works
-  | argumentType : restTypes <- argumentTypes,
-    isSigmaType argumentType,
+desugarMatchColumns _ fallback [] [] = maybe (failValue "pattern match has no result") pure fallback
+desugarMatchColumns resultType fallback columns@(column@(argument, argumentType) : remaining) works
+  | isSigmaType argumentType,
     representative : _ <- [pattern' | (match, _) <- works, pattern' : _ <- [Syn.matchPats match], patternHasInstantiation pattern'],
     Just annotation <- patternInstantiationAnnotation representative = do
       -- The type checker instantiated the scrutinee type for the match.
@@ -259,51 +258,50 @@ desugarMatchColumns resultType fallback binders@(argument : arguments) argumentT
       let applied = foldl ExApp (foldl ExTyApp (ExVar (binderName argument)) types) evidence
       -- The instantiated column matches the patterns under the
       -- instantiation. An annotation outside it has the polytype.
-      result <- desugarMatchArguments resultType fallback (field : arguments) (body : restTypes) (map instantiatedMatchWork works)
+      result <- desugarMatchArguments resultType fallback ((field, body) : remaining) (map instantiatedMatchWork works)
       pure (ExLet (Bind field applied) result)
   -- Each existential pattern has its own type variables and dictionaries.
   -- Keep repeated constructors separate when they bind existential type variables.
   | first : rest@(_ : _) <- works,
     let existentialKeys = [patternKey pattern' | (match, _) <- works, pattern' : _ <- [Syn.matchPats match], not (null (patternTypeVariables pattern'))],
-    length existentialKeys /= length (orderedUnique existentialKeys) = do
-      failure <- desugarMatchArguments resultType fallback binders argumentTypes rest
+    length existentialKeys /= length (nubOrd existentialKeys) = do
+      failure <- desugarMatchArguments resultType fallback columns rest
       shareFailure resultType (Just failure) $ \shared ->
-        desugarMatchArguments resultType shared binders argumentTypes [first]
+        desugarMatchArguments resultType shared columns [first]
   | any (firstPatternIsOverloadedLiteral . fst) works =
-      desugarOverloadedLiteralMatches resultType fallback binders argumentTypes works
+      desugarOverloadedLiteralMatches resultType fallback columns works
   | (first, firstLocals) : rest <- works,
     let firstPatterns = Syn.matchPats first,
-    length firstPatterns == length binders,
+    length firstPatterns == length columns,
     all patternIsIrrefutable firstPatterns = do
-      extra <- matchArgumentBindings binders argumentTypes first
-      failure <- matchFailure resultType fallback binders argumentTypes (Syn.matchRhs first) rest
+      extra <- matchArgumentBindings columns first
+      failure <- matchFailure resultType fallback columns (Syn.matchRhs first) rest
       withMatchLocals (firstLocals <> matchBinderLocals extra) (desugarRhsWithFailure resultType failure (Syn.matchRhs first))
   | all (maybe False patternIsIrrefutable . listToMaybe . Syn.matchPats . fst) works = do
-      (ty, restTypes) <- requiredArgumentTypes argumentTypes
-      nextWorks <- mapM (extendMatchWork argument ty) works
-      desugarMatchArguments resultType fallback arguments restTypes (map dropMatchWorkPattern nextWorks)
+      nextWorks <- mapM (extendMatchWork column) works
+      desugarMatchArguments resultType fallback remaining (map dropMatchWorkPattern nextWorks)
   | (prefix, viewWork : viewRest) <- break (firstPatternIsView . fst) works =
       if null prefix
-        then desugarViewPattern resultType fallback argument arguments argumentTypes viewWork viewRest
+        then desugarViewPattern resultType fallback column remaining viewWork viewRest
         else do
-          failure <- desugarMatchArguments resultType fallback binders argumentTypes (viewWork : viewRest)
+          failure <- desugarMatchArguments resultType fallback columns (viewWork : viewRest)
           shareFailure resultType (Just failure) $ \shared ->
-            desugarMatchArguments resultType shared binders argumentTypes prefix
+            desugarMatchArguments resultType shared columns prefix
   | otherwise = do
       patSynRows <- mapM (firstPatternPatSyn . fst) works
       case break (isJust . snd) (zip works patSynRows) of
         ([], (synWork, Just (info, annotation)) : synRest) ->
-          desugarPatSynPattern resultType fallback argument arguments argumentTypes synWork (map fst synRest) info annotation
+          desugarPatSynPattern resultType fallback column remaining synWork (map fst synRest) info annotation
         (prefix, _ : _) -> do
-          failure <- desugarMatchArguments resultType fallback binders argumentTypes (drop (length prefix) works)
+          failure <- desugarMatchArguments resultType fallback columns (drop (length prefix) works)
           shareFailure resultType (Just failure) $ \shared ->
-            desugarMatchArguments resultType shared binders argumentTypes (map fst prefix)
+            desugarMatchArguments resultType shared columns (map fst prefix)
         _ -> do
           maybeFamily <- firstFamilyPattern (map fst works)
           maybeNewtype <- firstNewtypePattern (map fst works)
           case (maybeFamily, maybeNewtype) of
-            (Just (pattern', info), _) -> desugarFamilyPatterns resultType fallback argument arguments argumentTypes works pattern' info
-            (_, Just (pattern', dataType)) -> desugarNewtypePatterns resultType fallback argument arguments argumentTypes works pattern' dataType
+            (Just (pattern', info), _) -> desugarFamilyPatterns resultType fallback column remaining works pattern' info
+            (_, Just (pattern', dataType)) -> desugarNewtypePatterns resultType fallback column remaining works pattern' dataType
             _
               -- Rows whose first pattern matches anything, after the last
               -- constructor row, are the failure of the constructor rows.
@@ -316,10 +314,10 @@ desugarMatchColumns resultType fallback binders@(argument : arguments) argumentT
               -- default alternative, where they can use the case binder.
               | (constructorWorks@(_ : _), defaultWorks@(_ : _)) <- splitTrailingDefaults works,
                 any rowCanFailAfterConstructor constructorWorks -> do
-                  failure <- desugarMatchArguments resultType fallback binders argumentTypes defaultWorks
+                  failure <- desugarMatchArguments resultType fallback columns defaultWorks
                   shareFailure resultType (Just failure) $ \shared ->
-                    desugarDataPatterns resultType shared argument arguments argumentTypes constructorWorks
-              | otherwise -> desugarDataPatterns resultType fallback argument arguments argumentTypes works
+                    desugarDataPatterns resultType shared column remaining constructorWorks
+              | otherwise -> desugarDataPatterns resultType fallback column remaining works
 
 -- | Whether a row can still fail after its first constructor matches.
 rowCanFailAfterConstructor :: MatchWork -> Bool
@@ -338,9 +336,8 @@ splitTrailingDefaults works =
 -- | Compile a row whose first pattern is a view pattern. The view function
 -- is applied to the argument and the result is matched against the inner
 -- pattern. The later rows are the failure of the inner match.
-desugarViewPattern :: TcType -> Maybe Expr -> Binder -> [Binder] -> [TcType] -> MatchWork -> [MatchWork] -> ValueM Expr
-desugarViewPattern resultType fallback argument arguments argumentTypes (match, locals) rest = do
-  (ty, restTypes) <- requiredArgumentTypes argumentTypes
+desugarViewPattern :: TcType -> Maybe Expr -> MatchColumn -> [MatchColumn] -> MatchWork -> [MatchWork] -> ValueM Expr
+desugarViewPattern resultType fallback column@(argument, ty) remaining (match, locals) rest = do
   (viewPattern, viewFunction, inner) <-
     case Syn.matchPats match of
       pattern' : _
@@ -349,7 +346,7 @@ desugarViewPattern resultType fallback argument arguments argumentTypes (match, 
   failure <-
     if null rest
       then pure fallback
-      else Just <$> desugarMatchArguments resultType fallback (argument : arguments) argumentTypes rest
+      else Just <$> desugarMatchArguments resultType fallback (column : remaining) rest
   -- The view function sees the variables that the columns to its left
   -- bind, which the row has collected. Its type does too: a view function
   -- that is only such a variable, as @f@ in @g f (f -> x)@, has the type of
@@ -363,7 +360,7 @@ desugarViewPattern resultType fallback argument arguments argumentTypes (match, 
   let match' = match {Syn.matchPats = inner : drop 1 (Syn.matchPats match)}
   body <-
     shareFailure resultType failure $ \shared ->
-      desugarMatchArguments resultType shared (viewBinder : arguments) (innerType : restTypes) [(match', locals <> matchBinderLocals extra)]
+      desugarMatchArguments resultType shared ((viewBinder, innerType) : remaining) [(match', locals <> matchBinderLocals extra)]
   pure (ExLet (Bind viewBinder applied) body)
 
 -- | Apply a checked view function to its argument, and give the type of
@@ -432,14 +429,14 @@ emptyMatchWork match = (match, mempty)
 -- variables to selector thunks. A lazy pattern matches without forcing its
 -- argument, so each of its variables instead forces the argument on its own
 -- first use, exactly as a lazy @let@ pattern binding does.
-expandLazyPatterns :: [Binder] -> [TcType] -> MatchWork -> ValueM MatchWork
-expandLazyPatterns binders types (match, locals) = do
+expandLazyPatterns :: [MatchColumn] -> MatchWork -> ValueM MatchWork
+expandLazyPatterns columns (match, locals) = do
   let patterns = Syn.matchPats match
-  expansions <- mapM expandColumn (zip3 binders types patterns)
+  expansions <- zipWithM expandColumn columns patterns
   let expanded = map fst expansions <> drop (length expansions) patterns
   pure (match {Syn.matchPats = expanded}, locals <> mconcat (map snd expansions))
   where
-    expandColumn (binder, ty, pattern') = expandLazyPattern binder ty pattern'
+    expandColumn (binder, ty) pattern' = expandLazyPattern binder ty pattern'
 
 expandLazyPattern :: Binder -> TcType -> Syn.Pattern -> ValueM (Syn.Pattern, MatchLocals)
 expandLazyPattern binder ty pattern' =
@@ -474,24 +471,24 @@ lazyPatternSelectors binder ty pattern' = do
 dropMatchWorkPattern :: MatchWork -> MatchWork
 dropMatchWorkPattern (match, locals) = (dropFirstPattern match, locals)
 
-desugarOverloadedLiteralMatches :: TcType -> Maybe Expr -> [Binder] -> [TcType] -> [MatchWork] -> ValueM Expr
-desugarOverloadedLiteralMatches resultType fallback arguments argumentTypes works =
+desugarOverloadedLiteralMatches :: TcType -> Maybe Expr -> [MatchColumn] -> [MatchWork] -> ValueM Expr
+desugarOverloadedLiteralMatches resultType fallback columns works =
   case works of
-    [] -> maybe (overloadedPatternFailure resultType arguments) pure fallback
+    [] -> maybe (overloadedPatternFailure resultType columns) pure fallback
     work : rest -> do
-      failure <- desugarOverloadedLiteralMatches resultType fallback arguments argumentTypes rest
+      failure <- desugarOverloadedLiteralMatches resultType fallback columns rest
       -- A row with several literal patterns tests each one in turn, and each
       -- test names the failure. Bind the failure once so that the later rows
       -- are not copied into every test.
       shareExpr resultType failure $ \shared ->
-        desugarOverloadedLiteralMatch resultType arguments argumentTypes work shared
+        desugarOverloadedLiteralMatch resultType columns work shared
 
-desugarOverloadedLiteralMatch :: TcType -> [Binder] -> [TcType] -> MatchWork -> Expr -> ValueM Expr
-desugarOverloadedLiteralMatch resultType arguments argumentTypes (match, locals) failure =
-  compile locals (zip3 arguments argumentTypes (Syn.matchPats match))
+desugarOverloadedLiteralMatch :: TcType -> [MatchColumn] -> MatchWork -> Expr -> ValueM Expr
+desugarOverloadedLiteralMatch resultType columns (match, locals) failure =
+  compile locals (zip columns (Syn.matchPats match))
   where
     compile current [] = withMatchLocals current (desugarRhsWithFailure resultType (Just failure) (Syn.matchRhs match))
-    compile current ((argument, ty, pattern') : rest)
+    compile current ((column@(argument, ty), pattern') : rest)
       | patternIsIrrefutable pattern' = do
           extra <- patternMatchBindings pattern' argument ty
           compile (current <> matchBinderLocals extra) rest
@@ -516,16 +513,9 @@ desugarOverloadedLiteralMatch resultType arguments argumentTypes (match, locals)
                 ]
             )
       | otherwise =
-          let remainingBinders = argument : [binder | (binder, _, _) <- rest]
-              remainingTypes = ty : [remainingType | (_, remainingType, _) <- rest]
-              remainingMatch = match {Syn.matchPats = pattern' : [remainingPattern | (_, _, remainingPattern) <- rest]}
-           in desugarMatchArguments resultType (Just failure) remainingBinders remainingTypes [(remainingMatch, current)]
-
-requiredArgumentTypes :: [TcType] -> ValueM (TcType, [TcType])
-requiredArgumentTypes types =
-  case types of
-    ty : rest -> pure (ty, rest)
-    [] -> failValue "pattern match does not have a checked argument type"
+          let (remainingColumns, remainingPatterns) = unzip rest
+              remainingMatch = match {Syn.matchPats = pattern' : remainingPatterns}
+           in desugarMatchArguments resultType (Just failure) (column : remainingColumns) [(remainingMatch, current)]
 
 firstPatternIsOverloadedLiteral :: Syn.Match -> Bool
 firstPatternIsOverloadedLiteral match =
@@ -550,11 +540,11 @@ nPlusKPatternBinder pattern' =
     Syn.PNPlusK _ name _ -> Just name
     _ -> Nothing
 
-overloadedPatternFailure :: TcType -> [Binder] -> ValueM Expr
-overloadedPatternFailure resultType arguments = do
+overloadedPatternFailure :: TcType -> [MatchColumn] -> ValueM Expr
+overloadedPatternFailure resultType columns = do
   resultType' <- convertCheckedType resultType
-  case arguments of
-    argument : _ -> do
+  case columns of
+    (argument, _) : _ ->
       pure (ExAbsurd (ExVar (binderName argument)) resultType')
     [] -> failValue "overloaded literal match has no argument"
 
@@ -572,9 +562,8 @@ literalTestBinder hint pattern' =
 isOverloadedLiteralPattern :: Syn.Pattern -> Bool
 isOverloadedLiteralPattern = isJust . overloadedPatternValue
 
-desugarDataPatterns :: TcType -> Maybe Expr -> Binder -> [Binder] -> [TcType] -> [MatchWork] -> ValueM Expr
-desugarDataPatterns resultType fallback argument arguments argumentTypes works = do
-  (scrutineeType, _) <- requiredArgumentTypes argumentTypes
+desugarDataPatterns :: TcType -> Maybe Expr -> MatchColumn -> [MatchColumn] -> [MatchWork] -> ValueM Expr
+desugarDataPatterns resultType fallback column@(argument, scrutineeType) remaining works = do
   case listToMaybe [cast | (match, _) <- works, pattern' : _ <- [Syn.matchPats match], Just cast <- [patternScrutineeCast pattern']] of
     Just (target, proof) -> withCoercion proof (matchRefined target)
     Nothing -> do
@@ -582,26 +571,25 @@ desugarDataPatterns resultType fallback argument arguments argumentTypes works =
       case refinement of
         Nothing -> do
           caseBinder <- freshBinderFromType "_scrut" (binderType argument)
-          desugarScrutineePatterns resultType fallback (ExVar (binderName argument)) caseBinder caseBinder arguments argumentTypes works
+          desugarScrutineePatterns resultType fallback (ExVar (binderName argument)) caseBinder (caseBinder, scrutineeType) remaining works
         Just (refinedType, coercion) -> matchRefined refinedType coercion
   where
     matchRefined refinedType coercion = do
       caseBinder <- freshBinder "_scrut" refinedType
-      desugarScrutineePatterns resultType fallback (ExCast (ExVar (binderName argument)) coercion) caseBinder argument arguments argumentTypes works
+      desugarScrutineePatterns resultType fallback (ExCast (ExVar (binderName argument)) coercion) caseBinder column remaining works
 
 -- | Match a scrutinee expression against constructor patterns. The root
 -- binder gets the variable bindings of the first pattern. It has the checked
 -- scrutinee type. The case binder has the type of the scrutinee expression.
-desugarScrutineePatterns :: TcType -> Maybe Expr -> Expr -> Binder -> Binder -> [Binder] -> [TcType] -> [MatchWork] -> ValueM Expr
-desugarScrutineePatterns resultType fallback scrutinee caseBinder root arguments argumentTypes works = do
-  (scrutineeType, restTypes) <- requiredArgumentTypes argumentTypes
+desugarScrutineePatterns :: TcType -> Maybe Expr -> Expr -> Binder -> MatchColumn -> [MatchColumn] -> [MatchWork] -> ValueM Expr
+desugarScrutineePatterns resultType fallback scrutinee caseBinder root remaining works = do
   resultType' <- convertCheckedType resultType
   -- Each row is keyed once, and each group takes the rows of its key and
   -- the default rows, in their order. Keying the rows again for every
   -- group would render every literal of a function of thousands of
   -- literal equations once for each distinct literal.
   let keyedWorks = [(index, firstPatternKey match, work) | (index, work@(match, _)) <- zip [0 :: Int ..] works]
-      keys = orderedUnique [key | (_, Just key, _) <- keyedWorks]
+      keys = nubOrd [key | (_, Just key, _) <- keyedWorks]
       defaultRows = [(index, work) | (index, Nothing, work) <- keyedWorks]
       defaultWorks = map snd defaultRows
       rowsByKey = Map.map reverse (Map.fromListWith (<>) [(key, [(index, work)]) | (index, Just key, work) <- keyedWorks])
@@ -609,13 +597,13 @@ desugarScrutineePatterns resultType fallback scrutinee caseBinder root arguments
   -- Every alternative can name the fallback, so bind it once outside the case
   -- instead of copying the later equations into each alternative.
   shareFailure resultType fallback $ \shared -> do
-    constructorAlternatives <- mapM (\key -> desugarPatternGroup resultType shared arguments restTypes scrutineeType root (groupWorks key) key) keys
+    constructorAlternatives <- mapM (\key -> desugarPatternGroup resultType shared remaining root (groupWorks key) key) keys
     defaultAlternatives <-
       case defaultWorks of
         [] -> pure [Alt AltDefault [] [] failure | Just failure <- [shared]]
         _ -> do
-          updated <- mapM (extendMatchWork root scrutineeType) defaultWorks
-          body <- desugarMatchArguments resultType shared arguments restTypes (map dropMatchWorkPattern updated)
+          updated <- mapM (extendMatchWork root) defaultWorks
+          body <- desugarMatchArguments resultType shared remaining (map dropMatchWorkPattern updated)
           pure [Alt AltDefault [] [] body]
     pure (caseFromList scrutinee (Just caseBinder) resultType' (constructorAlternatives <> defaultAlternatives))
 
@@ -627,9 +615,8 @@ desugarScrutineePatterns resultType fallback scrutinee caseBinder root arguments
 -- type of the scrutinee. The type checker gives the constructor result type
 -- to the pattern. The scrutinee type can be a type family application, for
 -- example @Mutable Vector s ()@, that reduces to the instance type.
-desugarFamilyPatterns :: TcType -> Maybe Expr -> Binder -> [Binder] -> [TcType] -> [MatchWork] -> Syn.Pattern -> DataFamilyInstanceInfo -> ValueM Expr
-desugarFamilyPatterns resultType fallback argument remaining argumentTypes works representative info = do
-  (scrutineeType, restTypes) <- requiredArgumentTypes argumentTypes
+desugarFamilyPatterns :: TcType -> Maybe Expr -> MatchColumn -> [MatchColumn] -> [MatchWork] -> Syn.Pattern -> DataFamilyInstanceInfo -> ValueM Expr
+desugarFamilyPatterns resultType fallback column@(argument, scrutineeType) remaining works representative info = do
   instanceType <- requiredPatternType representative
   instanceArguments <- familyInstanceArguments info instanceType
   axiomArguments <- familyAxiomArguments info instanceArguments
@@ -643,15 +630,15 @@ desugarFamilyPatterns resultType fallback argument remaining argumentTypes works
           _ -> failValue ("newtype family pattern does not have one field: " <> T.unpack (dfiiFamilyName info))
       childType <- requiredPatternType child
       field <- freshPatternBinder child childType
-      rooted <- mapM (extendMatchWork argument scrutineeType) works
-      expanded <- mapMaybeM (specializeMatchWork (patternKey representative) 1 [field] [childType]) rooted
+      rooted <- mapM (extendMatchWork column) works
+      expanded <- mapMaybeM (specializeMatchWork (patternKey representative) [(field, childType)]) rooted
       let unwrapped = ExCast scrutinee (CoTrans familyCoercion (CoAxiom (familyRepresentationAxiomName info) axiomArguments))
-      body <- desugarMatchArguments resultType fallback (field : remaining) (childType : restTypes) expanded
+      body <- desugarMatchArguments resultType fallback ((field, childType) : remaining) expanded
       pure (ExLet (Bind field unwrapped) body)
     else do
       representationType <- convertCheckedType (TcTyCon (dfiiRepresentationTyCon info) instanceArguments)
       caseBinder <- freshBinderFromType "_scrut" representationType
-      desugarScrutineePatterns resultType fallback (ExCast scrutinee familyCoercion) caseBinder argument remaining argumentTypes works
+      desugarScrutineePatterns resultType fallback (ExCast scrutinee familyCoercion) caseBinder column remaining works
 
 firstNewtypePattern :: [Syn.Match] -> ValueM (Maybe (Syn.Pattern, DataTypeInfo))
 firstNewtypePattern matches = do
@@ -669,9 +656,8 @@ firstNewtypePattern matches = do
     dataType <- newtypeConstructorOf key facts
     pure (pattern', dataType)
 
-desugarNewtypePatterns :: TcType -> Maybe Expr -> Binder -> [Binder] -> [TcType] -> [MatchWork] -> Syn.Pattern -> DataTypeInfo -> ValueM Expr
-desugarNewtypePatterns resultType fallback argument remaining argumentTypes works representative dataType = do
-  (scrutineeType, restTypes) <- requiredArgumentTypes argumentTypes
+desugarNewtypePatterns :: TcType -> Maybe Expr -> MatchColumn -> [MatchColumn] -> [MatchWork] -> Syn.Pattern -> DataTypeInfo -> ValueM Expr
+desugarNewtypePatterns resultType fallback column@(argument, scrutineeType) remaining works representative dataType = do
   child <-
     case patternChildren representative of
       [pattern'] -> pure pattern'
@@ -680,13 +666,13 @@ desugarNewtypePatterns resultType fallback argument remaining argumentTypes work
   field <- freshPatternBinder child childType
   typeArguments <- newtypePatternArguments representative
   convertedArguments <- convertNewtypeAxiomArguments dataType typeArguments
-  rooted <- mapM (extendMatchWork argument scrutineeType) works
-  expanded <- mapMaybeM (specializeMatchWork (patternKey representative) 1 [field] [childType]) rooted
+  rooted <- mapM (extendMatchWork column) works
+  expanded <- mapMaybeM (specializeMatchWork (patternKey representative) [(field, childType)]) rooted
   scrutinee <- castPatternScrutinee representative (ExVar (binderName argument))
   let tyCon = dtiTyCon dataType
       axiom = Name ("$ax$" <> dtiName dataType) SortAxiom (OriginTop (tyConPackageId tyCon) (tyConModuleName tyCon))
       unwrapped = ExCast scrutinee (CoAxiom axiom convertedArguments)
-  body <- desugarMatchArguments resultType fallback (field : remaining) (childType : restTypes) expanded
+  body <- desugarMatchArguments resultType fallback ((field, childType) : remaining) expanded
   pure (ExLet (Bind field unwrapped) body)
 
 mapMaybeM :: (a -> ValueM (Maybe b)) -> [a] -> ValueM [b]
@@ -719,8 +705,8 @@ newtypePatternArguments pattern' = do
     TcTyCon _ arguments -> pure arguments
     ty -> failValue ("newtype pattern has an invalid checked type: " <> show ty)
 
-desugarPatternGroup :: TcType -> Maybe Expr -> [Binder] -> [TcType] -> TcType -> Binder -> [MatchWork] -> Text -> ValueM Alt
-desugarPatternGroup resultType fallback remaining restTypes scrutineeType caseBinder works key = do
+desugarPatternGroup :: TcType -> Maybe Expr -> [MatchColumn] -> MatchColumn -> [MatchWork] -> Text -> ValueM Alt
+desugarPatternGroup resultType fallback remaining root works key = do
   pattern' <-
     case [candidate | (match, _) <- works, candidate : _ <- [Syn.matchPats match], not (patternIsDefault candidate), patternKey candidate == key] of
       candidate : _ -> pure candidate
@@ -729,7 +715,7 @@ desugarPatternGroup resultType fallback remaining restTypes scrutineeType caseBi
   case maybeInfo of
     Just info
       | not (all (repIsStored . dcfiRep) (dciFields info)) ->
-          desugarUnpackedPatternGroup resultType fallback remaining restTypes scrutineeType caseBinder works key pattern' info
+          desugarUnpackedPatternGroup resultType fallback remaining root works key pattern' info
     _ -> sourceGroup pattern'
   where
     sourceGroup pattern' = do
@@ -742,13 +728,13 @@ desugarPatternGroup resultType fallback remaining restTypes scrutineeType caseBi
         fieldTypes <- patternFieldTypes pattern' subpatterns
         fields <- zipWithM freshPatternBinder subpatterns fieldTypes
         dictionaries <- mapM freshDictionaryBinder predicates
-        rooted <- mapM (extendMatchWork caseBinder scrutineeType) works
-        expanded <- mapMaybeM (specializeMatchWork key (length fields) fields fieldTypes) rooted
+        rooted <- mapM (extendMatchWork root) works
+        expanded <- mapMaybeM (specializeMatchWork key (zip fields fieldTypes)) rooted
         body <-
           withAlternativeScope
             (not (null typeBinders))
             (zipWith Dictionary predicates dictionaries)
-            (desugarMatchArguments resultType fallback (fields <> remaining) (fieldTypes <> restTypes) expanded)
+            (desugarMatchArguments resultType fallback (zip fields fieldTypes <> remaining) expanded)
         pure (Alt constructor typeBinders (dictionaries <> fields) body)
 
 -- | Replace the first pattern of a match with the pattern under its
@@ -780,24 +766,15 @@ firstPatternKey match =
     pattern' : _ | not (patternIsDefault pattern') -> Just (patternKey pattern')
     _ -> Nothing
 
--- | The distinct values in the order of their first occurrence.
-orderedUnique :: (Ord a) => [a] -> [a]
-orderedUnique = go Set.empty
-  where
-    go _ [] = []
-    go seen (value : rest)
-      | value `Set.member` seen = go seen rest
-      | otherwise = value : go (Set.insert value seen) rest
-
 firstPatternIsDefault :: Syn.Match -> Bool
 firstPatternIsDefault match =
   case Syn.matchPats match of
     pattern' : _ -> patternIsDefault pattern'
     [] -> False
 
-matchArgumentBindings :: [Binder] -> [TcType] -> Syn.Match -> ValueM [(Entity, (Binder, TcType))]
-matchArgumentBindings binders types match =
-  concat <$> mapM (\(pattern', binder, ty) -> patternMatchBindings pattern' binder ty) (zip3 (Syn.matchPats match) binders types)
+matchArgumentBindings :: [MatchColumn] -> Syn.Match -> ValueM [(Entity, (Binder, TcType))]
+matchArgumentBindings columns match =
+  concat <$> zipWithM (\pattern' (binder, ty) -> patternMatchBindings pattern' binder ty) (Syn.matchPats match) columns
 
 dropFirstPattern :: Syn.Match -> Syn.Match
 dropFirstPattern match = match {Syn.matchPats = drop 1 (Syn.matchPats match)}
@@ -835,9 +812,9 @@ rhsHasGuards rhs =
 
 -- | The expression that the remaining equations give when every guard of
 -- the current equation fails. An equation without guards does not need it.
-matchFailure :: TcType -> Maybe Expr -> [Binder] -> [TcType] -> Syn.Rhs Syn.Expr -> [MatchWork] -> ValueM (Maybe Expr)
-matchFailure resultType fallback binders argumentTypes rhs rest
-  | rhsHasGuards rhs && not (null rest) = Just <$> desugarMatchArguments resultType fallback binders argumentTypes rest
+matchFailure :: TcType -> Maybe Expr -> [MatchColumn] -> Syn.Rhs Syn.Expr -> [MatchWork] -> ValueM (Maybe Expr)
+matchFailure resultType fallback columns rhs rest
+  | rhsHasGuards rhs && not (null rest) = Just <$> desugarMatchArguments resultType fallback columns rest
   | rhsHasGuards rhs = pure fallback
   | otherwise = pure Nothing
 
@@ -1333,18 +1310,18 @@ existentialPatternSubstitution pattern' info
         Just substitution -> Map.restrictKeys substitution existentials
         Nothing -> Map.empty
 
-desugarUnpackedPatternGroup :: TcType -> Maybe Expr -> [Binder] -> [TcType] -> TcType -> Binder -> [MatchWork] -> Text -> Syn.Pattern -> DataConInfo -> ValueM Alt
-desugarUnpackedPatternGroup resultType fallback remaining restTypes scrutineeType caseBinder works key pattern' info = do
+desugarUnpackedPatternGroup :: TcType -> Maybe Expr -> [MatchColumn] -> MatchColumn -> [MatchWork] -> Text -> Syn.Pattern -> DataConInfo -> ValueM Alt
+desugarUnpackedPatternGroup resultType fallback remaining root works key pattern' info = do
   substitution <- constructorPatternSubstitution pattern' info
   let reps = [applySubstRep substitution (dcfiRep field) | field <- dciFields info]
       fieldTypes = [applySubst substitution (dcfiType field) | field <- dciFields info]
   canFlatten <- allRowsFlatten key fieldTypes reps works
   if canFlatten
-    then desugarFlattenedPatternGroup resultType fallback remaining restTypes scrutineeType caseBinder works key pattern' fieldTypes reps
-    else desugarRebuiltPatternGroup resultType fallback remaining restTypes scrutineeType caseBinder works key pattern' reps
+    then desugarFlattenedPatternGroup resultType fallback remaining root works key pattern' fieldTypes reps
+    else desugarRebuiltPatternGroup resultType fallback remaining root works key pattern' reps
 
-desugarFlattenedPatternGroup :: TcType -> Maybe Expr -> [Binder] -> [TcType] -> TcType -> Binder -> [MatchWork] -> Text -> Syn.Pattern -> [TcType] -> [FieldRep] -> ValueM Alt
-desugarFlattenedPatternGroup resultType fallback remaining restTypes scrutineeType caseBinder works key pattern' fieldTypes reps = do
+desugarFlattenedPatternGroup :: TcType -> Maybe Expr -> [MatchColumn] -> MatchColumn -> [MatchWork] -> Text -> Syn.Pattern -> [TcType] -> [FieldRep] -> ValueM Alt
+desugarFlattenedPatternGroup resultType fallback remaining root works key pattern' fieldTypes reps = do
   constructor <- patternConstructor pattern'
   flattened <- flattenChildren fieldTypes reps (patternChildren pattern')
   leaves <-
@@ -1361,17 +1338,17 @@ desugarFlattenedPatternGroup resultType fallback remaining restTypes scrutineeTy
     typeBinders <- convertTypeBinders typeVariables
     fields <- zipWithM freshPatternBinder annotated leafTypes
     dictionaries <- mapM freshDictionaryBinder predicates
-    rooted <- mapM (extendMatchWork caseBinder scrutineeType) works
-    expanded <- mapMaybeM (specializeFlattened key fieldTypes reps fields leafTypes) rooted
+    rooted <- mapM (extendMatchWork root) works
+    expanded <- mapMaybeM (specializeFlattened key fieldTypes reps (zip fields leafTypes)) rooted
     body <-
       withAlternativeScope
         (not (null typeBinders))
         (zipWith Dictionary predicates dictionaries)
-        (desugarMatchArguments resultType fallback (fields <> remaining) (leafTypes <> restTypes) expanded)
+        (desugarMatchArguments resultType fallback (zip fields leafTypes <> remaining) expanded)
     pure (Alt constructor typeBinders (dictionaries <> fields) body)
 
-desugarRebuiltPatternGroup :: TcType -> Maybe Expr -> [Binder] -> [TcType] -> TcType -> Binder -> [MatchWork] -> Text -> Syn.Pattern -> [FieldRep] -> ValueM Alt
-desugarRebuiltPatternGroup resultType fallback remaining restTypes scrutineeType caseBinder works key pattern' reps = do
+desugarRebuiltPatternGroup :: TcType -> Maybe Expr -> [MatchColumn] -> MatchColumn -> [MatchWork] -> Text -> Syn.Pattern -> [FieldRep] -> ValueM Alt
+desugarRebuiltPatternGroup resultType fallback remaining root works key pattern' reps = do
   constructor <- patternConstructor pattern'
   let subpatterns = patternChildren pattern'
       predicates = patternGivenPredicates pattern'
@@ -1387,14 +1364,14 @@ desugarRebuiltPatternGroup resultType fallback remaining restTypes scrutineeType
         sourceBinders = map (\(_, source, _) -> source) prepared
         rebuilds = mapMaybe (\(_, _, binding) -> binding) prepared
     dictionaries <- mapM freshDictionaryBinder predicates
-    rooted <- mapM (extendMatchWork caseBinder scrutineeType) works
-    expanded <- mapMaybeM (specializeMatchWork key (length sourceBinders) sourceBinders fieldTypes) rooted
+    rooted <- mapM (extendMatchWork root) works
+    expanded <- mapMaybeM (specializeMatchWork key (zip sourceBinders fieldTypes)) rooted
     body <-
       withAlternativeScope
         (not (null typeBinders))
         (zipWith Dictionary predicates dictionaries)
         $ do
-          inner <- desugarMatchArguments resultType fallback (sourceBinders <> remaining) (fieldTypes <> restTypes) expanded
+          inner <- desugarMatchArguments resultType fallback (zip sourceBinders fieldTypes <> remaining) expanded
           pure (foldr ExLet inner rebuilds)
     pure (Alt constructor typeBinders (dictionaries <> leafBinders) body)
 
@@ -2891,10 +2868,10 @@ desugarCase resultType scrutinee alternatives = do
     _ -> do
       let matches = map caseAlternativeMatch alternatives
       case scrutinee' of
-        ExVar name -> desugarMatchArguments resultType fallback [Binder name convertedType] [scrutineeType] (map emptyMatchWork matches)
+        ExVar name -> desugarMatchArguments resultType fallback [(Binder name convertedType, scrutineeType)] (map emptyMatchWork matches)
         _ -> do
           binder <- freshBinder "_case" scrutineeType
-          body <- desugarMatchArguments resultType fallback [binder] [scrutineeType] (map emptyMatchWork matches)
+          body <- desugarMatchArguments resultType fallback [(binder, scrutineeType)] (map emptyMatchWork matches)
           pure (ExLet (Bind binder scrutinee') body)
 
 -- | The value of a field that a record construction leaves out. The type
@@ -3166,6 +3143,7 @@ desugarStaticSite span' = do
       bytes = BS.pack (map (fromIntegral . fromEnum) (T.unpack site))
   pure (ExLit (LitAddr representation bytes) addrHashType)
 
+-- | An overloaded fractional literal applies fromRational to a Rational.
 desugarOverloadedRational :: TcAnnotation -> Resolved -> Rational -> ValueM Expr
 desugarOverloadedRational annotation resolution value = do
   fromRationalExpression <- desugarResolvedOccurrence annotation resolution

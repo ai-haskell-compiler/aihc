@@ -182,6 +182,7 @@ spliceRequestFor package ownModule modu extensions =
       spliceRequestPackageBuildRoot = "",
       spliceRequestPackageRoot = "",
       spliceRequestDependencies = [],
+      spliceRequestMixins = [],
       spliceRequestPlanConstraints = [],
       spliceRequestPlanPins = [],
       spliceRequestPlanLocals = [],

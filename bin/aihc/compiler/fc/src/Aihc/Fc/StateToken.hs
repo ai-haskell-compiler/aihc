@@ -192,8 +192,7 @@ readCallWith :: Expr -> Maybe (ForeignCall, Name, [Type], Name)
 readCallWith expr =
   case expr of
     ExForeignCall call types [ExVar reference, ExVar token]
-      | foreignCallConvention call == Prim,
-        nameText (foreignCallName call) == "readMutVar#" ->
+      | calledPrimitive call == Just "readMutVar#" ->
           Just (call, reference, types, token)
     _ -> Nothing
 
@@ -243,8 +242,7 @@ touchCall :: Expr -> Maybe Touch
 touchCall expr =
   case expr of
     ExForeignCall call types [ExVar object, token]
-      | foreignCallConvention call == Prim,
-        nameText (foreignCallName call) == "touch#" ->
+      | calledPrimitive call == Just "touch#" ->
           Just (Touch types object token)
     _ -> Nothing
 

@@ -589,14 +589,7 @@ forwardedFamilyEquations plan =
 -- batch matches.
 forwardPredFamilies :: [(TcType, TcType)] -> Pred -> Pred
 forwardPredFamilies [] predicate = predicate
-forwardPredFamilies equations predicate =
-  case predicate of
-    ClassPredApp classTyCon classKindArguments arguments -> ClassPredApp classTyCon (map forward classKindArguments) (map forward arguments)
-    EqPred left right -> EqPred (forward left) (forward right)
-    IParamPred name payload -> IParamPred name (forward payload)
-    IrredPred constraint -> IrredPred (forward constraint)
-    QuantifiedPred variables antecedents consequent ->
-      QuantifiedPred variables (map (forwardPredFamilies equations) antecedents) (forwardPredFamilies equations consequent)
+forwardPredFamilies equations predicate = mapPredTypes forward predicate
   where
     forward ty =
       case ty of

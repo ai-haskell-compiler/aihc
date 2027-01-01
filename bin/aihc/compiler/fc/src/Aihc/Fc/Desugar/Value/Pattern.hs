@@ -3,7 +3,8 @@
 
 -- | Views and types of checked patterns, and the tests of literal patterns.
 module Aihc.Fc.Desugar.Value.Pattern
-  ( MatchWork,
+  ( MatchColumn,
+    MatchWork,
     MatchLocals (..),
     matchBinderLocals,
     patSynHelperName,
@@ -81,6 +82,10 @@ import Data.Text (Text)
 import Data.Text qualified as T
 
 type MatchWork = (Syn.Match, MatchLocals)
+
+-- | An argument of a match and its checked type. Each pattern of a row
+-- belongs to one column.
+type MatchColumn = (Binder, TcType)
 
 -- | What a match row has collected while the match compiler consumed its
 -- columns: the variables its patterns bind, and the selector thunks that
@@ -930,24 +935,24 @@ annotatePattern ty pattern'
   | isJust (patternType pattern') = pattern'
   | otherwise = Syn.PTc (Syn.PatternType (typePattern ty)) pattern'
 
-specializeFlattened :: Text -> [TcType] -> [FieldRep] -> [Binder] -> [TcType] -> MatchWork -> ValueM (Maybe MatchWork)
-specializeFlattened key sourceTypes reps fields fieldTypes (match, locals) =
+specializeFlattened :: Text -> [TcType] -> [FieldRep] -> [MatchColumn] -> MatchWork -> ValueM (Maybe MatchWork)
+specializeFlattened key sourceTypes reps fields (match, locals) =
   case Syn.matchPats match of
     pattern' : rest
       | patternIsDefault pattern' ->
-          let wildcards = map (`annotatePattern` Syn.PWildcard) fieldTypes
+          let wildcards = map ((`annotatePattern` Syn.PWildcard) . snd) fields
            in pure (Just (match {Syn.matchPats = wildcards <> rest}, locals))
       | patternKey pattern' == key -> do
           flattened <- flattenChildren sourceTypes reps (patternChildren pattern')
           case flattened of
             Nothing -> pure Nothing
             Just leaves -> do
-              let annotated = zipWith annotatePattern fieldTypes leaves
+              let annotated = zipWith (annotatePattern . snd) fields leaves
               extra <-
                 concat
                   <$> mapM
-                    (\(child, field, fieldType) -> patternMatchBindings child field fieldType)
-                    (zip3 annotated fields fieldTypes)
+                    (\(child, (field, fieldType)) -> patternMatchBindings child field fieldType)
+                    (zip annotated fields)
               pure (Just (match {Syn.matchPats = annotated <> rest}, locals <> matchBinderLocals extra))
       | otherwise -> pure Nothing
     [] -> pure Nothing

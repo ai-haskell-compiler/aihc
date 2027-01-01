@@ -40,6 +40,9 @@ module Aihc.Cli.Install.Types
     Prefetched (..),
     PreparedPackage (..),
     PackageBuild (..),
+    PublishTarget (..),
+    PrepareInputs (..),
+    buildImmutable,
     PackageInputs (..),
     readStampText,
     keepNativeIsKeepLir,
@@ -1084,13 +1087,11 @@ data PackageBuild = PackageBuild
     -- | Where the artifacts are written: the build directory of a local
     -- package, or a temporary root beside the store entry.
     buildPath :: !FilePath,
-    -- | The store entry the package is published to.
-    buildPublishPath :: !FilePath,
-    -- | Whether the store entry exists and is replaced on publish.
-    buildReplaces :: !Bool,
+    -- | Where a store package is published. A local package stays where it
+    -- builds, and has none.
+    buildPublishTarget :: !(Maybe PublishTarget),
     buildPackageDirectory :: !FilePath,
     buildUnitIdentity :: !Text,
-    buildImmutable :: !Bool,
     buildInputs :: !PackageInputs,
     buildFiles :: ![HackageCabal.FileInfo],
     buildCCompileInfo :: !HackageCabal.CCompileInfo,
@@ -1109,10 +1110,34 @@ data PackageBuild = PackageBuild
     buildDependencies :: ![InstalledPackage],
     -- | The objects of the C sources, from a compile that started with the
     -- package. See 'startPackageCFiles'.
-    buildCObjects :: !(Maybe (IO [FilePath])),
-    -- | The key of a store package in the remote build cache. A local
-    -- package has none.
-    buildStoreKey :: !(Maybe Text)
+    buildCObjects :: !(Maybe (IO [FilePath]))
+  }
+
+-- | Whether a package that builds is a store package.
+buildImmutable :: PackageBuild -> Bool
+buildImmutable = isJust . buildPublishTarget
+
+-- | The store entry of a store package that builds.
+data PublishTarget = PublishTarget
+  { publishStorePath :: !FilePath,
+    -- | Whether the store entry exists and is replaced on publish.
+    publishReplaces :: !Bool,
+    -- | The key of the package in the remote build cache.
+    publishStoreKey :: !Text
+  }
+
+-- | What the prepare task of a package starts from.
+data PrepareInputs = PrepareInputs
+  { prepareSourceRoot :: !FilePath,
+    prepareDependencies :: ![InstalledPackage],
+    -- | The packages whose headers the C code of the package sees: the
+    -- dependencies and every package below them.
+    prepareHeaderPackages :: ![InstalledPackage],
+    preparePackageInputs :: !PackageInputs,
+    -- | The directory that the configure script wrote.
+    prepareConfigured :: !(Maybe FilePath),
+    -- | The directories of the build tools of the package.
+    prepareTools :: !(IO [FilePath])
   }
 
 data PackageInputs = PackageInputs

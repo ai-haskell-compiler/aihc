@@ -29,7 +29,7 @@ whnf signature next = go
     go term =
       case term of
         Global name
-          | Just (Definition _ value _) <- Map.lookup name (entries signature) -> go value
+          | Just (Definition {definitionValue = value}) <- Map.lookup name (entries signature) -> go value
         App mode function argument ->
           case go function of
             Lam _ _ body -> go (openTerm argument body)

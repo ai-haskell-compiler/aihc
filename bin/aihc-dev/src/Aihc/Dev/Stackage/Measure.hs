@@ -37,8 +37,8 @@ import Aihc.Cli.Install
     isPrivateValue,
     ownModules,
     preparePackageUnit,
+    implicitModules,
     primKinds,
-    renderTypeErrorKind,
     sourceDependencies,
     sourceModuleUnitsWithReexports,
     takePackageModuleUnits,
@@ -55,12 +55,13 @@ import Aihc.Cli.TypeArtifact (TypeArtifact (..), encodeTypeArtifactParts)
 import Aihc.Dev.Stackage.Corpus
 import Aihc.Doc.Table (emptyModuleDocs)
 import Aihc.Fc qualified as Fc
+import Aihc.Hackage.Mixin (PackageView (..), applyMixins)
 import Aihc.PackagePlan.Source (interfaceParserConfig, parseInterfaceSourceWithErrors)
 import Aihc.Parser.Instances.NFData ()
 import Aihc.Parser.Syntax (Extension (ImplicitPrelude), ImportDecl (..), Module (..), SourceSpan)
 import Aihc.Prim.Wiring (primTcConfig)
 import Aihc.Resolve (Located (..), ModuleExports, Package (..), PackageId (..), ResolveError (..), ResolveFailure (failureErrors), ResolvedModule (..), ResolvedUnit, SourceLocation (..), mkModuleSource, preparedOwnExports, resolvedBoots, resolvedModules)
-import Aihc.Tc (MergeCheck (..), TcDiagnostic (..), TcInterface, TcModuleIdentity (..), TcSeverity (..), addInstanceFacts, comparedInstanceFacts, emptyTcInterface, factEnvWithBoots, mergeTcInterfaces, partitionTcInterfaceByModule, tcInterfaceInstanceFacts, tcModuleLocatedDiagnostics, typecheckImportedBoots, typecheckModuleSccWithFacts)
+import Aihc.Tc (MergeCheck (..), TcDiagnostic (..), TcInterface, TcModuleIdentity (..), TcSeverity (..), addInstanceFacts, comparedInstanceFacts, emptyTcInterface, factEnvWithBoots, mergeTcInterfaces, partitionTcInterfaceByModule, renderTcErrorKind, tcInterfaceInstanceFacts, tcModuleLocatedDiagnostics, typecheckImportedBoots, typecheckModuleSccWithFacts)
 import Aihc.Tc.Share (PublishedInterface (..), publishTcInterface)
 import Aihc.Th.Prepare (resolveUnitQuotes)
 import Aihc.Th.Quote (quoteImports, quoteLibraryModules)
@@ -309,19 +310,33 @@ packageProvider :: CorpusPackage -> Package -> FilePath -> Map Text Finished -> 
 packageProvider corpus resolvePackage directory finished locator dependencies = do
   cache <- newProviderCache
   let primitive = primitiveOf resolvePackage dependencies
-      source found names =
-        ( Package (corpusName (finishedPackage found)) (PackageId (corpusIdentity (finishedPackage found))),
-          names,
-          corpusReexports (finishedPackage found),
+      viewOf found =
+        PackageView
+          { viewPackage = corpusName (finishedPackage found),
+            viewUnit = corpusIdentity (finishedPackage found),
+            viewModules = finishedExposed found,
+            viewReexports = corpusReexports (finishedPackage found)
+          }
+      views = applyMixins implicitModules (corpusMixins corpus) (map viewOf dependencies)
+      source found view =
+        ( Package (viewPackage view) (PackageId (viewUnit view)),
+          viewModules view,
+          viewReexports view,
           finishedSource found
         )
-      quoteLibrary = [source found (filter (finishedHas finished found) quoteLibraryModules) | corpusQuoteLibraryBelow corpus, any corpusModuleQuotes (corpusModules corpus), Just found <- [Map.lookup "aihc-internal" finished]]
+      -- A module with a quote imports the quote library. The text of a flat
+      -- module can also import it, for a quote that the text has as code.
+      quoteLibrary =
+        [ source found (viewOf found) {viewModules = filter (finishedHas finished found) quoteLibraryModules}
+        | corpusQuoteLibraryBelow corpus,
+          Just found <- [Map.lookup "aihc-internal" finished]
+        ]
       external = Map.filter (originalHas finished) (externalReexports corpus)
   newModuleProvider
     (Fc.factIndex (primKinds primitive) primitive)
     cache
     locator
-    ( [source found (finishedExposed found) | found <- dependencies]
+    ( zipWith source dependencies views
         <> quoteLibrary
         <> [(resolvePackage, Map.keys external, external, storePackage directory) | not (Map.null external)]
     )
@@ -630,7 +645,7 @@ typecheckStep context clock done below unit exports resolved = charge clock type
   evaluate (length errors)
   evaluate (rnf interface)
   case errors of
-    Located at diagnostic : _ -> pure (Left (Stop PhaseTypecheck "error" (located' at <> T.pack (renderTypeErrorKind (diagKind diagnostic)))))
+    Located at diagnostic : _ -> pure (Left (Stop PhaseTypecheck "error" (located' at <> T.pack (renderTcErrorKind (diagKind diagnostic)))))
     [] -> charge clock typecheckWriteCost $ do
       let base = unitUniqueBase package unitNames
           -- A package with no splices does not name a private value of a

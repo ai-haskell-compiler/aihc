@@ -1,0 +1,179 @@
+-- Univalent code runs `Glue`. For each pair of commands, the result of the
+-- program must be equal to the result of the evaluator.
+
+-- `coe` applies the function of the equivalence.
+univalent def flipped : Bool := coe 0 1 (i. notPath i) true
+eval flipped
+run flipped
+
+-- `coe` goes into functions, pairs, paths, and data.
+univalent def flippedParts : List Bool * (Bool * (Bool * Bool)) :=
+  ( coe 0 1 (i. List (notPath i)) (cons true (cons false nil))
+  , ( coe 0 1 (i. notPath i -> Bool) (\b. b) true
+    , ( (coe 0 1 (i. Nat * notPath i) (zero, true)).2
+      , coe 0 1 (i. coe 0 1 (j. notPath j = Bool) (\k. Bool) i) true ) ) )
+eval flippedParts
+run flippedParts
+
+-- A type line that is a composition
+univalent def composed : Bool := cast Bool Bool (transU Bool Bool Bool notPath (symU Bool Bool notPath)) true
+eval composed
+run composed
+
+-- A function on binary numbers from a function on unary numbers. A binary
+-- number is 0, 2b + 1, or 2b + 2.
+data Binary : U 0 := none | odd (b : Binary) | even (b : Binary)
+def double (n : Nat) : Nat := elim n { zero. zero; suc k r. suc (suc r) }
+def toNat (b : Binary) : Nat := elim b { none. zero; odd b n. suc (double n); even b n. suc (suc (double n)) }
+def next (b : Binary) : Binary := elim b { none. odd none; odd b n. even b; even b n. odd n }
+def fromNat (n : Nat) : Binary := elim n { zero. none; suc k b. next b }
+def toNatNext (b : Binary) : toNat (next b) = suc (toNat b) :=
+  elim b { none. refl; odd b p. refl; even b p. \i. suc (double (p i)) }
+def natNat (n : Nat) : toNat (fromNat n) = n :=
+  elim n { zero. refl; suc k p. trans Nat (toNat (next (fromNat k))) (suc (toNat (fromNat k))) (suc k) (toNatNext (fromNat k)) (\i. suc (p i)) }
+def fromDouble (n : Nat) : fromNat (suc (double n)) = odd (fromNat n) :=
+  elim n { zero. refl; suc k p. \i. next (next (p i)) }
+def binaryBinary (b : Binary) : fromNat (toNat b) = b :=
+  elim b
+    { none. refl
+    ; odd b p. trans Binary (fromNat (suc (double (toNat b)))) (odd (fromNat (toNat b))) (odd b) (fromDouble (toNat b)) (\i. odd (p i))
+    ; even b p. trans Binary (next (fromNat (suc (double (toNat b))))) (even (fromNat (toNat b))) (even b) (\i. next (fromDouble (toNat b) i)) (\i. even (p i)) }
+univalent def numbers : Nat = Binary := ua Nat Binary (isoToEquiv Nat Binary fromNat toNat binaryBinary natNat)
+univalent def addBinary : Binary -> Binary -> Binary :=
+  coe 0 1 (i. numbers i -> numbers i -> numbers i) add
+def five : Binary := odd (even none)
+eval addBinary five five
+run addBinary five five
+
+-- A type can examine a value of a type that changes along the line. In a branch
+-- of `Glue`, this value must have the replacements of the face.
+univalent def choose (b : Bool) : Equiv Bool Bool :=
+  elim b return (b. Equiv Bool Bool) { false. idEquiv Bool; true. isoToEquiv Bool Bool not not notnot notnot }
+def head (xs : List Bool) : Bool := elim xs { nil. false; cons x xs r. x }
+univalent def Examine : Path (i. List (notPath i) -> U 0) (\xs. Bool) (\xs. Bool) :=
+  \i xs. Glue Bool [i=0. Bool, choose (head xs); i=1. Bool, idEquiv Bool]
+univalent def examined : Bool := coe 0 1 (i. Examine i (cons (coe 0 i (j. notPath j) true) nil)) true
+eval examined
+run examined
+
+-- A function from `coe` in a `Glue` type. The variable of its type line must not
+-- stay in the function, because the next line uses the same number.
+univalent def negation : Equiv (Bool -> Bool) (Bool -> Bool) :=
+  isoToEquiv (Bool -> Bool) (Bool -> Bool) (\f x. not (f x)) (\f x. not (f x)) (\f i x. notnot (f x) i) (\f i x. notnot (f x) i)
+univalent def negated : Bool -> Bool := cast (Bool -> Bool) (Bool -> Bool) (ua (Bool -> Bool) (Bool -> Bool) negation) (\x. x)
+univalent def reused (f : Bool -> Bool) : Bool := coe 0 1 (i. Glue Bool [i=0. Bool, idEquiv Bool; i=1. Bool, choose (f true)]) true
+univalent def reusedNumber : Bool := reused negated
+eval reusedNumber
+run reusedNumber
+
+-- Usual code gives a function to univalent code.
+eval reused not
+run reused not
+
+-- The other programs have types in their values. They need equivalences in the
+-- second universe.
+def isContrOne (A : U 1) : U 1 := (c : A) * ((x : A) -> c = x)
+def fiberOne (A B : U 1) (f : A -> B) (y : B) : U 1 := (x : A) * (f x = y)
+def isEquivOne (A B : U 1) (f : A -> B) : U 1 := (y : B) -> isContrOne (fiberOne A B f y)
+def EquivOne (A B : U 1) : U 1 := (f : A -> B) * isEquivOne A B f
+def connectOne (A : U 1) (x y : A) (p : x = y) : Path (i. (z : A) * (z = y)) (y, refl) (x, p) :=
+  \i. ( hcom 1 0 A [i=0 k. y; i=1 k. p k] y
+      , \j. hcom 1 j A [i=0 k. y; i=1 k. p k] y )
+def idEquivOne (A : U 1) : EquivOne A A :=
+  (\x. x, \y. ((y, refl), \z. connectOne A z.1 y z.2))
+-- A composition in a universe is a new type, and `lower` removes it.
+univalent def lower (x : hcom 0 1 (U 0) [] Bool) : Bool := coe 1 0 (k. hcom 0 k (U 0) [] Bool) x
+univalent def higher (x : Bool) : hcom 0 1 (U 0) [] Bool := coe 0 1 (k. hcom 0 k (U 0) [] Bool) x
+
+-- The type of the second argument uses the first argument.
+data Pack : U 1 := pack (A : U 0) (x : A)
+def Packed (p : Pack) : U 0 := elim p { pack A x. A }
+def content (p : Pack) : Packed p := elim p return (p. Packed p) { pack A x. x }
+univalent def inPack : Bool := lower (content (hcom 0 1 Pack [] (pack Bool true)))
+eval inPack
+run inPack
+
+-- A composition keeps the ends of a path.
+univalent def alongPath : Bool := coe 0 1 (i. (hcom 0 1 (Bool = Bool) [] notPath) i) true
+eval alongPath
+run alongPath
+
+-- A composition in a `Glue` type uses the tubes.
+univalent def Cover : U 1 := Glue (U 0) []
+univalent def tubeLine : Bool = Bool :=
+  \i. unglue (hcom 0 1 Cover [i=0 k. (glue (notPath k) [] : Cover); i=1 k. (glue Bool [] : Cover)] (glue Bool [] : Cover))
+univalent def alongTubes : Bool := coe 0 1 (i. tubeLine i) true
+eval alongTubes
+run alongTubes
+
+-- It also uses the function of each equivalence. This function is not the
+-- identity.
+def Times (A : U 0) : U 0 := A * Unit
+univalent def times : Path (_. U 0 -> U 0) (\A. A) Times :=
+  \i A. symU (A * Unit) A (ua (A * Unit) A (isoToEquiv (A * Unit) A (\p. p.1) (\x. (x, unit)) (\x. refl)
+    (\p. elim p.2 return (u. Path (_. A * Unit) (p.1, unit) (p.1, u)) { unit. refl }))) i
+univalent def timesEquiv : EquivOne (U 0) (U 0) :=
+  (Times, coe 0 1 (i. isEquivOne (U 0) (U 0) (times i)) (idEquivOne (U 0)).2)
+univalent def coverLine : Times (hcom 0 1 (U 0) [] Bool) = Times (hcom 0 1 (U 0) [] Bool) :=
+  \i. unglue (hcom 0 1 (Glue (U 0) [i=0. U 0, timesEquiv; i=1. U 0, timesEquiv]) [] (glue (Times Bool) [i=0. Bool; i=1. Bool]))
+univalent def alongCovers : Bool := lower (coe 0 1 (i. coverLine i) (higher true, unit)).1
+eval alongCovers
+run alongCovers
+
+-- `coe` in a `Glue` type uses a face that does not contain the variable of the
+-- line. It also gives the initial value if the two ends of `coe` are equal.
+def Pointed : U 1 := (A : U 0) * A
+univalent def faceLine : Bool = Bool :=
+  \i. (unglue (coe 0 1 (k. Glue Pointed [i=0. Pointed, idEquivOne Pointed; i=1. Pointed, idEquivOne Pointed])
+    (glue ((Bool, true) : Pointed) [i=0. (Bool, true); i=1. (Bool, true)]))).1
+univalent def startLine : Path (_. U 0) Bool (unglue (coe 0 1 (k. Glue Pointed []) (glue ((Bool, true) : Pointed) []))).1 :=
+  \i. (unglue (coe 0 i (k. Glue Pointed []) (glue ((Bool, true) : Pointed) []))).1
+univalent def alongFaces : Bool * Bool :=
+  (coe 0 1 (i. faceLine i) true, coe 1 0 (i. startLine i) (coe 0 1 (i. startLine i) true))
+eval alongFaces
+run alongFaces
+
+-- A function contains a number. The number must stay when an interval variable
+-- in the function gets a replacement.
+univalent def flip (n : Nat) (b : Bool) : Bool := elim n { zero. not b; suc k r. not b }
+univalent def flipTwice (n : Nat) (b : Bool) : flip n (flip n b) = b :=
+  elim n return (n. flip n (flip n b) = b) { zero. notnot b; suc k r. notnot b }
+univalent def flipPath (n : Nat) : Bool = Bool :=
+  ua Bool Bool (isoToEquiv Bool Bool (flip n) (flip n) (flipTwice n) (flipTwice n))
+univalent def alongFlip : Bool := coe 0 1 (i. flipPath (suc zero) i) true
+eval alongFlip
+run alongFlip
+
+-- A recursive function in a method of a different recursive function, without a
+-- variable between them
+univalent def nested (n : Nat) : Nat :=
+  elim n { zero. elim (suc (suc zero)) return (_. Nat) { zero. zero; suc k r. suc r }; suc k r. suc (suc r) }
+eval nested (suc zero)
+run nested (suc zero)
+
+-- Usual code and univalent code use the same nodes for a constructor with an
+-- erased argument.
+data Marked : U 0 := mark (erased n : Nat) (b : Bool)
+def markedTrue : Marked := mark zero true
+def unmark (x : Marked) : Bool := elim x { mark n b. b }
+univalent def flipMarked (x : Marked) : Bool := coe 0 1 (i. notPath i) (elim x { mark n b. b })
+univalent def markFlipped (b : Bool) : Marked := mark zero (coe 0 1 (i. notPath i) b)
+univalent def flippedMarks : Bool * Bool := (flipMarked markedTrue, unmark (markFlipped true))
+eval flippedMarks
+run flippedMarks
+
+-- `coe` changes the arguments of a constructor of paths. The new boundary is then
+-- different from the result for the old boundary, because `coe` moves an argument
+-- back and forth. The function `raise` shows the type at the end of `coe`.
+data Result (A : U 1) : U 1 := result (a : A) | applied (f : A -> A) (a : A) <i> [i=0. result (f a); i=1. result (f a)]
+def ResultType (x : Result Pointed) : U 0 := elim x { result a. a.1; applied f a i. (f a).1 }
+univalent def PointedLine : Path (_. U 1) Pointed Pointed :=
+  \i. Glue Pointed [i=0. Pointed, idEquivOne Pointed; i=1. Pointed, idEquivOne Pointed]
+univalent def raise : Path (_. U 0) Bool (coe 0 1 (i. PointedLine i) ((Bool, true) : Pointed)).1 :=
+  \i. (unglue (coe 0 i (j. Glue Pointed [j=0. Pointed, idEquivOne Pointed; j=1. Pointed, idEquivOne Pointed]) ((Bool, true) : Pointed))).1
+univalent def alongResults : Bool :=
+  coe 1 0 (i. raise i)
+    (coe 0 1 (i. ResultType (coe 0 1 (j. Result (PointedLine j)) (applied (\a. a) (Bool, true) i)))
+      (coe 0 1 (i. raise i) true))
+eval alongResults
+run alongResults

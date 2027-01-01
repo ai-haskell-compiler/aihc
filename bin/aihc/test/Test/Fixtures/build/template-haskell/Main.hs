@@ -506,8 +506,9 @@ main = do
   -- addModFinalizer.
   print documented
   -- A splice finds a local variable around it with lookupValueName, as
-  -- the quasi-quoter of neat-interpolation does.
-  print (localLookup 5)
+  -- the quasi-quoter of neat-interpolation does. The argument of a method
+  -- of an instance is also such a variable.
+  print (localLookup (methodLookup 5))
   -- The reify of an imported class gives the instances that the
   -- declarations above the splice derive, as GHC does.
   putStrLn $(do ClassI _ instances <- reify ''Show; lift (show (or [name == ''Shape | InstanceD _ _ (AppT _ (ConT name)) _ <- instances])))
@@ -543,14 +544,16 @@ main = do
   print (map $(newForms) [1, 3, 20, 200])
   putStrLn (describe (Weight 1))
   -- 'reifyInstances' with an instance of this module, an imported
-  -- instance, a type variable, and a type with no instance.
+  -- instance, a type variable, a type with no instance, and a boxed tuple
+  -- with one element, which is the type @Solo@.
   print
     $( do
          local <- isInstance ''Describe [ConT ''Weight]
          imported <- isInstance ''Show [AppT ListT (ConT ''Int)]
          variable <- reifyInstances ''Show [AppT (ConT ''Maybe) (VarT (mkName "a"))]
          missing <- isInstance ''Describe [ConT ''Bool]
-         lift (local, imported, length variable, missing)
+         solo <- isInstance ''Show [AppT (TupleT 1) (ConT ''Int)]
+         lift (local, imported, length variable, missing, solo)
      )
   -- Name quotes of the built-in data constructors.
   print $(builtinConstructors)
@@ -909,6 +912,12 @@ builtinQuoteForm ty =
 
 localLookup :: Int -> Int
 localLookup local = $(do Just name <- lookupValueName "local"; varE name)
+
+class MethodLookup a where
+  methodLookup :: a -> a
+
+instance MethodLookup Int where
+  methodLookup argument = $(do Just name <- lookupValueName "argument"; varE name)
 
 -- | A type with a constructor of the same name.
 data Twin a = Twin a

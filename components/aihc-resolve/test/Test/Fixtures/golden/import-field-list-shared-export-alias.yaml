@@ -1,0 +1,40 @@
+extensions:
+  - DuplicateRecordFields
+modules:
+  - |
+    module Edit (Edit (..)) where
+    data Edit = Edit { start :: Edit }
+  - |
+    module Range (Range (..)) where
+    data Range = Range { start :: Range }
+  - |
+    module Types (module Export) where
+    import Edit as Export
+    import Range as Export
+  - |
+    module Test where
+    import Types (Range (Range, start))
+    first range = start range
+annotated:
+  - |-
+    module Edit (Edit (..)) where
+    data Edit = Edit { start :: Edit }
+         │      └─ v Edit       └─ t Edit
+         └─ t Edit
+  - |-
+    module Range (Range (..)) where
+    data Range = Range { start :: Range }
+         │       └─ v Range       └─ t Range
+         └─ t Range
+  - |-
+    module Test where
+    import Types (Range (Range, start))
+    first range = start range
+    │     └─ v 0  │     └─ v 0
+    └─ v Test     └─ v Range
+  - |-
+    module Types (module Export) where
+    import Edit as Export
+    import Range as Export
+status: pass
+reason: Two imports share the alias of a module export item, and each gives a field start. The import item Range (Range, start) names the field of Range. Reduced from haskell-language-server and lsp-types.

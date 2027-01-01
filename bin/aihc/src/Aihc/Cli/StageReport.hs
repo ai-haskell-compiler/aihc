@@ -302,27 +302,11 @@ renderPassTable units
         "# percent = time of the pass / time of the optimize stage of the units with passes.",
         "# The optimize stage also has the graft and the strip of the interfaces.",
         "# Without --print-timings, the graft is lazy, and the first pass has its time.",
-        renderColumns
-          ([True] <> replicate 4 False <> [True, True])
-          ( ["pass", "units", "time_ms", "percent", "max_ms", "max_package", "max_unit"]
-              : map renderPass (sortOn (\(_, rows) -> negate (sum (map snd rows))) (Map.toList passes))
-          )
+        renderPartTable "pass" StageOptimize timed (sortOn (\(_, rows) -> negate (sum (map snd rows))) (Map.toList passes))
       ]
   where
     timed = [unit | unit <- units, not (Map.null (unitTimesPasses unit))]
-    passes = Map.fromListWith (flip (<>)) [(name, [(unit, ns)]) | unit <- timed, (name, ns) <- Map.toList (unitTimesPasses unit)]
-    optimizeNs = sum [Map.findWithDefault 0 StageOptimize (unitTimesStages unit) | unit <- timed]
-    renderPass (name, rows) =
-      let total = sum (map snd rows)
-          (slowest, slowestNs) = foldr1 (\a b -> if snd b > snd a then b else a) rows
-       in [ T.unpack name,
-            show (length rows),
-            renderMs total,
-            showFFloat (Just 1) (100 * fromIntegral total / fromIntegral (max 1 optimizeNs) :: Double) "",
-            renderMs slowestNs,
-            T.unpack (unitTimesPackage slowest),
-            T.unpack (unitTimesLabel slowest)
-          ]
+    passes = partTimes unitTimesPasses timed
 
 -- | The table of the native steps: for each step, its time summed over all
 -- the units, its part of the native stage of those units, and the unit
@@ -340,24 +324,34 @@ renderNativeStepTable units
         "# finish: the layout and the write of the object.",
         "# percent = time of the step / time of the native stage of the units with steps.",
         "# The native stage also has the C wrappers of capi imports and the empty objects.",
-        renderColumns
-          ([True] <> replicate 4 False <> [True, True])
-          ( ["step", "units", "time_ms", "percent", "max_ms", "max_package", "max_unit"]
-              : map renderStep (sortOn (stepOrder . fst) (Map.toList steps))
-          )
+        renderPartTable "step" StageNative timed (sortOn (stepOrder . fst) (Map.toList steps))
       ]
   where
     timed = [unit | unit <- units, not (Map.null (unitTimesNativeSteps unit))]
-    steps = Map.fromListWith (flip (<>)) [(name, [(unit, ns)]) | unit <- timed, (name, ns) <- Map.toList (unitTimesNativeSteps unit)]
-    nativeNs = sum [Map.findWithDefault 0 StageNative (unitTimesStages unit) | unit <- timed]
+    steps = partTimes unitTimesNativeSteps timed
     stepOrder name = (lookup name (zip ["lower", "select", "encode", "seal", "finish"] [0 :: Int ..]), name)
-    renderStep (name, rows) =
+
+-- | The times of each part of a stage, with the unit of each time.
+partTimes :: (UnitTimes -> Map Text Word64) -> [UnitTimes] -> Map Text [(UnitTimes, Word64)]
+partTimes parts units =
+  Map.fromListWith (flip (<>)) [(name, [(unit, ns)]) | unit <- units, (name, ns) <- Map.toList (parts unit)]
+
+-- | The columns of a table of the parts of one stage, with a row for each
+-- part. The percent is of the time of the stage in the units.
+renderPartTable :: String -> Stage -> [UnitTimes] -> [(Text, [(UnitTimes, Word64)])] -> String
+renderPartTable kind stage units parts =
+  renderColumns
+    ([True] <> replicate 4 False <> [True, True])
+    ([kind, "units", "time_ms", "percent", "max_ms", "max_package", "max_unit"] : map renderPart parts)
+  where
+    stageNs = sum [Map.findWithDefault 0 stage (unitTimesStages unit) | unit <- units]
+    renderPart (name, rows) =
       let total = sum (map snd rows)
           (slowest, slowestNs) = foldr1 (\a b -> if snd b > snd a then b else a) rows
        in [ T.unpack name,
             show (length rows),
             renderMs total,
-            showFFloat (Just 1) (100 * fromIntegral total / fromIntegral (max 1 nativeNs) :: Double) "",
+            showFFloat (Just 1) (100 * fromIntegral total / fromIntegral (max 1 stageNs) :: Double) "",
             renderMs slowestNs,
             T.unpack (unitTimesPackage slowest),
             T.unpack (unitTimesLabel slowest)

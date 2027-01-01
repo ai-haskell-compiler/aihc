@@ -17,7 +17,6 @@ module Aihc.Arm64.Assemble
     scaledOffset,
     unscaledOffset,
     applyStatement,
-    alignmentFill,
     arm64Align,
     arm64Bytes,
     arm64Global,

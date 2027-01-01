@@ -1270,8 +1270,7 @@ foreignEvaluates env call tys
     -- An @unsafeCoerce#@ to a lifted type evaluates its argument,
     -- but the declared type of the argument has any representation.
     evaluatesCoerced
-      | foreignCallConvention call == Prim,
-        nameText (foreignCallName call) == "unsafeCoerce#",
+      | calledPrimitive call == Just "unsafeCoerce#",
         _ : targetRep : _ <- tys =
           isLiftedRepresentation (envTypes env) targetRep
       | otherwise = False

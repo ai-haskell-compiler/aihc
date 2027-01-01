@@ -326,7 +326,6 @@ classifyPipelineFailure tc err
   | Just _ <- caseTypechecks tc = (OutcomeFail, err)
   | otherwise = classifyFailure tc err
 
--- | Check declaration dependencies from source fixtures.
 -- | Check the dependencies that the type checker finds in the resolved
 -- modules.
 checkDependencies :: [R.Module] -> Map Text [Text] -> Either String ()

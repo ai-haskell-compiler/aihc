@@ -158,6 +158,7 @@ import Aihc.Tc
     instanceFactsInterface,
     mergeTcInterfaces,
     partitionTcInterfaceByModule,
+    renderTcErrorKind,
     tcInterfaceInstanceFacts,
     tcInterfaceWithoutInstanceFacts,
     tcModuleLocatedDiagnostics,
@@ -267,7 +268,6 @@ import Aihc.Cli.Install.Source
     ownModules,
     primKinds,
     renderResolveErrors,
-    renderTypeErrorKind,
     renderTypeErrors,
     sourceDependencies,
     takePackageModuleUnits,
@@ -783,7 +783,7 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
           createDirectoryIfMissing True (takeDirectory foreignTarget)
           BS.writeFile foreignTarget foreignBytes
           forM_ (compileFlatRoot config) $ \root ->
-            writeFlatModule root config (taskModuleProvider context) ownPackage availableExports belowExports source (fst expanded)
+            writeFlatModule root config (taskModuleProvider context) ownPackage availableExports belowExports source (Flatten.plainStars (taskPrimIdentity context) (fst expanded))
           pure moduleUnit {moduleUnitAst = fst expanded, moduleUnitSpliceUses = preparedUses prepared, moduleUnitGroupStarts = snd expanded}
     -- True when the declarations can declare an instance: with an
     -- instance declaration, a standalone deriving declaration, or a
@@ -1525,7 +1525,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                     | modu <- either (const []) (\result -> resolvedModules result <> resolvedBoots result) resolved,
                       warning <- resolvedModuleWarnings modu
                     ]
-                      <> [ Warning flag at (unitLabel unit) (T.pack (renderTypeErrorKind (diagKind diagnostic))) (warningOptionsOf name)
+                      <> [ Warning flag at (unitLabel unit) (T.pack (renderTcErrorKind (diagKind diagnostic))) (warningOptionsOf name)
                          | (name, modu) <- zip names (fst checked),
                            Located at diagnostic@TcDiagnostic {diagSeverity = TcWarning flag} <- tcModuleLocatedDiagnostics modu
                          ]
@@ -1650,7 +1650,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                 | UnitCheckAgain recorded _ <- check -> do
                   -- The same inputs passed this check before.
                   unless success $
-                    ioError (userError ("The second check of the unit failed: " <> T.unpack (unitLabel unit) <> "\n" <> unlines [renderTypeErrorKind (diagKind diagnostic) | Located _ diagnostic <- diagnostics, diagSeverity diagnostic == TcError]))
+                    ioError (userError ("The second check of the unit failed: " <> T.unpack (unitLabel unit) <> "\n" <> unlines [renderTcErrorKind (diagKind diagnostic) | Located _ diagnostic <- diagnostics, diagSeverity diagnostic == TcError]))
                   pure (unitStampTypes recorded)
                 | success -> do
                   let bootNames = [name | (name, _) <- Map.keys unitBootFacts, name `notElem` unitNames]

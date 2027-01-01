@@ -1,0 +1,20 @@
+extensions: [MagicHash, RankNTypes]
+modules:
+- |
+  {-# LANGUAGE MagicHash, RankNTypes #-}
+  module Test where
+  import GHC.Types (Coercible)
+  import GHC.Prim (unsafeCoerce#)
+  coerce :: Coercible a b => a -> b
+  coerce = unsafeCoerce#
+  data Unit = Unit
+  data Tag a = Tag
+  data Reader a = Reader (Tag a -> Unit)
+  data Each a = Each (forall b. b -> Tag a)
+  readerTo :: Reader a -> Reader b
+  readerTo = coerce
+  eachTo :: Each a -> Each b
+  eachTo = coerce
+typechecks: [true]
+status: pass
+reason: A function type and a forall type that use a parameter only in phantom positions leave the parameter phantom.

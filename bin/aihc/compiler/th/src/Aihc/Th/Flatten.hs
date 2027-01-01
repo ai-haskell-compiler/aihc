@@ -14,7 +14,8 @@
 --   it.
 -- * A unique name, as @newName@ gives it. Its text has the mark @#u@ or
 --   @#l@ and a number. This module gives it a new identifier that no other
---   name of the module has.
+--   name of the module has. A top-level name from @newName@ keeps its
+--   occurrence name if it can, because the source finds it by that name.
 --
 -- The module also removes the imports of the quote library that the
 -- compiler adds, and the extensions that the source text does not need
@@ -22,6 +23,7 @@
 module Aihc.Th.Flatten
   ( FlatScope (..),
     flattenModule,
+    plainStars,
     exactNames,
     HiddenName (..),
     hiddenNames,
@@ -35,12 +37,14 @@ where
 import Aihc.Parser.Instances.Data ()
 import Aihc.Parser.Pretty ()
 import Aihc.Parser.Syntax
-import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace (..), decodeExactText)
+import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace (..), decodeExactText, exactNameText)
 import Aihc.Th.Quote (moduleHasQuote, qualifiedImport, quoteImports)
+import Aihc.Th.Scope (ScopeWalk (..), bindOccurrences, declBinders, valueBinders, walkScope)
 import Aihc.Th.Walk (gmapQ, gmapT)
 import Control.Monad.Trans.State.Strict (State, execState, get, put)
 import Data.Char (isDigit)
 import Data.Data (Data)
+import Data.Functor.Identity (Identity (..))
 import Data.List (nub, sort)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -91,7 +95,7 @@ flattenModule scope modu =
           }
     _ -> Left problems
   where
-    plain = plainTuplePatterns (removeTypedSpliceResults modu)
+    plain = promoteConstructors (plainTuplePatterns (removeTypedSpliceResults modu))
     globals = nub (sort (exactNames plain))
     chosen = [(global, qualifierOf scope global) | global <- globals]
     qualifiers = Map.fromList [(global, home) | (global, Right (Just home)) <- chosen]
@@ -100,8 +104,9 @@ flattenModule scope modu =
     -- A binder, such as a method of an instance, has no qualifier. Its name
     -- is the name of the entity.
     qualified = rewriteNameTexts (\text -> maybe text globalNameText (decodeExactText text)) (rewriteNames (qualifyName' qualifiers builtins) plain)
-    (renames, uniqueProblems) = uniqueRenames qualified
-    modu' = renameUniques renames qualified
+    captured = captureVariables qualified
+    (renames, topLevel, uniqueProblems) = uniqueRenames captured
+    modu' = renameUniques renames (rewriteNames (qualifyTopLevel (flatModule scope) topLevel) captured)
     problems = exactProblems <> uniqueProblems
     addedImports = map flatImport (Set.toAscList (Set.fromList (filter (T.isPrefixOf (flatImportPrefix <> ".")) (Map.elems qualifiers))))
     -- An import of the Prelude, also a qualified one, stops the implicit
@@ -328,6 +333,44 @@ syntaxExtensions = Set.toAscList . go
         EDo {} -> True
         _ -> False
 
+-- | Make the text of a type operator @*@ legal. The source text of a module
+-- has either @*@ for the kind @Type@ or the operator @*@, and the extension
+-- @StarIsType@ makes the choice. A splice can declare the operator in a
+-- module with this extension. Then the module gets @NoStarIsType@, and each
+-- @*@ for the kind gets the name @Type@ of the given package.
+plainStars :: PackageId -> Module -> Module
+plainStars prim modu
+  | hasStarOperator modu = (nameStars modu) {moduleLanguagePragmas = nub (moduleLanguagePragmas modu <> [DisableExtension StarIsType])}
+  | otherwise = modu
+  where
+    nameStars :: forall value. (Data value) => value -> value
+    nameStars value =
+      case eqT @value @Type of
+        Just Refl | TStar _ <- value -> TCon (mkName Nothing NameConId (exactNameText kindType)) Unpromoted
+        _ -> gmapT nameStars value
+    kindType = GlobalName {globalNameText = "Type", globalNamePackage = prim, globalNameModule = "GHC.Types", globalNameNamespace = ResolutionNamespaceType}
+
+-- | True when a type or the head of a declaration has the operator @*@
+-- without a qualifier. An expression can always have this operator.
+hasStarOperator :: (Data syntax) => syntax -> Bool
+hasStarOperator = go
+  where
+    go :: forall value. (Data value) => value -> Bool
+    go value = own value || or (gmapQ go value)
+    own :: forall value. (Data value) => value -> Bool
+    own value
+      | Just Refl <- eqT @value @Type = type' value
+      | Just Refl <- eqT @value @(BinderHead UnqualifiedName) = binder (binderHeadName value)
+      | Just Refl <- eqT @value @Decl, DeclStandaloneKindSig name _ <- value = binder name
+      | otherwise = False
+    type' ty =
+      case ty of
+        TCon name _ -> star name
+        TInfix _ name _ _ -> star name
+        _ -> False
+    star name = isNothing (nameQualifier name) && nameText name == "*"
+    binder name = unqualifiedNameText name == "*"
+
 -- | A splice can give a pattern of a tuple, a unit, or an empty list by the
 -- name of its constructor. The source syntax of such a pattern has no name.
 plainTuplePatterns :: (Data syntax) => syntax -> syntax
@@ -353,10 +396,78 @@ plainTuplePatterns = go
           Just (PTuple Boxed fields)
       | otherwise = Nothing
 
+-- | Give a promotion tick to each data constructor in a type. A splice can
+-- name such a constructor with @ConT@, and its name then tells that it is
+-- a constructor. In the source text, only the tick tells it when a type has
+-- the same name.
+promoteConstructors :: (Data syntax) => syntax -> syntax
+promoteConstructors = go
+  where
+    go :: forall value. (Data value) => value -> value
+    go value =
+      case eqT @value @Type of
+        Just Refl -> change (gmapT go value)
+        Nothing -> gmapT go value
+    change ty =
+      case ty of
+        TCon name Unpromoted | isConstructor name -> TCon name Promoted
+        TInfix left name Unpromoted right | isConstructor name -> TInfix left name Promoted right
+        _ -> ty
+    isConstructor name = (globalNameNamespace <$> decodeExactText (nameText name)) == Just ResolutionNamespaceTerm
+
 -- | The names of a syntax tree that are bound to their package and their
--- module, in the order of the tree.
+-- module, in the order of the tree. The binder of a method of an instance
+-- is also such a name: the module must import the method of the class.
 exactNames :: (Data syntax) => syntax -> [GlobalName]
-exactNames = mapMaybe (\name -> if isJust (nameQualifier name) then Nothing else decodeExactText (nameText name)) . moduleNames
+exactNames syntax = mapMaybe exactName (moduleNames syntax) <> mapMaybe decodeExactText (methodBinders syntax)
+  where
+    exactName name
+      | isJust (nameQualifier name) = Nothing
+      | otherwise = decodeExactText (nameText name)
+
+-- | The texts of the methods that the instances of a syntax tree bind.
+methodBinders :: (Data syntax) => syntax -> [Text]
+methodBinders = go
+  where
+    go :: forall value. (Data value) => value -> [Text]
+    go value =
+      case eqT @value @InstanceDeclItem of
+        Just Refl | InstanceItemBind binding <- value -> valueBinders binding
+        _ -> concat (gmapQ go value)
+
+-- | Give a variable with no unique mark the text of the unique local
+-- binder that captures it. GHC finds a local binder by its occurrence
+-- name, also when the binder has a unique name from @newName@. Name
+-- resolution has the same rule, but the flat text has a different
+-- identifier for the binder. The type variables have the text of their
+-- binder already. A field name is not a variable, thus the change is only
+-- for the names of an expression.
+captureVariables :: Module -> Module
+captureVariables = runIdentity . walk Map.empty
+  where
+    walk :: forall value. (Data value) => Map Text Text -> value -> Identity value
+    walk = walkScope ScopeWalk {walkBind = bindOccurrences, walkNode = change}
+    change :: forall value. (Data value) => Map Text Text -> value -> Maybe (Identity value)
+    change scope value =
+      case eqT @value @Expr of
+        Just Refl ->
+          case value of
+            EVar name -> Just (pure (EVar (captured scope name)))
+            EInfix left name right -> Just ((\left' -> EInfix left' (captured scope name)) <$> walk scope left <*> walk scope right)
+            ESectionL left name -> Just ((`ESectionL` captured scope name) <$> walk scope left)
+            ESectionR name right -> Just (ESectionR (captured scope name) <$> walk scope right)
+            _ -> Nothing
+        Nothing -> Nothing
+    captured scope name
+      | isNothing (nameQualifier name), Just unique <- Map.lookup (nameText name) scope = name {nameText = unique}
+      | otherwise = name
+
+-- | Write a use of a top-level value with its module, because a local
+-- variable can hide the occurrence name that the value gets.
+qualifyTopLevel :: Text -> Set Text -> Name -> Name
+qualifyTopLevel home topLevel name
+  | isNothing (nameQualifier name), nameText name `Set.member` topLevel = name {nameQualifier = Just home}
+  | otherwise = name
 
 -- | The 'Name' values of a syntax tree, in the order of the tree.
 moduleNames :: (Data syntax) => syntax -> [Name]
@@ -432,9 +543,14 @@ uniqueParts text =
 -- of @singletons@ use this. Thus such a type keeps its occurrence name when
 -- the module uses the occurrence name, and when no other top-level type has
 -- it.
-uniqueRenames :: Module -> (Map Text Text, [Text])
+--
+-- A top-level value also keeps its occurrence name when no other top-level
+-- value has it. The export list and the declarations of the source name
+-- the lens @ident@ that a splice makes with @newName "ident"@. The second
+-- result has the texts of these values.
+uniqueRenames :: Module -> (Map Text Text, Set Text, [Text])
 uniqueRenames modu =
-  (renames, problems)
+  (renames, Map.keysSet keptValues, problems)
   where
     texts = nub (nameTexts modu)
     uniques = [(text, parts) | text <- texts, Just parts <- [uniqueParts text]]
@@ -445,17 +561,21 @@ uniqueRenames modu =
         not (isIdentifier base)
       ]
     items = [(text, parts) | (text, parts@(base, _, _)) <- uniques, isIdentifier base]
-    renames = Map.union kept (snd (execState (mapM_ fresh items) (taken, Map.empty)))
+    renames = Map.unions [kept, keptValues, snd (execState (mapM_ fresh items) (taken, Map.empty))]
     types = nub (mapMaybe (typeText . peelDeclSourceSpan) (moduleDecls modu))
-    kept =
+    kept = Map.filter (`Set.member` taken) (onlyOne types)
+    keptValues = onlyOne (nub (declBinders (moduleDecls modu)))
+    -- The unique binders whose occurrence name no other of the binders has.
+    onlyOne binders =
       Map.fromList
         [ (text, occurrence)
         | (text, (base, hashes, _)) <- items,
-          text `elem` types,
+          text `Set.member` Set.fromList binders,
           let occurrence = base <> hashes,
-          occurrence `Set.member` taken,
-          [text] == [other | other <- types, other == occurrence || fmap (\(otherBase, otherHashes, _) -> otherBase <> otherHashes) (uniqueParts other) == Just occurrence]
+          Map.lookup occurrence counts == Just (1 :: Int)
         ]
+      where
+        counts = Map.fromListWith (+) [(maybe binder (\(base, hashes, _) -> base <> hashes) (uniqueParts binder), 1) | binder <- binders]
     typeText decl =
       case decl of
         DeclData dataDecl -> headText (dataDeclHead dataDecl)

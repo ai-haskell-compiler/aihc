@@ -1,0 +1,101 @@
+-- Deep System FC after erasure of types and coercions, and its machine.
+data Exp : U 0
+  := var (n : Nat)
+   | lam (e : Exp)
+   | app (f x : Exp)
+   | rec (e : Exp)                          -- `rec x = e in x`
+   | con (tag : Nat)                        -- the fields are arguments
+   | case (e alts : Exp)
+   | alt (tag : Nat) (e rest : Exp)         -- `e` is a function of the fields
+   | other (e : Exp)                        -- the default alternative
+   | absurd
+
+-- A thunk: a term, and the thunks of its variables.
+data Thunk : U 0 := missing | thunk (e : Exp) (env : Nat -> Thunk)
+data Stack : U 0 := empty | arg (t : Thunk) (s : Stack) | alts (t : Thunk) (s : Stack)
+data State : U 0 := state (t : Thunk) (s : Stack) | done (tag : Nat) | function | stuck
+
+def push (t : Thunk) (env : Nat -> Thunk) : Nat -> Thunk := \n. elim n { zero. t; suc k r. env k }
+def sameTag : Nat -> Nat -> Bool :=
+  \m. elim m { zero. \n. elim n { zero. true; suc k r. false }
+             ; suc k same. \n. elim n { zero. false; suc j r. same j } }
+
+-- Select an alternative. `fields` is the stack `rest` with the fields in front.
+def select (tag : Nat) (env : Nat -> Thunk) (fields rest : Stack) (e : Exp) : State :=
+  elim e
+    { var n. stuck; lam e r. stuck; app f x r r'. stuck; rec e r. stuck; con t. stuck; case e a r r'. stuck
+    ; alt t e rest' r r'. elim (sameTag tag t) { true. state (thunk e env) fields; false. r' }
+    ; other e r. state (thunk e env) rest
+    ; absurd. stuck }
+
+-- A constructor: `fields` puts the arguments in front of a stack.
+def return' (tag : Nat) (s : Stack) : (Stack -> Stack) -> State :=
+  elim s return (_. (Stack -> Stack) -> State)
+    { empty. \fields. done tag
+    ; arg t s r. \fields. r (\rest. fields (arg t rest))
+    ; alts t s r. \fields. elim t { missing. stuck; thunk a env r'. select tag env (fields s) s a } }
+
+def step (state0 : State) : State :=
+  elim state0
+    { done t. done t; function. function; stuck. stuck
+    ; state t s. elim t { missing. stuck; thunk e env r. elim e
+        { var n. state (env n) s
+        ; lam e r. elim s
+            { empty. function
+            ; arg t s r. state (thunk e (push t env)) s
+            ; alts t s r. elim t { missing. stuck; thunk a env' r'. select zero env' s s (elim a
+                { var n. absurd; lam e r. absurd; app f x r r'. absurd; rec e r. absurd; con t. absurd
+                ; case e a r r'. absurd; alt t e a r r'. r'; other e r. other e; absurd. absurd }) } }
+        ; app f x r r'. state (thunk f env) (arg (thunk x env) s)
+        ; rec e r. state (thunk e (push (thunk (rec e) env) env)) s
+        ; con tag. return' tag s (\rest. rest)
+        ; case e a r r'. state (thunk e env) (alts (thunk a env) s)
+        ; alt t e a r r'. stuck; other e r. stuck; absurd. stuck } } }
+
+def nothing : Nat -> Thunk := \n. missing
+def steps (n : Nat) (s : State) : State := elim n { zero. s; suc k r. step r }
+def start (e : Exp) : State := state (thunk e nothing) empty
+
+def v0 : Exp := var zero
+def v1 : Exp := var (suc zero)
+def v2 : Exp := var (suc (suc zero))
+def v3 : Exp := var (suc (suc (suc zero)))
+def v4 : Exp := var (suc (suc (suc (suc zero))))
+def app2 (f x y : Exp) : Exp := app (app f x) y
+def app3 (f x y z : Exp) : Exp := app (app2 f x y) z
+def cNil : Exp := con zero
+def cCons : Exp := con (suc zero)
+def cTrue : Exp := con (suc (suc zero))
+def bottom : Exp := rec v0
+def eSeq : Exp := lam (lam (case v1 (other v0)))
+def eCompose : Exp := lam (lam (lam (app v2 (app v1 v0))))
+-- rec map = \f xs. case xs of { Nil -> Nil; Cons y ys -> Cons (f y) (map f ys) }
+def eMap : Exp := rec (lam (lam (case v0
+  (alt zero cNil (alt (suc zero) (lam (lam (app2 cCons (app v3 v1) (app2 v4 v3 v0)))) absurd)))))
+-- rec foldr = \k z xs. case xs of { Nil -> z; Cons y ys -> k y (foldr k z ys) }
+def eFoldr : Exp := rec (lam (lam (lam (case v0
+  (alt zero v1 (alt (suc zero) (lam (lam (app2 v4 v1 (app3 (var (suc (suc (suc (suc (suc zero)))))) v4 v3 v0)))) absurd))))))
+def eBuild : Exp := lam (app2 v0 cCons cNil)
+def hundred : Nat := elim (suc (suc (suc (suc (suc (suc (suc zero))))))) { zero. suc zero; suc k r. add r r }
+
+-- foldr bottom True (build seq), and seq bottom True
+-- The second program does not stop, thus the output is `false`.
+eval steps hundred (start (app3 eFoldr bottom cTrue (app eBuild eSeq)))
+def seqBottom : State := steps hundred (start (app2 eSeq bottom cTrue))
+eval (elim seqBottom { state t s. false; done t. true; function. true; stuck. true } : Bool)
+-- The second element of `map f (map f ones)` and of `map (f . f) ones`, for an
+-- infinite list and f = \x. x
+def eHead : Exp := lam (case v0 (alt (suc zero) (lam (lam v1)) absurd))
+def ones : Exp := rec (app2 cCons cTrue v0)
+def eTail : Exp := lam (case v0 (alt (suc zero) (lam (lam v0)) absurd))
+eval steps hundred (start (app eHead (app eTail (app2 eMap (lam v0) (app2 eMap (lam v0) ones)))))
+eval steps hundred (start (app eHead (app eTail (app2 eMap (app2 eCompose (lam v0) (lam v0)) ones))))
+-- mapFB bottom (\x. x) is a function, and bottom is not
+def eMapFB : Exp := lam (lam (lam (lam (app2 v3 (app v2 v1) v0))))
+eval steps hundred (start (app2 eSeq (app2 eMapFB bottom (lam v0)) cTrue))
+
+-- Beta reduction and the `case` of a known constructor, for all terms.
+def beta (e x : Exp) (env : Nat -> Thunk) (s : Stack) :
+    step (step (state (thunk (app (lam e) x) env) s)) = state (thunk e (push (thunk x env) env)) s := refl
+def seqConstructor (tag : Nat) (e : Exp) (env : Nat -> Thunk) (s : Stack) :
+    step (step (state (thunk (case (con tag) (other e)) env) s)) = state (thunk e env) s := refl

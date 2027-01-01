@@ -5,14 +5,9 @@ module Aihc.Grin
     optimizeArrayLoops,
     bundleFetchedArguments,
     removeUnusedParameters,
-    normalizeGrinExpr,
     CpsGrinProgram,
     CpsGrinError (..),
     ContinuationFrameKind (..),
-    continuationFrameKindCode,
-    cpsContinuationFrames,
-    cpsContinuationFunctions,
-    cpsFunctionContinuations,
     cpsGrinProgram,
     ThunkUpdate (..),
     toCpsGrin,
@@ -23,12 +18,6 @@ module Aihc.Grin
     restrictDispatch,
     separateThunkEntries,
     GcGrinProgram,
-    entryGcProgram,
-    gcContinuationFrames,
-    gcContinuationFunctions,
-    gcFunctionContinuations,
-    gcUpdatingThunks,
-    gcEnumeration,
     Enumeration (..),
     SlotClass (..),
     gcGrinProgram,
@@ -53,14 +42,13 @@ module Aihc.Grin
     GrinLintError (..),
     GrinParseError,
     parseProgram,
-    parseExpr,
     renderParseError,
     prettyProgram,
     prettyProgramSections,
   )
 where
 
-import Aihc.Grin.Anf (normalizeGrinExpr, normalizeGrinProgram)
+import Aihc.Grin.Anf (normalizeGrinProgram)
 import Aihc.Grin.ArrayLoops (optimizeArrayLoops)
 import Aihc.Grin.Bundle (bundleFetchedArguments)
 import Aihc.Grin.Cps
@@ -68,10 +56,6 @@ import Aihc.Grin.Cps
     CpsGrinError (..),
     CpsGrinProgram,
     restrictDispatch,
-    continuationFrameKindCode,
-    cpsContinuationFrames,
-    cpsContinuationFunctions,
-    cpsFunctionContinuations,
     cpsGrinProgram,
     ThunkUpdate (..),
     EvalDispatch (..),
@@ -80,11 +64,11 @@ import Aihc.Grin.Cps
     toCpsGrin,
     toCpsGrinWith,
   )
-import Aihc.Grin.Gc (GcGrinProgram, entryGcProgram, gcContinuationFrames, gcContinuationFunctions, gcFunctionContinuations, gcGrinProgram, gcUpdatingThunks, gcEnumeration, lowerGc)
+import Aihc.Grin.Gc (GcGrinProgram, gcGrinProgram, lowerGc)
 import Aihc.Grin.Lint (GrinLintError (..), lintCpsProgram, lintGcProgram, lintNodeArities, lintProgram)
 import Aihc.Grin.Lower (finishGrinProgram, lowerCompactProgram, lowerProgram)
 import Aihc.Grin.Merge (mergeIdenticalFunctions, mergeIdenticalPlainFunctions)
-import Aihc.Grin.Parser (GrinParseError, parseExpr, parseProgram, renderParseError)
+import Aihc.Grin.Parser (GrinParseError, parseProgram, renderParseError)
 import Aihc.Grin.PointsTo (PointsTo, PointsToRewrites (..), PointsToStats (..), analyzePointsTo, analyzePointsToWith, pointsToStats, rewriteWithPointsTo, widenLimit)
 import Aihc.Grin.Pretty (prettyProgram, prettyProgramSections)
 import Aihc.Grin.Syntax

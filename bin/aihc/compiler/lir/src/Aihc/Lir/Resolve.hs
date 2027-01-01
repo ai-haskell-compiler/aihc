@@ -215,39 +215,9 @@ resolveConstants wordBytes (Module items) = Module [resolveItem item | item <- i
         _ -> field
     resolveBlock block =
       block
-        { blockInstructions = [instruction {instructionOperation = resolveOperation (instructionOperation instruction)} | instruction <- blockInstructions block],
+        { blockInstructions = [instruction {instructionOperation = mapOperationWith operand resolveAddress (instructionOperation instruction)} | instruction <- blockInstructions block],
           blockTerminator = resolveTerminator (blockTerminator block)
         }
-    resolveOperation operation =
-      case operation of
-        Binary op ty left right -> Binary op ty (operand left) (operand right)
-        Unary op ty value -> Unary op ty (operand value)
-        Wide op ty left right -> Wide op ty (operand left) (operand right)
-        QuotRemWide ty high low divisor -> QuotRemWide ty (operand high) (operand low) (operand divisor)
-        Compare op ty left right -> Compare op ty (operand left) (operand right)
-        FloatBinary op ty left right -> FloatBinary op ty (operand left) (operand right)
-        FloatUnary op ty value -> FloatUnary op ty (operand value)
-        FloatMulAdd ty left right addend -> FloatMulAdd ty (operand left) (operand right) (operand addend)
-        Convert op from value to -> Convert op from (operand value) to
-        PtrToInt value -> PtrToInt (operand value)
-        PtrFromInt value -> PtrFromInt (operand value)
-        Select ty condition whenTrue whenFalse -> Select ty (operand condition) (operand whenTrue) (operand whenFalse)
-        Load ty address align -> Load ty (resolveAddress address) align
-        LoadInvariant ty address align -> LoadInvariant ty (resolveAddress address) align
-        Store ty value address align -> Store ty (operand value) (resolveAddress address) align
-        LoadAtomic order ty address -> LoadAtomic order ty (resolveAddress address)
-        StoreAtomic order ty value address -> StoreAtomic order ty (operand value) (resolveAddress address)
-        LoadDependent ty address -> LoadDependent ty (resolveAddress address)
-        CompareSwap order ty expected replacement address ->
-          CompareSwap order ty (operand expected) (operand replacement) (resolveAddress address)
-        AtomicRmw op order ty value address -> AtomicRmw op order ty (operand value) (resolveAddress address)
-        Fence _ -> operation
-        PtrAdd base offset -> PtrAdd (operand base) (operand offset)
-        StackAlloc _ _ -> operation
-        GlobalGet _ -> operation
-        GlobalSet symbol value -> GlobalSet symbol (operand value)
-        Call symbol arguments -> Call symbol (map operand arguments)
-        CallIndirect callee arguments signature -> CallIndirect (operand callee) (map operand arguments) signature
     resolveAddress address =
       foldr resolveAddressConstant (address {addressBase = operand (addressBase address), addressConstants = []}) (addressConstants address)
     resolveAddressConstant constant address =
@@ -258,24 +228,15 @@ resolveConstants wordBytes (Module items) = Module [resolveItem item | item <- i
                 then address {addressWordOffset = addressWordOffset address + signed}
                 else address {addressOffset = addressOffset address + signed}
         Nothing -> address {addressConstants = constant : addressConstants address}
-    resolveCase switchCase =
-      let target = resolveTarget (switchCaseTarget switchCase)
-       in case switchCase of
-            SwitchCase value _ -> SwitchCase value target
-            SwitchCaseConstant symbol _ ->
-              maybe (SwitchCaseConstant symbol target) (`SwitchCase` target) (Map.lookup symbol constants)
-
     resolveTerminator terminator =
-      case terminator of
-        Jump target -> Jump (resolveTarget target)
-        Branch condition whenTrue whenFalse -> Branch (operand condition) (resolveTarget whenTrue) (resolveTarget whenFalse)
-        Switch ty scrutinee cases fallback ->
-          Switch ty (operand scrutinee) [resolveCase switchCase | switchCase <- cases] (fmap resolveTarget fallback)
-        Return values -> Return (map operand values)
-        TailCall symbol arguments -> TailCall symbol (map operand arguments)
-        TailCallIndirect callee arguments signature -> TailCallIndirect (operand callee) (map operand arguments) signature
-        Trap _ -> terminator
-    resolveTarget target = target {targetArguments = map operand (targetArguments target)}
+      mapTerminator operand id Return $
+        case terminator of
+          Switch ty scrutinee cases fallback -> Switch ty scrutinee (map resolveCase cases) fallback
+          _ -> terminator
+    resolveCase switchCase =
+      case switchCase of
+        SwitchCaseConstant symbol target | Just value <- Map.lookup symbol constants -> SwitchCase value target
+        _ -> switchCase
     operand value =
       case value of
         OperandLiteral (LitSymbol symbol) | Just constant <- Map.lookup symbol constants -> OperandLiteral (LitInt constant)

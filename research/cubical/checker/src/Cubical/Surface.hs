@@ -5,6 +5,7 @@ module Cubical.Surface
     Binder (..),
     Constructor (..),
     Totality (..),
+    Form (..),
     Branch (..),
     Expr (..),
     Shape (..),
@@ -17,7 +18,7 @@ import Cubical.Core (Mode, Name)
 data Position = Position {positionLine :: !Int, positionColumn :: !Int}
 
 data Declaration
-  = Define Position Totality Mode Name [Binder] Expr Expr
+  = Define Position Totality Form Name [Binder] Expr Expr
   | Declare Position Totality Name [Binder] Int [Constructor]
   | Evaluate Position Expr
   | Execute Position Expr
@@ -25,6 +26,11 @@ data Declaration
 -- | A partial definition can use its own name. The evaluation of a value of a
 -- partial data type possibly does not stop.
 data Totality = Total | Partial
+  deriving (Eq)
+
+-- | How can a definition run? Only a univalent definition can use @Glue@ when it
+-- runs, and an erased definition cannot run.
+data Form = Usual | Univalent | NotRun
   deriving (Eq)
 
 -- | One name and its type.

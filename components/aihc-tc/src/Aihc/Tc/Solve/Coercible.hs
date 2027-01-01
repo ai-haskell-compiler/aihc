@@ -4,6 +4,7 @@
 module Aihc.Tc.Solve.Coercible (isCoercibleClass, solveCoercible, solveCoercibleFromGivens, isRepresentationParameter, solverRoleFacts) where
 
 import Aihc.Resolve (ResolutionNamespace (..))
+import Aihc.Tc.Condition (allM)
 import Aihc.Tc.Env
 import Aihc.Tc.Kind (tcTypeKind)
 import Aihc.Tc.Match (matchTypes)
@@ -155,8 +156,10 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
     beforeRepeatedHead _ _ = []
     stepLimit = 100
     -- How many of the types are applications of the constructor of this one.
-    sameHeads (TcTyCon constructor _) types = length [() | TcTyCon constructor' _ <- types, constructor == constructor']
-    sameHeads _ _ = 0
+    sameHeads ty types =
+      case constructorApplication ty of
+        Just (constructor, _) -> length [() | Just (constructor', _) <- map constructorApplication types, constructor == constructor']
+        Nothing -> 0
     -- With @newtype N a = N (N (a, a))@, the type doubles at each step, and
     -- 100 steps have no end. Thus the search does not unwrap a large
     -- application of a newtype that it unwrapped before.
@@ -288,6 +291,7 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
     -- with a newtype that grows it needs too much time.
     decomposeArguments edges visited constructor arguments arguments' =
       allM
+        id
         [ do
             phantom <- isPhantomParameter solverRoleFacts constructor index
             representational <- Roles.isRepresentationParameter solverRoleFacts constructor index
@@ -463,7 +467,16 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
         (TcFunTy argument result, TcFunTy argument' result') ->
           givenParts family (argument, argument') <> givenParts family (result, result')
         _ -> []
-    representation (TcTyCon constructor arguments) = do
+    -- A partial application of a poly-kinded constructor is an application
+    -- spine that keeps its kind arguments.
+    constructorApplication ty =
+      case ty of
+        TcTyCon constructor arguments -> Just (constructor, arguments)
+        _
+          | (TcKindedTyCon constructor _, arguments) <- collectTypeApplications ty -> Just (constructor, arguments)
+          | otherwise -> Nothing
+    representation ty = maybe (pure Nothing) (uncurry (applicationRepresentation ty)) (constructorApplication ty)
+    applicationRepresentation ty constructor arguments = do
       info <- lookupDataType constructor
       case info of
         Just dataType
@@ -476,24 +489,32 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
               visible <- isTermVisible (GlobalTerm package moduleName' (dciName con))
               if visible
                 then do
-                  kindSubstitution <- fieldKindSubstitution (dtiTyVars dataType) arguments body
+                  kindSubstitution <- fieldKindSubstitution dataType ty arguments body
                   let substitution = Map.fromList (zip (map tvUnique (dtiTyVars dataType)) arguments) `Map.union` kindSubstitution
                   pure (Just (applySubst substitution body))
                 else pure Nothing
         _ -> familyInstanceRepresentation constructor arguments
-    representation _ = pure Nothing
     -- The substitution of the arguments replaces each free parameter of the
     -- field, with its kind. A binder of a polytype field keeps the kind of
     -- the declaration. In @newtype A (f :: k -> Type) = A (forall (t ::
     -- k). f t)@, the binder @t@ of @A g@ must have the kind of the argument
     -- of @g@, as the binder of the other side has. Thus the kind variables
     -- of the declaration get the kinds of the arguments, as in the axiom.
-    -- Only a polytype field needs this.
-    fieldKindSubstitution parameters arguments body
-      | hasForAll body = do
+    -- A kind argument of the field can also name such a variable: with
+    -- @newtype N (f :: k) = N (P f)@, the field has the type @P \@k f@.
+    -- Only the kind of a missing argument can name the variable: with
+    -- @newtype Rec a (x :: k) = Rec (K1 R a x)@, the kind of @Rec Int@
+    -- gives @k@.
+    fieldKindSubstitution dataType ty arguments body
+      | hasForAll body || any (`notElem` map tvUnique parameters) (Roles.typeVariables body) = do
           argumentKinds <- mapM tcTypeKind arguments
-          pure (fromMaybe Map.empty (matchTypes (map tvKind (take (length arguments) parameters)) argumentKinds))
+          kind <- tcTypeKind ty
+          let (given, missing) = splitAt (length arguments) parameters
+              declaredKind = foldr (TcFunTy . tvKind) (dtiResultKind dataType) missing
+          pure (fromMaybe Map.empty (matchTypes (declaredKind : map tvKind given) (kind : argumentKinds)))
       | otherwise = pure Map.empty
+      where
+        parameters = dtiTyVars dataType
     hasForAll ty =
       case ty of
         TcForAllTy {} -> True
@@ -569,13 +590,6 @@ largerThan limit start = remaining limit start < 0
         TcMetaTv {} -> []
         TcArrowTy -> []
         TcTyLit {} -> []
-
--- | Run the checks in order and stop at the first one that fails.
-allM :: [TcM Bool] -> TcM Bool
-allM [] = pure True
-allM (check : rest) = do
-  holds <- check
-  if holds then allM rest else pure False
 
 isDataFamily :: TyCon -> TcM Bool
 isDataFamily constructor = do

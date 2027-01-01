@@ -53,7 +53,7 @@ tokenize = go (Position 1 1)
     symbols = [":=", "->", ".1", ".2", "(", ")", "{", "}", "[", "]", ":", "=", ".", ",", ";", "\\", "|", "*", "<", ">"]
 
 keywords :: [String]
-keywords = ["data", "def", "erased", "partial", "eval", "run", "elim", "return", "coe", "hcom", "Glue", "glue", "unglue", "Path", "refl", "U"]
+keywords = ["data", "def", "erased", "univalent", "partial", "eval", "run", "elim", "return", "coe", "hcom", "Glue", "glue", "unglue", "Path", "refl", "U"]
 
 newtype Parser a = Parser {runParser :: [Located] -> Either Failure (a, [Located])}
 
@@ -140,26 +140,27 @@ declarations = do
   token <- peek
   case token of
     EndOfFile -> pure []
-    Word "erased" -> skip *> definition position Total Erased
-    Word "def" -> definition position Total Run
+    Word "erased" -> skip *> definition position Total NotRun
+    Word "univalent" -> skip *> definition position Total Univalent
+    Word "def" -> definition position Total Usual
     Word "data" -> dataType position Total
     Word "partial" -> do
       skip
       marked <- peek
-      if marked == Word "data" then dataType position Partial else definition position Partial Run
+      if marked == Word "data" then dataType position Partial else definition position Partial Usual
     Word "eval" -> command (Evaluate position)
     Word "run" -> command (Execute position)
-    _ -> expected "`def`, `erased def`, `data`, `partial`, `eval`, or `run`"
+    _ -> expected "`def`, `erased def`, `univalent def`, `data`, `partial`, `eval`, or `run`"
   where
     command make = skip *> ((:) . make <$> expression <*> declarations)
     dataType position totality = do
       skip
       declaration <- Declare position totality <$> name <*> telescope <* symbol ":" <*> universe <* symbol ":=" <*> constructors
       (declaration :) <$> declarations
-    definition position totality mode = do
+    definition position totality form = do
       token <- peek
       if token == Word "def" then skip else expected "`def`"
-      declaration <- Define position totality mode <$> name <*> telescope <* symbol ":" <*> expression <* symbol ":=" <*> expression
+      declaration <- Define position totality form <$> name <*> telescope <* symbol ":" <*> expression <* symbol ":=" <*> expression
       (declaration :) <$> declarations
     universe = do
       token <- peek

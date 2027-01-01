@@ -18,7 +18,7 @@ import Aihc.Resolve (OperatorFixity (..), ResolutionNamespace (..), Resolved (..
 import Aihc.Tc.Env (CType (..), DataConFieldInfo (..), DataConFieldUnpack (..), DataConInfo (..), DataConSourceForm (..), DataTypeInfo (..), FieldRep (..), TyConFlavor (..), TyConInfo (..), dataConArgTypes)
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Generalize (collectMetaVars)
-import Aihc.Tc.Generate.Decl.Common (TcBindingResult (..), closeKindVariables, dataConNames, dataDeclArity, missingTypeInfo, mkDeclaredTyCon, newTyConInfo, newtypeDeclArity, zonkPred)
+import Aihc.Tc.Generate.Decl.Common (TcBindingResult (..), closeKindVariables, dataConNames, dataDeclArity, missingTypeInfo, mkDeclaredTyCon, newTyConInfo, newtypeDeclArity, zonkPredWithDefaultKinds)
 import Aihc.Tc.Generate.Decl.KindScheme (memberTyVar, splitKindArrows, withKindArguments)
 import Aihc.Tc.Generate.Decl.Header (hasOpenKindVariables, storeTyConInfo, typeDeclParamInfos)
 import Aihc.Tc.KindGeneralize (GeneralizedKindMetas (..), generalizeKindMetas)
@@ -59,8 +59,7 @@ import Aihc.Tc.TypeScheme (schemeToType)
 import Aihc.Tc.Types
 import Aihc.Tc.Validity (checkSharedFieldResults)
 import Aihc.Tc.Wiring (BuiltinDataCon (..))
-import Aihc.Tc.Zonk (zonkType)
-import Aihc.Tc.Zonk qualified as Zonk
+import Aihc.Tc.Zonk (zonkPred, zonkType)
 import Control.Applicative ((<|>))
 import Control.Monad (foldM, forM, forM_, unless, when, zipWithM_, (<=<))
 import Data.List (nub, partition)
@@ -92,7 +91,7 @@ closePromotedDataConKinds polyKindOrigins keys = do
       let Scheme inferred specified predicates body = tciKindScheme info
       inferred' <- mapM zonkBinder inferred
       specified' <- mapM zonkBinder specified
-      predicates' <- mapM zonkPred predicates
+      predicates' <- mapM zonkPredWithDefaultKinds predicates
       body' <- zonkType body >>= keepResultKinds
       let bound = map tvUnique (inferred' <> specified')
           invented = filter ((`notElem` bound) . tvUnique) (closeKindVariables (inferred' <> specified'))
@@ -371,7 +370,7 @@ alignNewtypeConstructor schemeKindVars implicitTyVars writtenTyVars result = do
   where
     zonkBinder binder = case binder of
       TcIdBinder (Scheme inferred specified predicates body) closedness -> do
-        predicates' <- mapM zonkPred predicates
+        predicates' <- mapM zonkPredWithDefaultKinds predicates
         body' <- zonkType body
         pure (TcIdBinder (Scheme inferred specified predicates' body') closedness)
       _ -> pure binder
@@ -408,7 +407,6 @@ alignNewtypeConstructor schemeKindVars implicitTyVars writtenTyVars result = do
     pairedLeft leftKinds rightKinds = map fst (pairedKindArguments leftKinds rightKinds)
     pairedRight leftKinds rightKinds = map snd (pairedKindArguments leftKinds rightKinds)
 
--- | The source span of a newtype's constructor, if the parser gave one.
 -- | The reasons that a newtype constructor is not valid, as GHC gives
 -- them. A newtype and its field have one representation, so the
 -- constructor cannot force the field, store a dictionary, hide a type, or
@@ -443,6 +441,7 @@ newtypeConstructorErrors constructor =
            in length variables == length (arguments <> applied) && length (nub variables) == length variables
         _ -> True
 
+-- | The source span of a newtype's constructor, if the parser gave one.
 newtypeConstructorSpan :: NewtypeDecl -> Maybe SourceSpan
 newtypeConstructorSpan = dataConSpan <=< newtypeDeclConstructor
   where
@@ -725,7 +724,7 @@ registerDataConWithResult isNewtype gadtHiddenNames paramInfos resTy con = case 
     -- argument of @Sing \@k a@ in a field. Thus the parts are zonked first.
     zonkedResTy <- zonkType rawGadtResTy
     zonkedArgTys <- mapM zonkType rawGadtArgTys
-    zonkedPredicates <- mapM Zonk.zonkPred rawPredicates
+    zonkedPredicates <- mapM zonkPred rawPredicates
     constructorTyVars <-
       forM [tyVar | tyVar <- rawConstructorTyVars, tvUnique tyVar `Map.notMember` renaming] $ \tyVar -> do
         kind <- zonkKind (tvKind tyVar)
@@ -851,7 +850,7 @@ registerDataConWithResult isNewtype gadtHiddenNames paramInfos resTy con = case 
       when (polyKinds && all (null . collectMetaVars) headKinds) (generalizeKindMetas AllKindMetas rawConstructorTyVars)
       constructorTyVars <- mapM (\tyVar -> (`setTyVarKind` tyVar) <$> zonkKind (tvKind tyVar)) rawConstructorTyVars
       argTys <- mapM zonkType rawArgTys
-      predicates <- mapM Zonk.zonkPred rawPredicates
+      predicates <- mapM zonkPred rawPredicates
       keptResTy <- nestedResultKindArguments resTy
       let conTy = foldr TcFunTy keptResTy argTys
           scheme = specifiedScheme (closeKindVariables (paramVarIds <> constructorTyVars)) predicates conTy

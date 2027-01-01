@@ -15,15 +15,16 @@ module Aihc.Tc.Generalize
     reachableMetaVars,
     substMetasPred,
     quantifiableEquality,
-    nubOrd,
   )
 where
 
 import Aihc.Tc.Kind (defaultKindMetas, deferKindMetas)
 import Aihc.Tc.Monad (TcM, deferKindMeta, skolemEscapes, freshSkolemTv, getKinds, getPolyKinds, isOuterMeta, readMetaTv, readMetaTvKind, writeMetaTv)
 import Aihc.Tc.Types
-import Aihc.Tc.Zonk (zonkType)
+import Aihc.Tc.Zonk (zonkPred, zonkType)
 import Control.Monad (filterM, foldM, forM, forM_, void, when)
+import Data.Containers.ListUtils (nubOrd)
+import Data.Functor.Identity (Identity (..))
 import Data.List qualified as List
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isNothing)
@@ -419,35 +420,6 @@ substMetas subst = go
 
 -- | Substitute meta-variables in a predicate.
 substMetasPred :: [(Unique, TcType)] -> Pred -> Pred
-substMetasPred subst (ClassPredApp cls classKindArguments args) = ClassPredApp cls (map (substMetas subst) classKindArguments) (map (substMetas subst) args)
-substMetasPred subst (EqPred a b) = EqPred (substMetas subst a) (substMetas subst b)
-substMetasPred subst (IParamPred name payload) = IParamPred name (substMetas subst payload)
-substMetasPred subst (IrredPred constraint) = IrredPred (substMetas subst constraint)
-substMetasPred subst (QuantifiedPred variables antecedents consequent) =
-  QuantifiedPred
-    (map (\variable -> setTyVarKind (substMetas subst (tvKind variable)) variable) variables)
-    (map (substMetasPred subst) antecedents)
-    (substMetasPred subst consequent)
-
--- | Zonk a predicate (local copy to avoid circular imports).
-zonkPred :: Pred -> TcM Pred
-zonkPred (ClassPredApp cls classKindArguments args) = ClassPredApp cls <$> mapM zonkType classKindArguments <*> mapM zonkType args
-zonkPred (EqPred a b) = EqPred <$> zonkType a <*> zonkType b
-zonkPred (IParamPred name payload) = IParamPred name <$> zonkType payload
-zonkPred (IrredPred constraint) = IrredPred <$> zonkType constraint
-zonkPred (QuantifiedPred variables antecedents consequent) =
-  QuantifiedPred
-    <$> mapM zonkVariable variables
-    <*> mapM zonkPred antecedents
-    <*> zonkPred consequent
+substMetasPred subst = runIdentity . traversePredParts (pure . substVariable) (pure . substMetas subst) (pure . substMetas subst)
   where
-    zonkVariable variable = setTyVarKind <$> zonkType (tvKind variable) <*> pure variable
-
--- | Remove duplicates from a list, and keep the first occurrence of each value.
-nubOrd :: (Ord a) => [a] -> [a]
-nubOrd = go Set.empty
-  where
-    go _ [] = []
-    go seen (x : xs)
-      | x `Set.member` seen = go seen xs
-      | otherwise = x : go (Set.insert x seen) xs
+    substVariable variable = setTyVarKind (substMetas subst (tvKind variable)) variable

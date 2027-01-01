@@ -453,8 +453,7 @@ repeatableValue env expr = exprSizeAtMost (spEnv env) repeatableSize expr && go 
       isTrivial value
         || case value of
           ExForeignCall call _ arguments ->
-            foreignCallConvention call == Prim
-              && repeatablePrimitive (nameText (foreignCallName call)) arguments
+            any (`repeatablePrimitive` arguments) (calledPrimitive call)
               && all primitive arguments
           _ -> False
 

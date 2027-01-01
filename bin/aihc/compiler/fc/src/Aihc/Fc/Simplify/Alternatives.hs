@@ -941,10 +941,8 @@ mergeEqualAlternatives env alternatives =
 -- scrutinee of a case that a later case on the same value merges into.
 literalEqualityCase :: TypeEnv -> Expr -> Maybe Binder -> NE.NonEmpty Alt -> Maybe Expr
 literalEqualityCase env scrutinee binder alternatives = do
-  (call, arguments) <- case scrutinee of
-    ExForeignCall call [] arguments | foreignCallConvention call == Prim -> Just (call, arguments)
-    _ -> Nothing
-  negated <- List.lookup (nameText (foreignCallName call)) literalEqualities
+  ExForeignCall call [] arguments <- Just scrutinee
+  negated <- (`List.lookup` literalEqualities) =<< calledPrimitive call
   (argumentTypes, resultType') <- foreignSignature env (foreignCallType call)
   resultRep <- reduceType env <$> repOf env resultType'
   (compared, comparedType, literal) <-
@@ -1000,8 +998,7 @@ decidedComparison env expr =
 threeWayEqualityCase :: Expr -> Maybe Binder -> NE.NonEmpty Alt -> Maybe Expr
 threeWayEqualityCase scrutinee binder alternatives
   | ExForeignCall call [] arguments@[_, _] <- scrutinee,
-    foreignCallConvention call == Prim,
-    nameText (foreignCallName call) == "compareInt#",
+    calledPrimitive call == Just "compareInt#",
     Nothing <- binder,
     [Alt (AltLit (LitInt rep 0)) [] [] equal, Alt AltDefault [] [] different] <- NE.toList alternatives =
       Just

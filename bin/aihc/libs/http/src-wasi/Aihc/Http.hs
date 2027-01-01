@@ -9,7 +9,6 @@ module Aihc.Http
     newHttpClient,
     httpGet,
     httpGetRelease,
-    httpGetToFile,
     httpRequest,
     failureReason,
     failureCanPass,
@@ -18,12 +17,11 @@ where
 
 import Aihc.Hackage.Url (hideUrlCredentials)
 import Control.Exception (IOException, SomeException, displayException, toException, try)
-import Control.Monad (unless)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
 import Foreign.C.Types (CInt (..))
 import GHC.IO.Exception (IOException (ioe_errno, ioe_filename))
-import System.IO (Handle, IOMode (ReadMode, WriteMode), withBinaryFile)
+import System.IO (Handle, IOMode (ReadMode), withBinaryFile)
 
 -- | The host reports HTTP status @s@ as the error number @statusErrnoBase + s@.
 statusErrnoBase :: CInt
@@ -49,21 +47,6 @@ httpGet HttpClient url = do
 -- length of a header line, so this is 'httpGet'.
 httpGetRelease :: String -> IO (Either String LBS.ByteString)
 httpGetRelease = httpGet HttpClient
-
--- | Get a URL and stream the body to a file, replacing the file. The body
--- is never held in memory, so this is the call for a large download. A
--- failure is an 'IOError' and leaves the file in an unspecified state.
-httpGetToFile :: HttpClient -> String -> FilePath -> IO ()
-httpGetToFile HttpClient url path = do
-  result <- try (withBinaryFile url ReadMode (withBinaryFile path WriteMode . copy))
-  either (ioError . userError . describe url) pure result
-  where
-    copy :: Handle -> Handle -> IO ()
-    copy source target = do
-      chunk <- BS.hGetSome source 65536
-      unless (BS.null chunk) $ do
-        BS.hPut target chunk
-        copy source target
 
 -- | Read to the end of the stream. 'BS.hGetContents' is no use here: it
 -- sizes its buffer from the file, and a response body has no size.

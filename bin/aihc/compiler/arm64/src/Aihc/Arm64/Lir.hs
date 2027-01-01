@@ -45,7 +45,6 @@ module Aihc.Arm64.Lir
     compileLirObjectWith,
     writeLirObjectWith,
     writeGrinObjectWith,
-    writeGrinObjectPartsWith,
     compileLirStatements,
     elideSlotReloads,
     NativePlatform (..),
@@ -64,7 +63,6 @@ import Aihc.Native.Emit qualified as Emit
 import Aihc.Native.Lir
 import Aihc.Native.Lir qualified as Native
 import Aihc.Native.MachO (writeArm64MachO)
-import Aihc.Native.Template (TemplateCache)
 import Control.Applicative ((<|>))
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
@@ -101,14 +99,9 @@ compileLirObjectWith = Emit.compileLirObjectWith . objectBackend
 writeLirObjectWith :: NativePlatform -> Bool -> Module -> FilePath -> IO ()
 writeLirObjectWith = Emit.writeLirObjectWith . objectBackend
 
--- | Consume each LIR item as GC-GRIN conversion completes it.
-writeGrinObjectWith :: NativePlatform -> Maybe TemplateCache -> Maybe Emit.NativeSteps -> Bool -> ModuleSettings -> Maybe FilePath -> GcGrinProgram -> FilePath -> IO ()
+-- | Write the object of a GC-GRIN program. See 'Emit.writeGrinObjectWith'.
+writeGrinObjectWith :: NativePlatform -> Maybe Emit.ModuleParts -> Maybe Emit.NativeSteps -> Bool -> ModuleSettings -> Maybe FilePath -> GcGrinProgram -> FilePath -> IO ()
 writeGrinObjectWith = Emit.writeGrinObjectWith . objectBackend
-
--- | 'writeGrinObjectWith' for a large module in parts. See
--- 'Emit.writeGrinObjectPartsWith'.
-writeGrinObjectPartsWith :: NativePlatform -> Maybe Emit.NativeSteps -> Bool -> ModuleSettings -> Emit.ModuleParts -> Maybe FilePath -> GcGrinProgram -> FilePath -> Maybe (IO ())
-writeGrinObjectPartsWith = Emit.writeGrinObjectPartsWith . objectBackend
 
 objectBackend :: NativePlatform -> Emit.ObjectBackend Arm64Statement Arm64Register Arm64LirError
 objectBackend platform =
@@ -1267,11 +1260,6 @@ arm64StackAddr dst offset
   | addSubImmediate (toInteger offset) = [arm64Instruction (ArmAdd dst SP (Arm64ImmediateValue (fromIntegral offset)))]
   | otherwise = [immediate scratchExtra offset, arm64Instruction (ArmAdd dst SP (Arm64RegisterValue scratchExtra))]
 
-data CArgumentLocation
-  = CGeneral Arm64Register
-  | CFloat Int
-  | CStack Int
-
 -- | The bytes of the stack area of C arguments with these types.
 cArgumentAreaBytes :: NativePlatform -> [Type] -> Int
 cArgumentAreaBytes platform = snd . cArgumentLayout platform
@@ -1281,26 +1269,12 @@ cArgumentAreaBytes platform = snd . cArgumentLayout platform
 -- alignment. Linux gives each one a slot of eight bytes, and the bytes of the
 -- slot after the value have no meaning.
 -- Integer and float arguments use independent register counters.
-cArgumentLayout :: NativePlatform -> [Type] -> ([(Int, Type, CArgumentLocation)], Int)
-cArgumentLayout platform = go 0 0 0 0
+cArgumentLayout :: NativePlatform -> [Type] -> ([(Int, Type, CArgumentLocation Arm64Register)], Int)
+cArgumentLayout platform = cArgumentLayoutWith stackBytes argumentRegisters
   where
-    go _ _ _ offset [] = ([], roundUp 16 offset)
-    go index general floating offset (ty : rest)
-      | isFloatType ty && floating < 8 =
-          next (CFloat floating) general (floating + 1) offset
-      | not (isFloatType ty) && general < length argumentRegisters =
-          next (CGeneral (argumentRegisters !! general)) (general + 1) floating offset
-      | otherwise =
-          let size = case platform of
-                DarwinPlatform -> typeBytes ty
-                LinuxPlatform -> 8
-              start = roundUp size offset
-           in next (CStack start) general floating (start + size)
-      where
-        next location general' floating' offset' =
-          let (locations, bytes) = go (index + 1) general' floating' offset' rest
-           in ((index, ty, location) : locations, bytes)
-    roundUp alignment bytes = ((bytes + alignment - 1) `div` alignment) * alignment
+    stackBytes = case platform of
+      DarwinPlatform -> typeBytes
+      LinuxPlatform -> const 8
 
 -- | Access one scalar stack argument, including offsets outside the instruction range.
 cStackMemory :: (Type -> Arm64Register -> Arm64Register -> Int64 -> Arm64Statement) -> Type -> Arm64Register -> Int -> [Arm64Statement]
@@ -1321,14 +1295,11 @@ cArgumentMoves ctx displacement stackBase parameterTypes arguments =
         let (loads, register) = operandIn' ctx displacement ty scratchLeft (arguments !! index)
       ]
     <> parallelMove' ctx
-      [ (LocRegister register, Native.displaceSource displacement (source ty (arguments !! index)))
+      [ (LocRegister register, Native.displaceSource displacement (operandSource ctx ty (arguments !! index)))
       | (index, ty, CGeneral register) <- locations
       ]
   where
     (locations, _) = cArgumentLayout (ctxPlatform ctx) (take (length arguments) (parameterTypes <> repeat I64))
-    source ty operand = case operand of
-      OperandVar var -> SourceLocation (home ctx var)
-      OperandLiteral literal -> SourceLiteral ty literal
 
 cParameterMoves :: Ctx Arm64Register -> [Arm64Statement]
 cParameterMoves ctx =

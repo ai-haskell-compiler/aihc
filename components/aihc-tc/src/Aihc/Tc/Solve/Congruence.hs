@@ -4,7 +4,6 @@ module Aihc.Tc.Solve.Congruence
     proveFromEqualities,
     givenEqualities,
     allGivenEqualities,
-    distinctBy,
     applyGivenSubst,
     applicationPrefix,
     applyGivenSubstKeeping,
@@ -26,6 +25,7 @@ module Aihc.Tc.Solve.Congruence
   )
 where
 
+import Aihc.Tc.Condition (allM)
 import Aihc.Tc.Env (ClassInfo (..), TyConFlavor (..), TyConInfo (..), classFieldTypes, superClassPred)
 import Aihc.Tc.Evidence
 import Aihc.Tc.Kind (givenKindEqualities, kindMentionsMeta, predicateKindsMentionMeta, rewriteGivenKind, typeVariableUniques)
@@ -38,6 +38,7 @@ import Aihc.Tc.Types
 import Aihc.Tc.Zonk (zonkType)
 import Control.Applicative (Alternative (..))
 import Control.Monad (MonadPlus, filterM, foldM, guard, mapAndUnzipM, unless, when, zipWithM)
+import Data.Containers.ListUtils (nubOrdOn)
 import Data.Functor.Identity (Identity (..))
 import Data.IntMap.Strict qualified as IntMap
 import Data.IntSet qualified as IntSet
@@ -1497,18 +1498,7 @@ reducedGivenEquality (left, right, proof) = do
 -- exponential in the number of rules. The first equality and its proof
 -- stay.
 distinctEqualities :: [(TcType, TcType, Coercion)] -> [(TcType, TcType, Coercion)]
-distinctEqualities = distinctBy (\(left, right, _) -> (KindedShape left, KindedShape right))
-
--- | The first value of each key, in the order of the list.
-distinctBy :: (Ord key) => (value -> key) -> [value] -> [value]
-distinctBy keyOf = go Set.empty
-  where
-    go _ [] = []
-    go seen (value : rest)
-      | Set.member key seen = go seen rest
-      | otherwise = value : go (Set.insert key seen) rest
-      where
-        key = keyOf value
+distinctEqualities = nubOrdOn (\(left, right, _) -> (KindedShape left, KindedShape right))
 
 -- | Two given equalities with the same rigid variable on one side also
 -- give the equality of their other sides, as in GHC. Two GADT matches on
@@ -1694,14 +1684,6 @@ onlyPlainSuperClasses kinds visited info = allM plainSuperClass (ciSuperClassTyp
         Just QuantifiedPred {} -> pure True
         Just IParamPred {} -> pure True
         _ -> pure False
-
--- | Whether the check gives 'True' for each item. The first 'False' stops
--- the walk.
-allM :: (Monad m) => (a -> m Bool) -> [a] -> m Bool
-allM _ [] = pure True
-allM check (item : rest) = do
-  result <- check item
-  if result then allM check rest else pure False
 
 -- | The kinds that congruence needs to find the implicit kind arguments
 -- of a type constructor application. The function rewrites a kind with
@@ -2162,14 +2144,7 @@ applyGiven kept = applyOne
             TcQualTy predicates body ->
               TcQualTy (map (applyOnePred (lhs, rhs)) predicates) (applyOne (lhs, rhs) body)
             _ -> t
-    applyOnePred equality predicate =
-      case predicate of
-        ClassPredApp className classKindArguments arguments -> ClassPredApp className (map (applyOne equality) classKindArguments) (map (applyOne equality) arguments)
-        EqPred left right -> EqPred (applyOne equality left) (applyOne equality right)
-        IParamPred name payload -> IParamPred name (applyOne equality payload)
-        IrredPred constraint -> IrredPred (applyOne equality constraint)
-        QuantifiedPred variables antecedents consequent ->
-          QuantifiedPred variables (map (applyOnePred equality) antecedents) (applyOnePred equality consequent)
+    applyOnePred equality = mapPredTypes (applyOne equality)
 
 -- | The kind of projection that a vertex can give with another vertex of
 -- its component. See 'closeWithProjections'.

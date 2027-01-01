@@ -21,7 +21,6 @@ module Aihc.Native
     handwrittenCOverrideArguments,
     buildAddrLiteralPool,
     defaultOptimizationLevel,
-    runtimeOptimizationLevel,
     executableEntryName,
     executableEntryParts,
     hostNativeTarget,
@@ -314,12 +313,6 @@ data OptimizationLevel
 defaultOptimizationLevel :: OptimizationLevel
 defaultOptimizationLevel = O0
 
--- | The level the runtime and entry archives are compiled at. They are
--- compiled once per target, before any program names a level, and they
--- stay hot for the whole life of every program linked against them.
-runtimeOptimizationLevel :: OptimizationLevel
-runtimeOptimizationLevel = O2
-
 -- | Parse the argument of a @-O@ option.
 parseOptimizationLevel :: String -> Either String OptimizationLevel
 parseOptimizationLevel value =
@@ -343,16 +336,13 @@ renderOptimizationLevel level =
 optimizationArgument :: OptimizationLevel -> String
 optimizationArgument level = "-O" <> renderOptimizationLevel level
 
--- | Arguments for compiling handwritten C: the runtime sources and the C
--- sources of a Hackage package, as opposed to the code aihc generates.
+-- | Arguments for compiling handwritten C: the C sources of a package, as
+-- opposed to the code aihc generates. They take the level of the build.
 --
--- The runtime takes 'runtimeOptimizationLevel'. It is compiled once per
--- backend and collector, before any program names a level, and it stays hot
--- for the whole life of every program linked against it. An optimizing
--- level is also required rather than merely wanted there: the runtime
--- builds with -Werror, and glibc's features.h raises #warning when
--- _FORTIFY_SOURCE is set without -O, which the Nixpkgs Clang wrapper does.
--- The C sources of a package take the level of the build.
+-- The runtime gives @-O2@ in the @cc-options@ of its Cabal file. It must have
+-- an optimizing level: it builds with -Werror, and glibc's features.h raises
+-- #warning when _FORTIFY_SOURCE is set without -O, which the Nixpkgs Clang
+-- wrapper does.
 --
 -- Callers append their own arguments, so a caller that wants a different level
 -- can still override this by passing one later on the command line.

@@ -117,7 +117,6 @@ module Aihc.Tc.Monad
     resolvedTermKey,
     resolvedTargetTermKey,
     resolvedTermTarget,
-    resolvedTermOrigin,
     resolvedUnqualifiedTermKey,
     resolvedLocalTermKey,
     extendTermEnv,
@@ -151,7 +150,6 @@ module Aihc.Tc.Monad
     visibleCompleteSets,
     declaredRecordPatSynOwners,
     recordPatSynHeads,
-    getPatSyns,
     lookupPatSyn,
     lookupPatSynTarget,
     getDataTypes,
@@ -283,7 +281,6 @@ module Aihc.Tc.Monad
     localBodyExpected,
     withMonoLocalBinderTypes,
     monoLocalBinderTypes,
-    localMonoTermTypes,
     lookupConVisibleTyVars,
     addTypeFamilyInstance,
     sameTypeFamilyEquation,
@@ -332,7 +329,7 @@ import Aihc.Tc.Evidence
 import Aihc.Tc.FamilyOverlap (FamilyInstance, familyInstancesOf)
 import Aihc.Tc.Interface (FactEnv, ModuleOrigin, TcInterface (..), factEnvExtra, emptyFactEnv, termKeysNamed, factEnvClass, factEnvClasses, factEnvDataType, factEnvDataTypes, factEnvFamilyPairs, factEnvInstancesOfModule, factEnvModuleDataTypes, factEnvPatSyn, factEnvPatSyns, factEnvTerm, factEnvTermPackages, factEnvTyCon, factEnvKindPolymorphicTyCon, factEnvTyCons, factEnvTypeFamily, factEnvTypeSynonym)
 import Aihc.Tc.Solve.ProofGraph (Components, ProofGraph)
-import Aihc.Tc.Syntax (Name (..), SourceSpan, TupleFlavor (..), UnqualifiedName (..), binderResolved, nameText, resolvedNameOrigin, termResolved, typeResolved, unqualifiedNameText)
+import Aihc.Tc.Syntax (Name (..), SourceSpan, TupleFlavor (..), UnqualifiedName (..), binderResolved, nameText, termResolved, typeResolved, unqualifiedNameText)
 import Aihc.Tc.TypeScheme (equivalentTypeSchemes)
 import Aihc.Tc.Types
 import Aihc.Tc.Wiring (BuiltinDataCon, TcWiring (..), builtinDataCon, mkTcKinds, tupleDataCon, tupleTyCon)
@@ -540,15 +537,12 @@ data TcEnv = TcEnv
     tcEnvPolyKindOrigins :: ![TcModuleIdentity],
     -- | The type constructors the component declares itself.
     --
-    -- 'generalizeDataKinds' only quantifies @data@ heads, so a
-    -- kind-polymorphic @newtype@ keeps bare kind metas in its kind scheme
-    -- that every occurrence of the constructor shares until they are all
-    -- defaulted together. An instance must not quantify one of those for
-    -- itself, and these are the kind schemes to look in.
+    -- The kind scheme of such a constructor can have open kind metas that
+    -- a later declaration of the component gives. All occurrences of the
+    -- constructor share these metas. Thus no other declaration quantifies
+    -- them for itself. See 'Aihc.Tc.KindGeneralize.reservedKindMetas'.
     tcEnvComponentTyCons :: !(Set.Set GlobalName),
-    -- | The lexically scoped type variables, by source name. A signature
-    -- with an explicit @forall@, an instance head, or a class head binds
-    -- them over the bodies it covers.
+    -- | The predicates that the enclosing scopes give, innermost first.
     tcEnvGivenPredicates :: ![Pred],
     -- | The number of the given predicates that enclose the innermost
     -- local group whose type the checker infers. They are the last ones of
@@ -562,6 +556,9 @@ data TcEnv = TcEnv
     -- building. A wanted that comes back to one of them names that
     -- dictionary, so the evidence is a recursive dictionary.
     tcEnvRecursiveDictionaries :: ![Pred],
+    -- | The lexically scoped type variables, by source name. A signature
+    -- with an explicit @forall@, an instance head, or a class head binds
+    -- them over the bodies it covers.
     tcEnvScopedTyVars :: !(Map Text (TyVarId, TcType)),
     -- | The scoped type variables that stand for a type and not for
     -- themselves, by unique. A pattern signature binds a type variable
@@ -575,7 +572,8 @@ data TcEnv = TcEnv
     -- | The sources of the modules of the check. Their ranges of offsets
     -- are different.
     tcEnvSources :: ![ModuleSource],
-    -- The set is lazy: a module sees thousands of terms, and most modules
+    -- | The terms in scope, as the resolver gives them. The set is lazy: a
+    -- module sees thousands of terms, and most modules
     -- have no Coercible constraint.
     tcEnvVisibleTerms :: Set.Set Entity,
     -- | Whether the uses of the local binders of the group that is being
@@ -2285,12 +2283,6 @@ resolvedLocalTermKey name =
     Nothing ->
       abortTc ("missing resolver annotation for binder " <> show (unqualifiedNameText name))
 
--- | The package and the module that declare the top-level term which the
--- resolver chose for an occurrence. An occurrence without a resolver
--- annotation, or one that names a local binder, gives Nothing.
-resolvedTermOrigin :: Name -> Maybe TcModuleIdentity
-resolvedTermOrigin = resolvedNameOrigin
-
 -- | The term resolution of a binder.
 termResolution :: UnqualifiedName -> Maybe Resolved
 termResolution = binderResolutionIn (== ResolutionNamespaceTerm)
@@ -2571,9 +2563,6 @@ lookupPatSyn key =
       Just info -> Just info
       Nothing -> factEnvPatSyn key (tcsFacts state)
 
-getPatSyns :: TcM [PatSynInfo]
-getPatSyns = getsDeclarations (\state -> Map.elems (tcsPatSyns state) <> factEnvPatSyns (tcsFacts state))
-
 -- | The pattern synonym that a resolved top-level name refers to.
 lookupPatSynTarget :: Entity -> TcM (Maybe PatSynInfo)
 lookupPatSynTarget target =
@@ -2722,11 +2711,6 @@ withMonoLocalBinderTypes types = local (\env -> env {tcEnvMonoLocalBinderTypes =
 monoLocalBinderTypes :: TcM [TcType]
 monoLocalBinderTypes = asks tcEnvMonoLocalBinderTypes
 
--- | The types of the monomorphic local term binders in scope, such as the
--- binders of a lambda or of a case alternative.
-localMonoTermTypes :: TcM [TcType]
-localMonoTermTypes = asks (\env -> [ty | TcMonoIdBinder ty <- Map.elems (tcEnvTerms env)])
-
 -- | Register a type family equation. A module can repeat an open family
 -- equation, and GHC accepts the copy because it is compatible with the
 -- original. The copy gets the same axiom key, so it is not registered again.
@@ -2841,7 +2825,6 @@ replaceMapEntry label key value entries
   | Map.member key entries = pure (Map.insert key value entries)
   | otherwise = abortTc ("missing " <> label <> " key for replacement: " <> show key)
 
--- | Run a computation with adjusted local type-checker options.
 -- | Run an action with the candidate types of a module @default@ declaration
 -- and with the OverloadedStrings and ExtendedDefaultRules settings of that
 -- module.

@@ -30,6 +30,7 @@ import Aihc.Lir.Syntax
 import Control.Monad (forM, forM_, unless, when)
 import Data.Bits (shiftR, xor, (.&.))
 import Data.ByteString qualified as BS
+import Data.Containers.ListUtils (nubOrd)
 import Data.List qualified as List
 import Data.Map.Strict qualified as Map
 import Data.Maybe (listToMaybe)
@@ -111,7 +112,7 @@ lowerInfoSources = do
   unless (null sources) $ do
     let rows = [(symbol, infoSourceTexts source, sourceLocation source) | (symbol, source) <- sources]
         texts =
-          uniqueTexts
+          nubOrd
             ( ""
                 : concat
                   [ [name, label, moduleName, packageName] <> maybe [] (pure . grinLocationFile) location
@@ -153,13 +154,6 @@ lowerInfoSources = do
       )
     emitItem (ItemInfoSources infoSourcesSymbol)
   where
-    -- Each text once, in the order of its first use.
-    uniqueTexts = go Set.empty
-      where
-        go _ [] = []
-        go seen (text : rest)
-          | text `Set.member` seen = go seen rest
-          | otherwise = text : go (Set.insert text seen) rest
     infoSourceTexts source =
       let ((packageName, moduleName), name) = functionNameParts (sourceBinding source)
           (_, label) = functionNameParts (sourceLabel source)

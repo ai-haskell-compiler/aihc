@@ -18,6 +18,8 @@ module Aihc.Hackage.Cabal
     collectLibraryExposedModulesIn,
     ModuleReexport (..),
     collectLibraryReexportsIn,
+    collectLibraryMixinsIn,
+    fileMixins,
     collectLibraryFiles,
     collectLibraryFilesFor,
     collectLibraryFilesIn,
@@ -57,6 +59,7 @@ import Aihc.Cabal
     Dependency (..),
     HookedBuildInfo (..),
     LibraryTarget (..),
+    Mixin,
     Package,
     ToolDependency (..),
     asmSources,
@@ -76,6 +79,7 @@ import Aihc.Cabal
     exposedModules,
     extensions,
     extraFields,
+    mixins,
     extraFrameworkDirs,
     extraLibDirs,
     fieldPaths,
@@ -96,6 +100,7 @@ import Aihc.Cabal
     renderDiagnostic,
   )
 import Aihc.Cabal qualified as Cabal
+import Aihc.Hackage.Mixin (ComponentMixins (..))
 import Aihc.Hackage.Package
   ( Arch (..),
     FlagAssignment,
@@ -123,7 +128,7 @@ import Aihc.Hackage.Unlit (LayoutChecks (..), layoutChecksOption)
 import Aihc.Hackage.Util (existingPaths, moduleFilesForBuildInfo, moduleNameFilePath, replaceFile, sourceDirs)
 import Control.Monad (unless, when)
 import Data.ByteString qualified as BS
-import Data.Containers.ListUtils (nubOrd)
+import Data.Containers.ListUtils (nubOrd, nubOrdOn)
 import Data.List (intercalate, isPrefixOf, nub, stripPrefix)
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict qualified as Map
@@ -184,7 +189,10 @@ data FileInfo = FileInfo
     -- | The choice of the @ghc-options@ of the component about strict
     -- fields: 'Just' 'True' for @-funbox-strict-fields@ and 'Just' 'False'
     -- for @-fno-unbox-strict-fields@.
-    fileInfoUnboxStrictFields :: Maybe Bool
+    fileInfoUnboxStrictFields :: Maybe Bool,
+    -- | The @mixins@ field of the component. A generated file has 'Nothing',
+    -- because the Cabal file does not describe it.
+    fileInfoMixins :: Maybe [Mixin]
   }
   deriving (Show)
 
@@ -472,6 +480,16 @@ collectLibraryReexportsIn context package =
               Right (ModuleReexport (Just packageName) name (fromMaybe name renamed) subLibrary)
         _ -> Left ("Invalid Cabal module reexport: " <> T.unpack original)
 
+-- | The mixins of the active library components.
+collectLibraryMixinsIn :: BuildContext -> Package -> [ComponentMixins]
+collectLibraryMixinsIn context package =
+  [ComponentMixins (extractDependencies build) (mixins build) | build <- activeLibraryBuildInfos context package]
+
+-- | The mixins of the components of some files.
+fileMixins :: [FileInfo] -> [ComponentMixins]
+fileMixins files =
+  nub [ComponentMixins (fileInfoDependencies file) found | file <- files, Just found <- [fileInfoMixins file]]
+
 -- | The library components that an install builds under the active
 -- conditions. These are the main library and each sub-library that the main
 -- library, an executable, a different package of the plan, or a selected
@@ -649,12 +667,7 @@ packageCppOptions package =
 -- pairwise costs far more than the list length suggests: a set keyed on the
 -- path keeps this linear.
 dedupeFiles :: [FileInfo] -> [FileInfo]
-dedupeFiles = go Set.empty
-  where
-    go _ [] = []
-    go seen (f : fs)
-      | Set.member (fileInfoPath f) seen = go seen fs
-      | otherwise = f : go (Set.insert (fileInfoPath f) seen) fs
+dedupeFiles = nubOrdOn fileInfoPath
 
 libraryFilesFor :: (String -> IO ()) -> (OS, Arch) -> Package -> (Condition -> Bool) -> FilePath -> Maybe Text -> Conditional BuildInfo -> IO [FileInfo]
 libraryFilesFor warn platform package evalCond packageRoot libName tree = do
@@ -750,7 +763,8 @@ sourceFileInfos packageRoot build paths = [settings {fileInfoPath = path, fileIn
           fileInfoLiterateFilter = literateFilter (map T.unpack (ghcOptions build)),
           fileInfoLayoutChecks = layoutChecksOption (map T.unpack (ghcOptions build)),
           fileInfoIgnoreAsserts = ignoreAssertsOption (map T.unpack (ghcOptions build)),
-          fileInfoUnboxStrictFields = unboxStrictFieldsOption (map T.unpack (ghcOptions build))
+          fileInfoUnboxStrictFields = unboxStrictFieldsOption (map T.unpack (ghcOptions build)),
+          fileInfoMixins = Just (mixins build)
         }
 
 -- | The name of a file of a package in the compiler output: its path
@@ -823,7 +837,8 @@ plainFileInfo path name =
       fileInfoLiterateFilter = Nothing,
       fileInfoLayoutChecks = CheckLayout,
       fileInfoIgnoreAsserts = Nothing,
-      fileInfoUnboxStrictFields = Nothing
+      fileInfoUnboxStrictFields = Nothing,
+      fileInfoMixins = Nothing
     }
 
 generatedPathsFileInfo :: FilePath -> FilePath -> FileInfo

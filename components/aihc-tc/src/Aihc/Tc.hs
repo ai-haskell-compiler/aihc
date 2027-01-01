@@ -132,9 +132,6 @@ module Aihc.Tc
     liftedRep,
     mkTcKinds,
     typeKindInEnv,
-    familyEquationRightKind,
-    runtimeRepOfTypeInEnv,
-    isUnliftedTypeInEnv,
     TcAnnotation (..),
     TcDerivingContext (..),
     TcDerivingPlan (..),
@@ -144,6 +141,7 @@ module Aihc.Tc
     TcSeverity (..),
     renderFunDepNames,
     renderPred,
+    renderTcErrorKind,
     renderTcSignature,
     renderTcType,
     renderTyLit,
@@ -153,7 +151,7 @@ where
 
 import Aihc.Resolve (Located (..), Package (..), ResolvedModule (..), ResolvedUnit, resolvedBoots, locateBy, resolvedModules, spanLocationIn)
 import Aihc.Resolve.Syntax qualified as R
-import Aihc.Tc.Annotations (TcAnnotation (..), TcDerivingContext (..), TcDerivingPlan (..), TcDerivingStrategy (..), renderFunDepNames, renderPred, renderTcSignature, renderTcType, renderTcTypeInModule, renderTyLit)
+import Aihc.Tc.Annotations (TcAnnotation (..), TcDerivingContext (..), TcDerivingPlan (..), TcDerivingStrategy (..), renderFunDepNames, renderPred, renderTcErrorKind, renderTcSignature, renderTcType, renderTcTypeInModule, renderTyLit)
 import Aihc.Tc.Bindings (moduleBindings, moduleDiagnostics)
 import Aihc.Tc.Deriving.References (DataReferences (..), DerivingReference (..), DerivingReferences (..), GenericReferences (..), ReferencePackage (..), StockClassLocation (..), TableReferences (..), UnliftedFieldReferences (..), derivingReferenceList)
 import Aihc.Tc.Diagnostics (annotateModuleDiagnostics, attachSccDiagnostics, internalAbortDiagnostic)

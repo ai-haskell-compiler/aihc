@@ -21,7 +21,7 @@ where
 import Aihc.Fc.Convert
 import Aihc.Fc.Desugar.Value.Monad (RuntimeErrorFunctions (..), ValueM, ValueState (..), convertCheckedType, freshBinder, freshBinderFromType, valueKinds, withLocals)
 import Aihc.Fc.Desugar.Value.Evidence (countUses, desugarTypeableIntHash, runtimeErrorCall, substituteVar)
-import Aihc.Fc.Desugar.Value.Pattern (MatchLocals (..), MatchWork, flattenChildren, matchBinderLocals, patternChildren, patternIsDefault, patternKey, patternMatchBindings)
+import Aihc.Fc.Desugar.Value.Pattern (MatchLocals (..), MatchColumn, MatchWork, flattenChildren, matchBinderLocals, patternChildren, patternIsDefault, patternKey, patternMatchBindings)
 import Aihc.Fc.Name
 import Aihc.Fc.Syntax
 import Aihc.Resolve (Entity (..))
@@ -191,8 +191,8 @@ hasFixedRuntimeRep ty = do
     Right (TcTyVar _) -> False
     _ -> True
 
-extendMatchWork :: Binder -> TcType -> MatchWork -> ValueM MatchWork
-extendMatchWork binder ty (match, locals) = do
+extendMatchWork :: MatchColumn -> MatchWork -> ValueM MatchWork
+extendMatchWork (binder, ty) (match, locals) = do
   extra <- firstPatternBindings binder ty match
   pure (match, locals <> matchBinderLocals extra)
 
@@ -232,16 +232,16 @@ isTypeVariable ty =
     TcTyVar _ -> True
     _ -> False
 
-specializeMatchWork :: Text -> Int -> [Binder] -> [TcType] -> MatchWork -> ValueM (Maybe MatchWork)
-specializeMatchWork key arity fields fieldTypes (match, locals) =
-  case specializeMatch key arity match of
+specializeMatchWork :: Text -> [MatchColumn] -> MatchWork -> ValueM (Maybe MatchWork)
+specializeMatchWork key fields (match, locals) =
+  case specializeMatch key (length fields) match of
     Nothing -> pure Nothing
     Just specialized ->
       case Syn.matchPats match of
         pattern' : _
           | not (patternIsDefault pattern'),
             patternKey pattern' == key -> do
-              extra <- concat <$> mapM (\(child, field, fieldType) -> patternMatchBindings child field fieldType) (zip3 (patternChildren pattern') fields fieldTypes)
+              extra <- concat <$> mapM (\(child, (field, fieldType)) -> patternMatchBindings child field fieldType) (zip (patternChildren pattern') fields)
               pure (Just (specialized, locals <> matchBinderLocals extra))
         _ -> pure (Just (specialized, locals))
 

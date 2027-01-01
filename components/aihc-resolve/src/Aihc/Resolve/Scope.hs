@@ -147,7 +147,7 @@ import Aihc.Parser.Syntax
     peelTypeHead,
     recordFieldValue,
   )
-import Aihc.Resolve.Span (peelExportSpecSpan, spanStartNameSpan)
+import Aihc.Resolve.Span (peelDeclSpan, peelExportSpecSpan, spanStartNameSpan)
 import Aihc.Resolve.Types
 import Control.Applicative ((<|>))
 import Control.DeepSeq (NFData (..))
@@ -955,7 +955,7 @@ exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, sco
         Just own <- ownItems specs ->
           own
     Just specs ->
-      let items = exportItemScopes (map exportedItem specs)
+      let items = exportItemScopes (concatMap exportedItems specs)
           -- The next steps do not change the types and the terms.
           terms = splitNames (scopeTerms items)
           types = splitNames (scopeTypes items)
@@ -1158,7 +1158,21 @@ exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, sco
     -- data instance that it declares, also when it imports the family, as
     -- in GHC (GHC issue 11164). hledger-web declares @Route App@ in
     -- @Hledger.Web.App@, and the modules that import it use @Route@.
+    --
+    -- The head of the instance names the family. An import can also give a
+    -- different type with the same text: @vector@ has the class @MVector@
+    -- and the data family @MVector@. Only an associated instance can have a
+    -- family that is not in scope with the name of its head.
     instanceFamilies scope =
+      (writtenFamilies `Map.restrictKeys` Map.keysSet (scopeConstructors scope)) `Map.withoutKeys` Map.keysSet (scopeTypes scope) `Map.union` importedFamilies scope
+    writtenFamilies =
+      Map.fromList
+        [ (nameOccurrence name, entity)
+        | DeclDataFamilyInst familyInst <- map (snd . peelDeclSpan) (moduleDecls modu),
+          Just name <- [typeHeadName (dataFamilyInstHead familyInst)],
+          Found entity <- [resolveTypeName topLevel name]
+        ]
+    importedFamilies scope =
       Map.fromList
         [ (familyName, entity)
         | familyName <- Map.keys (scopeConstructors scope),
@@ -1171,16 +1185,7 @@ exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, sco
     -- of the class: an import item @C(..)@ names it (Haskell 2010 5.3.1),
     -- and an instance of the class can bind it.
     withSeparatelyExportedMethods sources scope =
-      scope {scopeMethods = Map.unionWith mergeNames (scopeMethods scope) separateMethods}
-      where
-        separateMethods =
-          Map.fromList
-            [ (className, exportedMethods)
-            | source@(candidate, _) <- sources,
-              (className, methods) <- sourceMembers scopeTypes scopeMethods (scopeMethods scope) source,
-              let exportedMethods = exportedNames scopeTerms candidate scope methods,
-              not (null exportedMethods)
-            ]
+      scope {scopeMethods = Map.unionWith mergeNames (scopeMethods scope) (Map.fromList (separateMembers scopeTypes scopeMethods scopeTerms sources scope))}
 
     -- A class item without members exports the class alone, but a
     -- separate item can export an associated type of it, as @module Styles
@@ -1188,16 +1193,19 @@ exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, sco
     -- associated type of the class: an item @C(..)@ in a module that
     -- imports both names it, as in GHC.
     withSeparatelyExportedAssociatedTypes sources scope =
-      scope {scopeAssociatedTypes = Map.unionWith mergeNames (scopeAssociatedTypes scope) separateAssociatedTypes}
-      where
-        separateAssociatedTypes =
-          Map.fromList
-            [ (className, exportedAssociatedTypes)
-            | source@(candidate, _) <- sources,
-              (className, associatedTypes) <- sourceMembers scopeTypes scopeAssociatedTypes (scopeAssociatedTypes scope) source,
-              let exportedAssociatedTypes = exportedNames scopeTypes candidate scope associatedTypes,
-              not (null exportedAssociatedTypes)
-            ]
+      scope {scopeAssociatedTypes = Map.unionWith mergeNames (scopeAssociatedTypes scope) (Map.fromList (separateMembers scopeTypes scopeAssociatedTypes scopeTypes sources scope))}
+
+    -- The members that the scope exports as separate items, for each owner
+    -- in the sources. The first argument gives the entities of the owners,
+    -- the second the members of each owner, and the third the entities of
+    -- the members.
+    separateMembers owners memberLists members sources scope =
+      [ (owner, exported)
+      | source@(candidate, _) <- sources,
+        (owner, names) <- sourceMembers owners memberLists (memberLists scope) source,
+        let exported = exportedNames members candidate scope names,
+        not (null exported)
+      ]
 
     -- The names that the candidate and the exports give the same entity.
     exportedNames entries candidate scope names =
@@ -1246,31 +1254,21 @@ exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, sco
     -- separate items. The fields stay fields of the synonym: a record
     -- wildcard @P{..}@ in an importing module names them, as in GHC.
     withPatternSynonymFields sources scope =
-      scope {scopeRecordFields = Map.unionWith mergeNames (scopeRecordFields scope) synonymFields}
-      where
-        synonymFields =
-          Map.fromListWith
-            (<>)
-            [ (constructor, exportedFields)
-            | source@(candidate, _) <- sources,
-              (constructor, fields) <- sourceMembers scopeTerms scopeRecordFields (scopeRecordFields scope) source,
-              let exportedFields = exportedNames scopeTerms candidate scope fields,
-              not (null exportedFields)
-            ]
+      scope {scopeRecordFields = Map.unionWith mergeNames (scopeRecordFields scope) (Map.fromListWith (<>) (separateMembers scopeTerms scopeRecordFields scopeTerms sources scope))}
 
-    exportedItem spec =
+    exportedItems spec =
       case spec of
-        ExportSourceSpan _ inner -> exportedItem inner
+        ExportSourceSpan _ inner -> exportedItems inner
         ExportModule _ exportModuleName
-          | exportModuleName == moduleKey modu -> ExportedScope (ownScope `unionScope` reexportedQualifier exportModuleName)
-          | otherwise -> ExportedScope (reexportedQualifier exportModuleName)
-        ExportVar _ _ name -> ExportedTerm (nameOccurrence name) (namedSource scopeTerms name)
+          | exportModuleName == moduleKey modu -> ExportedScope ownScope : reexportedQualifier exportModuleName
+          | otherwise -> reexportedQualifier exportModuleName
+        ExportVar _ _ name -> [ExportedTerm (nameOccurrence name) (namedSource scopeTerms name)]
         ExportAbs _ (Just namespace) name
-          | isTermNamespace namespace -> ExportedTerm (nameOccurrence name) (namedSource scopeTerms name)
-        ExportAbs _ _ name -> ExportedType (nameOccurrence name) (namedSource scopeTypes name)
-        ExportAll _ _ name -> selectBundle name [] True
-        ExportWith _ _ name members -> selectBundle name (map exportBundledMemberName members) False
-        ExportWithAll _ _ name _ members -> selectBundle name (map exportBundledMemberName members) True
+          | isTermNamespace namespace -> [ExportedTerm (nameOccurrence name) (namedSource scopeTerms name)]
+        ExportAbs _ _ name -> [ExportedType (nameOccurrence name) (namedSource scopeTypes name)]
+        ExportAll _ _ name -> [selectBundle name [] True]
+        ExportWith _ _ name members -> [selectBundle name (map exportBundledMemberName members) False]
+        ExportWithAll _ _ name _ members -> [selectBundle name (map exportBundledMemberName members) True]
     selectBundle name members withAll =
       ExportedScope $ case bundledMemberScopes name members of
         OwnMembers -> selectTypeWithMembers ownHasSelectorNames (nameOccurrence name) [ownScope] members withAll
@@ -1294,15 +1292,15 @@ exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, sco
     -- is ambiguous, but the unqualified @empty@ names the method of
     -- 'Alternative', and the first import makes @X.empty@ name it too. Thus
     -- @module X@ re-exports it, as in GHC.
+    --
+    -- Each import is an item of its own. Two imports under the alias can
+    -- give different fields with one label, and 'exportItemScopes' then
+    -- keeps each field.
     reexportedQualifier qualifier =
-      case aliased of
-        -- The scope of the qualifier is the scope of its only import.
-        [single] | not implicitQualifier -> reexportedImport single
-        _ ->
-          List.foldl'
-            unionScope
-            (reexportedModuleScope (Map.findWithDefault emptyScope qualifier (scopeQualifiedModules availableScope)) unqualifiedScopes)
-            (map reexportedImport aliased)
+      map (ExportedScope . reexportedImport) aliased
+        <> [ ExportedScope (reexportedModuleScope (Map.findWithDefault emptyScope qualifier (scopeQualifiedModules availableScope)) unqualifiedScopes)
+           | implicitQualifier
+           ]
       where
         aliased = [importScope | importScope <- importScopes, importQualifier (importScopeDecl importScope) == qualifier]
         -- The implicit import of the Prelude is not in the list.
@@ -2049,12 +2047,16 @@ dataFamilyInstExports familyInst =
     base = noDeclExports {declaredTerms = termNames, declaredRecordFields = recordFieldMap constructors}
 
 typeFamilyHeadName :: Type -> Maybe UnqualifiedName
-typeFamilyHeadName ty =
+typeFamilyHeadName ty = (\name -> mkUnqualifiedName (nameType name) (nameOccurrence name)) <$> typeHeadName ty
+
+-- | The type constructor at the head of a type, as the source writes it.
+typeHeadName :: Type -> Maybe Name
+typeHeadName ty =
   case peelTypeHead ty of
-    TCon name _ -> Just (mkUnqualifiedName (nameType name) (nameOccurrence name))
-    TInfix _ name _ _ -> Just (mkUnqualifiedName (nameType name) (nameOccurrence name))
-    TApp function _ -> typeFamilyHeadName function
-    TTypeApp function _ -> typeFamilyHeadName function
+    TCon name _ -> Just name
+    TInfix _ name _ _ -> Just name
+    TApp function _ -> typeHeadName function
+    TTypeApp function _ -> typeHeadName function
     _ -> Nothing
 
 dataDeclExports :: BinderHead UnqualifiedName -> [DataConDecl] -> DeclExports

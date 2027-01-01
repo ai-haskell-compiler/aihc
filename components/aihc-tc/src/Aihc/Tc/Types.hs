@@ -9,7 +9,6 @@ module Aihc.Tc.Types
     TcModuleIdentity (..),
     tyConModuleIdentity,
     globalNameModuleIdentity,
-    argumentKindVariables,
     tyConTermKey,
     tyConMemberTermKey,
     termKeyName,
@@ -81,7 +80,6 @@ module Aihc.Tc.Types
     withPredDepths,
     keepPredDepths,
     specifiedScheme,
-    traverseScheme,
     defaultMethodWorkerScheme,
     typeSchemeInferred,
     typeSchemeSpecified,
@@ -89,9 +87,7 @@ module Aihc.Tc.Types
     tyLitKind,
     tyLitKindTyCon,
     typeKindInEnv,
-    familyEquationRightKind,
     TcTypeApplicationKinds (..),
-    typeApplicationKinds,
     visibleDependentPred,
     isVisibleDependentPred,
     visibleDependentBinders,
@@ -127,8 +123,6 @@ module Aihc.Tc.Types
     addrRep,
     runtimeRepFromKind,
     isFixedRuntimeRep,
-    runtimeRepOfTypeInEnv,
-    isUnliftedTypeInEnv,
     pattern KTYPE,
     pattern KConstraint,
     pattern KRuntimeRep,
@@ -168,6 +162,8 @@ module Aihc.Tc.Types
     typeMentionsMeta,
     foldMapTypeParts,
     foldMapPredParts,
+    traversePredParts,
+    mapPredTypes,
     anyTypePart,
     anyPredPart,
     typeMetas,
@@ -190,7 +186,6 @@ module Aihc.Tc.Types
     canonicalApplications,
     implicitParamClassPred,
     classPredOrImplicitParam,
-    normalizeImplicitParamPred,
     isImplicitParamClass,
   )
 where
@@ -198,6 +193,7 @@ where
 import Aihc.Resolve (Entity (..), GlobalName (..), LocalId (..), PackageId (..), ResolutionNamespace (..))
 import Control.DeepSeq (NFData (..))
 import Control.Monad (foldM, zipWithM)
+import Data.Functor.Identity (Identity (..))
 import Data.IntSet (IntSet)
 import Data.IntSet qualified as IntSet
 import Data.List qualified as List
@@ -911,11 +907,6 @@ schemeBinders (Scheme inferred specified predicates body) = (inferred <> specifi
 specifiedScheme :: [TyVarId] -> [Pred] -> TcType -> TypeScheme
 specifiedScheme = Scheme []
 
--- | Rebuild a scheme part by part, keeping which binders are inferred.
-traverseScheme :: (Applicative f) => (TyVarId -> f TyVarId) -> (Pred -> f Pred) -> (TcType -> f TcType) -> TypeScheme -> f TypeScheme
-traverseScheme onTyVar onPred onBody (NestedScheme depths inferred specified predicates body) =
-  NestedScheme depths <$> traverse onTyVar inferred <*> traverse onTyVar specified <*> traverse onPred predicates <*> onBody body
-
 -- | The scheme of a default method's worker: the default signature's,
 -- with the class predicate of the ordinary method signature in front.
 defaultMethodWorkerScheme :: TypeScheme -> TypeScheme -> TypeScheme
@@ -1388,14 +1379,6 @@ classPredOrImplicitParam :: TcKinds -> TyCon -> [TcType] -> Pred
 classPredOrImplicitParam kinds tyCon arguments =
   fromMaybe (ClassPred tyCon arguments) (implicitParamClassPred kinds tyCon arguments)
 
--- | Normalize a class constraint that is an implicit parameter to
--- 'IParamPred'. Other predicates do not change.
-normalizeImplicitParamPred :: TcKinds -> Pred -> Pred
-normalizeImplicitParamPred kinds predicate =
-  case predicate of
-    ClassPred tyCon arguments -> classPredOrImplicitParam kinds tyCon arguments
-    _ -> predicate
-
 -- | Whether a type constructor is the class @IP@ of implicit parameters.
 isImplicitParamClass :: TcKinds -> TyCon -> Bool
 isImplicitParamClass kinds tyCon = tyCon == kindsImplicitParamClass kinds
@@ -1630,11 +1613,6 @@ dataConstructorList kinds = foldr cons nil
 -- @Fst (x, y) = x@ of @Fst :: forall k k'. k -> k'@, the kind of @x@
 -- gives @k'@ the value 'Type'. The type checker and the desugarer both use
 -- this function, so they agree on the kind arguments of the left-hand side.
-familyEquationRightKind :: TcKinds -> TcKindEnv -> [TyVarId] -> TcType -> Maybe TcType
-familyEquationRightKind kinds kindEnv = familyEquationRightKindWith kinds (`Map.lookup` kindEnv)
-
--- | 'familyEquationRightKind' with a function that gives the kind scheme
--- of a type constructor.
 familyEquationRightKindWith :: TcKinds -> KindLookup -> [TyVarId] -> TcType -> Maybe TcType
 familyEquationRightKindWith kinds lookupKind variables right =
   case typeKindWith kinds lookupKind right of
@@ -1775,11 +1753,6 @@ typeKindWith kinds lookupKind = go
 -- arguments of a constructor do not determine one of them, the kind of the
 -- type can contain the variable itself: the kind of @'( '[ 'Unit ], '[] )@
 -- contains the variable of @'[]@.
-argumentKindVariables :: TcKindEnv -> TcType -> [Unique]
-argumentKindVariables kindEnv = argumentKindVariablesWith (`Map.lookup` kindEnv)
-
--- | 'argumentKindVariables' with a function that gives the kind scheme of
--- a type constructor.
 argumentKindVariablesWith :: KindLookup -> TcType -> [Unique]
 argumentKindVariablesWith lookupKind argument =
   case argument of
@@ -1794,14 +1767,8 @@ argumentKindVariablesWith lookupKind argument =
         Just (ForAll variables _ _) -> map tvUnique variables
         Nothing -> []
 
-runtimeRepOfTypeInEnv :: TcKinds -> TcKindEnv -> TcType -> Either String TcType
-runtimeRepOfTypeInEnv kinds kindEnv = runtimeRepOfTypeWith kinds (`Map.lookup` kindEnv)
-
 runtimeRepOfTypeWith :: TcKinds -> KindLookup -> TcType -> Either String TcType
 runtimeRepOfTypeWith kinds lookupKind ty = typeKindWith kinds lookupKind ty >>= runtimeRepFromKind
-
-isUnliftedTypeInEnv :: TcKinds -> TcKindEnv -> TcType -> Bool
-isUnliftedTypeInEnv kinds kindEnv = isUnliftedTypeWith kinds (`Map.lookup` kindEnv)
 
 isUnliftedTypeWith :: TcKinds -> KindLookup -> TcType -> Bool
 isUnliftedTypeWith kinds lookupKind ty =
@@ -1938,6 +1905,27 @@ foldMapPredParts ofPred ofType predicate =
     IrredPred constraint -> ofType constraint
     QuantifiedPred _ antecedents consequent -> foldMap ofPred antecedents <> ofPred consequent
 {-# INLINE foldMapPredParts #-}
+
+-- | Rewrite the parts of a predicate: the variables that it binds, the kind
+-- arguments of its classes, and its types. A quantified predicate also has
+-- the parts of its antecedents and of its consequent.
+traversePredParts :: (Applicative f) => (TyVarId -> f TyVarId) -> (TcType -> f TcType) -> (TcType -> f TcType) -> Pred -> f Pred
+traversePredParts onVariable onKindArgument onType = go
+  where
+    go predicate =
+      case predicate of
+        ClassPredApp className classKindArguments arguments -> ClassPredApp className <$> traverse onKindArgument classKindArguments <*> traverse onType arguments
+        EqPred left right -> EqPred <$> onType left <*> onType right
+        IParamPred name payload -> IParamPred name <$> onType payload
+        IrredPred constraint -> IrredPred <$> onType constraint
+        QuantifiedPred variables antecedents consequent -> QuantifiedPred <$> traverse onVariable variables <*> traverse go antecedents <*> go consequent
+{-# INLINE traversePredParts #-}
+
+-- | Rewrite the types of a predicate, but not the kinds of the variables
+-- that it binds. See 'traversePredParts'.
+mapPredTypes :: (TcType -> TcType) -> Pred -> Pred
+mapPredTypes onType = runIdentity . traversePredParts pure (Identity . onType) (Identity . onType)
+{-# INLINE mapPredTypes #-}
 
 -- | Whether one of the direct parts of a type has a property. See
 -- 'foldMapTypeParts'.
@@ -2554,11 +2542,6 @@ data TcTypeApplicationKinds = TcTypeApplicationKinds
   }
   deriving (Eq, Show, Read)
 
-typeApplicationKinds :: TcKinds -> TcKindEnv -> TyCon -> [TcType] -> Maybe TcType -> Either String TcTypeApplicationKinds
-typeApplicationKinds kinds kindEnv = typeApplicationKindsWith kinds (`Map.lookup` kindEnv)
-
--- | 'typeApplicationKinds' with a function that gives the kind scheme of
--- a type constructor.
 typeApplicationKindsWith :: TcKinds -> KindLookup -> TyCon -> [TcType] -> Maybe TcType -> Either String TcTypeApplicationKinds
 typeApplicationKindsWith kinds lookupKind tyCon arguments expectedKind = do
   scheme <- maybe (Left ("missing kind scheme for type constructor: " <> T.unpack (tyConName tyCon))) Right (lookupKind (tyConKey tyCon))
@@ -2580,7 +2563,7 @@ typeApplicationKindsWith kinds lookupKind tyCon arguments expectedKind = do
     argumentKinds (KFun argument result) = argument : argumentKinds result
     argumentKinds _ = []
     -- An earlier argument can leave a kind variable of its own constructor
-    -- undetermined (see 'argumentKindVariables'). A later argument can
+    -- undetermined (see 'argumentKindVariablesWith'). A later argument can
     -- determine it, and the substitution then uses what it determines.
     --
     -- A visible dependent binder takes the argument itself, also when the

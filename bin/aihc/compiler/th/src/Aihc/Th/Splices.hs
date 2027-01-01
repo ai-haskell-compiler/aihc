@@ -59,16 +59,16 @@ import Aihc.Resolve (ModuleSource, OperatorFixity, SourceLocation (..), spanLoca
 import Aihc.Resolve.Types (GlobalName, PackageId, ResolutionNamespace (..), knownSourceSpan)
 import Aihc.Tc.Interface (TcInterface)
 import Aihc.Th.Quote (quoteAlias, qualifiedImport, quoteImports)
-import Aihc.Th.Walk (gmapM, gmapQ)
+import Aihc.Th.Scope (ScopeWalk (..), walkScope)
+import Aihc.Th.Walk (gmapM)
 import Aihc.Th.Wire (Tree)
 import Control.Applicative ((<|>))
-import Control.Monad (foldM)
 import Control.Monad.Trans.State.Strict (State, evalState, execState, get, modify', put, runState, state)
 import Data.Char (isAlphaNum, toLower)
 import Data.Data (Data)
 import Data.Functor.Identity (runIdentity)
 import Data.Map.Strict (Map)
-import Data.Maybe (isJust, isNothing, maybeToList)
+import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Monoid (Any (..))
 import Data.Set (Set)
 import Data.Set qualified as Set
@@ -102,6 +102,9 @@ data SpliceRequest = SpliceRequest
     -- | The name and the version of each package that the module can
     -- import, apart from its own package.
     spliceRequestDependencies :: ![(Text, [Int])],
+    -- | Each Cabal mixin of the package of the module: the package that it
+    -- changes, and its text.
+    spliceRequestMixins :: ![(Text, Text)],
     -- | The version and the flags of each package below the module in the
     -- plan of its build, as plan constraints. The builds of the splices
     -- use the same packages as the build of the module.
@@ -776,16 +779,23 @@ spliceNameLookup topLevel modu =
 -- the variables that the patterns, the local declarations, and the
 -- statements around the splice bind. GHC gives these variables to
 -- @lookupValueName@, as the quasi-quoter of neat-interpolation needs for
--- @f x = [text|$x|]@.
---
--- The walk does not know the fields that a record wildcard @{..}@ binds,
--- and an @mdo@ block is in scope only below each statement.
+-- @f x = [text|$x|]@. See 'walkScope'.
 firstSpliceLocals :: Module -> Set Text
 firstSpliceLocals modu =
-  case execState (localsWalk Set.empty marked) Nothing of
-    Just found -> found
-    Nothing -> Set.empty
+  fromMaybe Set.empty (execState (walkScope walk Set.empty marked) Nothing)
   where
+    walk = ScopeWalk {walkBind = Set.union . Set.fromList, walkNode = found}
+    found :: forall value. (Data value) => Set Text -> value -> Maybe (State (Maybe (Set Text)) value)
+    found scope value
+      | isMark value = Just (value <$ modify' (<|> Just scope))
+      | otherwise = Nothing
+    isMark :: forall value. (Data value) => value -> Bool
+    isMark value
+      | Just Refl <- eqT @value @Expr, ETHSplice body <- value = body == firstSpliceMark
+      | Just Refl <- eqT @value @Pattern, PSplice body <- value = body == firstSpliceMark
+      | Just Refl <- eqT @value @Type, TSplice body <- value = body == firstSpliceMark
+      | Just Refl <- eqT @value @Decl, DeclSplice body <- value = body == firstSpliceMark
+      | otherwise = False
     -- Only the first splice gets the mark. The walk then needs no order of
     -- its own.
     marked = evalState (traverseSplices expression typeSplice patternSplice declaration modu) False
@@ -803,195 +813,3 @@ firstSpliceLocals modu =
 -- a valid name of the source.
 firstSpliceMark :: Expr
 firstSpliceMark = EVar (mkName Nothing NameVarId "aihc first splice")
-
--- | Walk a syntax tree with the local variables in scope, and keep the
--- variables at the marked splice.
-localsWalk :: forall value. (Data value) => Set Text -> value -> State (Maybe (Set Text)) ()
-localsWalk scope value
-  | Just Refl <- eqT @value @Expr = localsExpr scope value
-  | Just Refl <- eqT @value @Pattern = localsPattern scope value
-  | Just Refl <- eqT @value @Type = localsType scope value
-  | Just Refl <- eqT @value @Decl = localsDecl scope value
-  | Just Refl <- eqT @value @(Rhs Expr) = localsRhs scope value
-  | Just Refl <- eqT @value @(CaseAlt Expr) = localsCaseAlt scope value
-  | Just Refl <- eqT @value @LambdaCaseAlt = localsLambdaCaseAlt scope value
-  | Just Refl <- eqT @value @(GuardedRhs Expr) = localsGuardedRhs scope value
-  | otherwise = sequence_ (gmapQ (localsWalk scope) value)
-
-localsFound :: Set Text -> State (Maybe (Set Text)) ()
-localsFound scope = modify' (<|> Just scope)
-
-localsExpr :: Set Text -> Expr -> State (Maybe (Set Text)) ()
-localsExpr scope expr =
-  case expr of
-    ETHSplice body | body == firstSpliceMark -> localsFound scope
-    ELambdaPats patterns body -> do
-      mapM_ (localsPattern scope) patterns
-      localsWalk (bindNames (concatMap patternBinders patterns) scope) body
-    ELetDecls decls body -> do
-      let scope' = bindNames (declBinders decls) scope
-      mapM_ (localsDecl scope') decls
-      localsExpr scope' body
-    EDo statements _ -> () <$ localsStatements scope statements
-    EListComp body statements -> do
-      scope' <- localsCompStatements scope statements
-      localsExpr scope' body
-    EListCompParallel body branches -> do
-      scopes <- mapM (localsCompStatements scope) branches
-      localsExpr (Set.unions (scope : scopes)) body
-    EProc pat command -> do
-      localsPattern scope pat
-      localsWalk (bindNames (patternBinders pat) scope) command
-    _ -> sequence_ (gmapQ (localsWalk scope) expr)
-
-localsPattern :: Set Text -> Pattern -> State (Maybe (Set Text)) ()
-localsPattern scope pat =
-  case pat of
-    PSplice body | body == firstSpliceMark -> localsFound scope
-    _ -> sequence_ (gmapQ (localsWalk scope) pat)
-
-localsType :: Set Text -> Type -> State (Maybe (Set Text)) ()
-localsType scope ty =
-  case ty of
-    TSplice body | body == firstSpliceMark -> localsFound scope
-    _ -> sequence_ (gmapQ (localsWalk scope) ty)
-
-localsDecl :: Set Text -> Decl -> State (Maybe (Set Text)) ()
-localsDecl scope decl =
-  case decl of
-    DeclSplice body | body == firstSpliceMark -> localsFound scope
-    DeclValue (FunctionBind _ matches) -> mapM_ localsMatch matches
-    DeclValue (PatternBind _ pat rhs) -> do
-      localsPattern scope pat
-      localsRhs scope rhs
-    _ -> sequence_ (gmapQ (localsWalk scope) decl)
-  where
-    localsMatch match = do
-      mapM_ (localsPattern scope) (matchPats match)
-      localsRhs (bindNames (concatMap patternBinders (matchPats match)) scope) (matchRhs match)
-
--- | A @where@ clause is in scope in the guards and in the bodies.
-localsRhs :: Set Text -> Rhs Expr -> State (Maybe (Set Text)) ()
-localsRhs scope rhs =
-  case rhs of
-    UnguardedRhs _ body decls -> do
-      let scope' = whereScope decls
-      mapM_ (mapM_ (localsDecl scope')) decls
-      localsExpr scope' body
-    GuardedRhss _ guarded decls -> do
-      let scope' = whereScope decls
-      mapM_ (mapM_ (localsDecl scope')) decls
-      mapM_ (localsGuardedRhs scope') guarded
-  where
-    whereScope decls = bindNames (concatMap declBinders (maybeToList decls)) scope
-
-localsCaseAlt :: Set Text -> CaseAlt Expr -> State (Maybe (Set Text)) ()
-localsCaseAlt scope alternative = do
-  localsPattern scope (caseAltPattern alternative)
-  localsRhs (bindNames (patternBinders (caseAltPattern alternative)) scope) (caseAltRhs alternative)
-
-localsLambdaCaseAlt :: Set Text -> LambdaCaseAlt -> State (Maybe (Set Text)) ()
-localsLambdaCaseAlt scope alternative = do
-  mapM_ (localsPattern scope) (lambdaCaseAltPats alternative)
-  localsRhs (bindNames (concatMap patternBinders (lambdaCaseAltPats alternative)) scope) (lambdaCaseAltRhs alternative)
-
--- | Each guard is in scope in the guards after it and in the body.
-localsGuardedRhs :: Set Text -> GuardedRhs Expr -> State (Maybe (Set Text)) ()
-localsGuardedRhs scope guarded = do
-  scope' <- foldM guard scope (guardedRhsGuards guarded)
-  localsExpr scope' (guardedRhsBody guarded)
-  where
-    guard current qualifier =
-      case qualifier of
-        GuardSourceSpan _ inner -> guard current inner
-        GuardExpr condition -> current <$ localsExpr current condition
-        GuardPat pat source -> do
-          localsExpr current source
-          localsPattern current pat
-          pure (bindNames (patternBinders pat) current)
-        GuardLet decls -> do
-          let current' = bindNames (declBinders decls) current
-          mapM_ (localsDecl current') decls
-          pure current'
-
--- | Each statement is in scope in the statements after it. A @rec@ block
--- is in scope in all of its statements.
-localsStatements :: Set Text -> [DoStmt Expr] -> State (Maybe (Set Text)) (Set Text)
-localsStatements = foldM statement
-  where
-    statement current stmt =
-      case stmt of
-        DoSourceSpan _ inner -> statement current inner
-        DoBind pat source -> do
-          localsExpr current source
-          localsPattern current pat
-          pure (bindNames (patternBinders pat) current)
-        DoLetDecls decls -> do
-          let current' = bindNames (declBinders decls) current
-          mapM_ (localsDecl current') decls
-          pure current'
-        DoExpr body -> current <$ localsExpr current body
-        DoRecStmt statements -> do
-          let current' = bindNames (concatMap statementBinders statements) current
-          _ <- localsStatements current' statements
-          pure current'
-    statementBinders stmt =
-      case stmt of
-        DoSourceSpan _ inner -> statementBinders inner
-        DoBind pat _ -> patternBinders pat
-        DoLetDecls decls -> declBinders decls
-        DoExpr _ -> []
-        DoRecStmt statements -> concatMap statementBinders statements
-
-localsCompStatements :: Set Text -> [CompStmt] -> State (Maybe (Set Text)) (Set Text)
-localsCompStatements = foldM statement
-  where
-    statement current stmt =
-      case stmt of
-        CompSourceSpan _ inner -> statement current inner
-        CompGen pat source -> do
-          localsExpr current source
-          localsPattern current pat
-          pure (bindNames (patternBinders pat) current)
-        CompLetDecls decls -> do
-          let current' = bindNames (declBinders decls) current
-          mapM_ (localsDecl current') decls
-          pure current'
-        _ -> current <$ sequence_ (gmapQ (localsWalk current) stmt)
-
-bindNames :: [Text] -> Set Text -> Set Text
-bindNames names scope = Set.union (Set.fromList names) scope
-
--- | The variables that a pattern binds. A view pattern binds the variables
--- of its pattern, and not of its expression.
-patternBinders :: Pattern -> [Text]
-patternBinders pat =
-  case pat of
-    PSourceSpan _ inner -> patternBinders inner
-    PVar name -> [unqualifiedNameText name]
-    PAs name inner -> unqualifiedNameText name : patternBinders inner
-    PNPlusK name _ -> [unqualifiedNameText name]
-    PView _ inner -> patternBinders inner
-    PTuple _ items -> concatMap patternBinders items
-    PUnboxedSum _ _ inner -> patternBinders inner
-    PList items -> concatMap patternBinders items
-    PCon _ _ items -> concatMap patternBinders items
-    PBuiltinCon _ _ items -> concatMap patternBinders items
-    PInfix left _ right -> patternBinders left <> patternBinders right
-    PStrict inner -> patternBinders inner
-    PIrrefutable inner -> patternBinders inner
-    PParen inner -> patternBinders inner
-    PRecord _ fields _ -> concatMap (patternBinders . recordFieldValue) fields
-    PTypeSig inner _ -> patternBinders inner
-    _ -> []
-
--- | The variables that a group of local declarations binds.
-declBinders :: [Decl] -> [Text]
-declBinders = concatMap binders
-  where
-    binders decl =
-      case decl of
-        DeclSourceSpan _ inner -> binders inner
-        DeclValue (FunctionBind name _) -> [unqualifiedNameText name]
-        DeclValue (PatternBind _ pat _) -> patternBinders pat
-        _ -> []

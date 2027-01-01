@@ -409,8 +409,6 @@ continuationShape = go 0 Set.empty Set.empty
                 ExForeignCall _ _ arguments -> go (count + 1) used bound (arguments <> rest)
                 _ -> go (count + 1) used bound rest
 
--- | A binder that a let evaluates before its body: one whose type is not
--- lifted.
 -- | A binder whose type is known to be unlifted: a let of such a binder
 -- evaluates its right-hand side before its body. A binder whose
 -- representation is not known, such as one of a type variable, is not
@@ -461,8 +459,7 @@ liftedCoercionOperand :: Expr -> Maybe Expr
 liftedCoercionOperand expr =
   case expr of
     ExForeignCall call [sourceRep, targetRep, _, _] [operand]
-      | foreignCallConvention call == Prim,
-        nameText (foreignCallName call) == "unsafeCoerce#",
+      | calledPrimitive call == Just "unsafeCoerce#",
         isManifestLifted sourceRep,
         isManifestLifted targetRep ->
           Just operand

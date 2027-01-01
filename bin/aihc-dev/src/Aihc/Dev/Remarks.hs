@@ -8,8 +8,6 @@
 module Aihc.Dev.Remarks
   ( RemarkQuery (..),
     readRemarks,
-    readRemarkFile,
-    nameMatches,
     recordAbout,
     queryRecords,
     renderSummary,

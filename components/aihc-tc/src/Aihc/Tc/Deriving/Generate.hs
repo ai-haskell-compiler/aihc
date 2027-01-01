@@ -84,11 +84,10 @@ import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 
--- | The instance declarations for every deriving plan of a module. A plan
--- whose context is unresolved has already reported its error; a plan for a
--- strategy or class the generator does not support reports a warning and
+-- | The instance declarations of the selected deriving plans of a module. A
+-- plan whose context is unresolved has already reported its error; a plan for
+-- a strategy or class the generator does not support reports a warning and
 -- produces no instance.
--- | The instance declarations of the selected deriving plans of a module.
 generateDerivedInstances :: (TcDerivingPlan -> Bool) -> TcModuleIdentity -> Module -> TcM [Decl]
 generateDerivedInstances selected origin modu = do
   references <- getDerivingReferences
@@ -1795,10 +1794,6 @@ fieldFunction gen visit function inner =
 
 -- * Newtype
 
--- | Each class method at the newtype, wrapped and unwrapped around the
--- method at the representation type. A method whose type mentions the
--- class parameter somewhere the wrapper cannot reach keeps its default,
--- or is reported when it has none.
 -- | Forward associated equations to the representation type.
 associatedItems :: Gen -> TcType -> TcM (Maybe [InstanceDeclItem])
 associatedItems gen representation = do

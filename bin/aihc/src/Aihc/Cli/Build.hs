@@ -25,7 +25,6 @@ module Aihc.Cli.Build
     buildWith,
     buildWithConfig,
     buildWithCaches,
-    runBuild,
     runBuildWith,
     BuiltProgram (..),
     buildTestSuites,
@@ -90,10 +89,7 @@ import System.FilePath (dropExtension, takeFileName, (<.>), (</>))
 import System.IO (hPutStrLn, stderr, stdout)
 
 -- | Build with the progress on stderr, and name each output on stdout.
-runBuild :: BuildOptions -> IO ()
-runBuild = runBuildWith id
-
--- | 'runBuild' with a change to the compile config that the options give.
+-- The first argument changes the compile config that the options give.
 runBuildWith :: (ModuleCompileConfig -> ModuleCompileConfig) -> BuildOptions -> IO ()
 runBuildWith adjust options = do
   when (buildNoPie options) $

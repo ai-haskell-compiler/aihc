@@ -312,14 +312,7 @@ defaultSchemeKinds onBody scheme@(Scheme inferred specified predicates body) = d
       value' `seq` pure $! (value' : rest')
 
 defaultPredKinds :: Pred -> TcM Pred
-defaultPredKinds predicate =
-  case predicate of
-    ClassPredApp className classKindArguments args -> ClassPredApp className <$> mapM defaultKindArgument classKindArguments <*> mapM defaultTypeKinds args
-    EqPred left right -> EqPred <$> defaultTypeKinds left <*> defaultTypeKinds right
-    IParamPred name payload -> IParamPred name <$> defaultTypeKinds payload
-    IrredPred constraint -> IrredPred <$> defaultTypeKinds constraint
-    QuantifiedPred variables antecedents consequent ->
-      QuantifiedPred <$> mapM defaultTyVarKinds variables <*> mapM defaultPredKinds antecedents <*> defaultPredKinds consequent
+defaultPredKinds = traversePredParts defaultTyVarKinds defaultKindArgument defaultTypeKinds
 
 defaultTyVarKinds :: TyVarId -> TcM TyVarId
 defaultTyVarKinds tv = do

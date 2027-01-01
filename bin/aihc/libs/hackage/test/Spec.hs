@@ -1,19 +1,23 @@
+{-# LANGUAGE OverloadedStrings #-}
+
 module Main (main) where
 
-import Aihc.Cabal (Package, cabalVersion, parseHookedBuildInfo, parseValue)
+import Aihc.Cabal (ModuleRenaming (..), Package, cabalVersion, parseHookedBuildInfo, parseValue)
 import Aihc.Cpp qualified as Cpp
 import Aihc.Hackage.Cabal qualified as HC
 import Aihc.Hackage.Cpp (builtinCppMacros, cabalMacrosHeader, cppMacrosFromOptions, injectSyntheticCppMacros)
 import Aihc.Hackage.Headers (HeaderTarget (..), compilerHeaderTexts)
+import Aihc.Hackage.Mixin (PackageView (..), applyMixins, combineMixins)
 import Aihc.Hackage.Package (Arch (..), OS (..), archName, buildArch, buildOS, mkFlagName, mkPackageName, osName, parsePackageDescription)
 import Aihc.Hackage.Release (GhcRelease (..), emulatedGhc, showVersionBranch)
-import Aihc.Hackage.Preprocessor (SourceFilter (..), literateFilter, sourceFilter)
+import Aihc.Hackage.Preprocessor (SourceFilter (..), literateFilter, sourceFilter, usesCompilerPlugin)
 import Aihc.Hackage.Unlit (LayoutChecks (..), LiterateProblem (..), layoutChecksOption, unlit)
 import Control.Exception (try)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BSC
 import Data.List (isInfixOf, isSuffixOf, sort)
 import Data.Map.Strict qualified as Map
+import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Hedgehog (Property, property, success)
@@ -52,6 +56,9 @@ main =
       testCase "reads the code blocks of a Markdown source" test_unlitMarkdown,
       testCase "reports errors in literate markup" test_unlitProblems,
       testCase "reads the source filter of the OPTIONS_GHC pragmas of a module" test_readsSourceFilter,
+      testCase "finds the use of a compiler plugin" test_findsCompilerPlugin,
+      testCase "combines the mixins of the library components" test_combinesMixins,
+      testCase "applies mixins to the modules of the dependencies" test_appliesMixins,
       testCase "adds the pkg-config flags of pkgconfig-depends" test_pkgconfigDepends,
       testCase "defines the platform macros of the target for Haskell CPP" test_platformCppMacros,
       testProperty "Hedgehog options" prop_dummy
@@ -463,7 +470,7 @@ test_configureBuildInfo = do
   hooked <- case parseValue (parseHookedBuildInfo (BSC.pack "cc-options: -DHOOKED\ncpp-options: -DHOOKED_HS\ninclude-dirs: generated\n")) of
     Right parsed -> pure parsed
     Left errs -> assertFailure ("failed to parse test buildinfo: " <> show errs)
-  let file = HC.FileInfo "/pkg/src/Demo.hs" "src/Demo.hs" [] ["-DFROM_CABAL"] ["/pkg/include"] Nothing [T.pack "base"] [] Nothing Nothing Nothing CheckLayout Nothing Nothing
+  let file = HC.FileInfo "/pkg/src/Demo.hs" "src/Demo.hs" [] ["-DFROM_CABAL"] ["/pkg/include"] Nothing [T.pack "base"] [] Nothing Nothing Nothing CheckLayout Nothing Nothing Nothing
   cInfo <- expectRight (HC.collectLibraryCCompileInfoFor buildOS buildArch gpd "/pkg")
   (files, cInfo') <- expectRight (HC.applyHookedBuildInfo (cabalVersion gpd) "/build" hooked [HC.prependIncludeDirs ["/build/include"] file] cInfo)
   assertEqual "cpp options" [["-DFROM_CABAL", "-DHOOKED_HS"]] (map HC.fileInfoCppOptions files)
@@ -482,7 +489,7 @@ test_pkgconfigDepends = do
   gpd <- parseTestCabal pkgconfigDependsCabal
   cInfo <- expectRight (HC.collectLibraryCCompileInfoFor buildOS buildArch gpd "/pkg")
   assertEqual "pkg-config packages" ["libusb-1.0", "zlib"] (HC.cCompilePkgconfigDepends cInfo)
-  let file = HC.FileInfo "/pkg/src/Demo.hs" "src/Demo.hs" [] [] ["/pkg/include"] Nothing [T.pack "base"] [] Nothing Nothing Nothing CheckLayout Nothing Nothing
+  let file = HC.FileInfo "/pkg/src/Demo.hs" "src/Demo.hs" [] [] ["/pkg/include"] Nothing [T.pack "base"] [] Nothing Nothing Nothing CheckLayout Nothing Nothing Nothing
       (files, cInfo') =
         HC.applyPkgConfigFlags
           ["-I/usr/include/libusb-1.0", "-DUSB"]
@@ -620,6 +627,43 @@ configureCabal =
 
 -- A module selects a source filter with @-F@ and @-pgmF@ in the pragmas
 -- above its header, as the main module of an hspec test suite does.
+test_findsCompilerPlugin :: Assertion
+test_findsCompilerPlugin = do
+  let uses options = usesCompilerPlugin options . T.pack
+  assertEqual "the two forms of a pragma" [True, True] [uses [] "{-# LANGUAGE CPP #-}\n{-# OPTIONS_GHC -O -fplugin=A.B #-}\n", uses [] "{-# OPTIONS_GHC -fplugin A.B #-}\nmodule M where\n"]
+  assertEqual "the options of the component" True (uses ["-Wall", "-fplugin", "A"] "module M where\n")
+  -- Packages about plugins write such pragmas in comments and strings.
+  assertEqual "no plugin" [False, False, False] [uses [] "{- {-# OPTIONS_GHC -fplugin=A #-} -}\nmodule M where\n", uses [] "module M where\nx = \"{-# OPTIONS_GHC -fplugin=A #-}\"\n", uses ["-fplugin-opt=A:b"] "module M where\n"]
+
+test_combinesMixins :: Assertion
+test_combinesMixins = do
+  let mixinsOf components =
+        either (assertFailure . show) (pure . combineMixins id . HC.collectLibraryMixinsIn (HC.buildContextFor buildOS buildArch)) $
+          parsePackageDescription (TE.encodeUtf8 (T.unlines (["cabal-version: 3.4", "name: p", "version: 1"] <> components)))
+      library = ["library", "  build-depends: a, b, p:sub", "  mixins: a hiding (Prelude), b:c (M as N)"]
+  mixinsOf (library <> ["library sub", "  build-depends: b"])
+    >>= assertEqual "a mixin of a sub-library keeps the other modules" [("a", HidingRenaming ["Prelude"]), ("b", DefaultRenaming), ("b", ModuleRenaming [("M", "N")])]
+  mixinsOf (library <> ["library sub", "  build-depends: a"])
+    >>= assertEqual "a component without the mixin sees all modules" [("a", HidingRenaming ["Prelude"]), ("b", DefaultRenaming), ("b", ModuleRenaming [("M", "N")]), ("a", DefaultRenaming)]
+
+test_appliesMixins :: Assertion
+test_appliesMixins = do
+  let view name modules = PackageView name (name <> "-1") modules
+      base = view "base" ["Control.Monad", "Data.List", "Prelude"] Map.empty
+      other = view "other" ["OtherPrelude", "Shared"] (Map.fromList [("Shared", ("below-1", "Original"))])
+      applied implicit mixins = [(viewModules result, Map.toList (viewReexports result)) | result <- applyMixins (Set.fromList implicit) mixins [base, other]]
+      hidePrelude = ("base", HidingRenaming ["Prelude"])
+      otherPrelude = ("other", ModuleRenaming [("OtherPrelude", "Prelude"), ("Shared", "New")])
+  assertEqual
+    "a module that hides, and new names"
+    [(["Control.Monad", "Data.List"], []), (["New", "Prelude"], [("New", ("below-1", "Original")), ("Prelude", ("other-1", "OtherPrelude"))])]
+    (applied [] [hidePrelude, otherPrelude])
+  -- The desugared syntax needs these modules without an import.
+  assertEqual
+    "an implicit module stays, unless a new name replaces it"
+    [["Data.List", "Control.Monad"], ["Prelude"]]
+    (map fst (applied ["Control.Monad", "Prelude"] [("base", ModuleRenaming [("Data.List", "Data.List")]), ("other", ModuleRenaming [("OtherPrelude", "Prelude")])]))
+
 test_readsSourceFilter :: Assertion
 test_readsSourceFilter = do
   assertEqual

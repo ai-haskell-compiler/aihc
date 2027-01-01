@@ -22,7 +22,7 @@ import Aihc.Tc.Deriving.Context (constraintTypeDictBinder)
 import Aihc.Tc.Env (AssociatedTypeInfo (..), ClassInfo (..))
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Evidence (EvTerm (..), EvVar)
-import Aihc.Tc.Generate.Decl.Common (associatedDefaultAxiomName, checkInstanceHeadTypes, instanceDeclTypeFamilyInsts, lookupInstanceDictName, makeInstanceTyVarEnv, missingTypeInfo, predType, resolveInstanceTyVars, sourceTypeFamilyAxiomNames, typeFamilyInstName, valueDeclBinderNames, zonkPred)
+import Aihc.Tc.Generate.Decl.Common (associatedDefaultAxiomName, checkInstanceHeadTypes, instanceDeclTypeFamilyInsts, lookupInstanceDictName, makeInstanceTyVarEnv, missingTypeInfo, predType, resolveInstanceTyVars, sourceTypeFamilyAxiomNames, typeFamilyInstName, valueDeclBinderNames, zonkPredWithDefaultKinds)
 import Aihc.Tc.Kind (instanceHeadArguments, surfaceContextToPreds, tcTypeKind, unifyKinds, zonkKind)
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad
@@ -76,7 +76,7 @@ annotateInstanceDeclWithPlan origin derived coercedPlan instanceDecl =
       -- @type Arity (ty :: k) = Arity' k@ in servant. The meta is solved,
       -- but the kind defaults do not zonk a type, thus the context is
       -- zonked first.
-      context <- mapM (defaultPredKinds <=< zonkPred) rawContext
+      context <- mapM (defaultPredKinds <=< zonkPredWithDefaultKinds) rawContext
       kinds <- getKinds
       classInfo <- lookupClassNamed className
       info <- maybe (missingTypeInfo ("class " <> T.unpack classNameText)) pure classInfo
@@ -269,15 +269,6 @@ classMethodFromInfo info index (methodName, scheme) =
           tcClassMethodIndex = index
         }
 
--- | Discharge the context of the default signature that an instance takes
--- for a method it leaves out.
---
--- The predicates are solved one at a time, but they are one set: an
--- equality among them can name a type family whose injectivity annotation
--- determines a variable that the dictionary predicates mention. Improving
--- the equalities first gives the dictionaries that variable; without it
--- @f@ in @(RandomGen f, FrozenGen f m, g ~ MutableGen f m)@ would stay a
--- meta variable that no predicate on its own can solve.
 -- | Solve the constraints of a default signature at an instance.
 --
 -- A constraint can be stuck only until a different constraint solves a
@@ -290,6 +281,12 @@ classMethodFromInfo info index (methodName, scheme) =
 -- it from a given: in @(Sat s0, State s0 m)@ with the given @State s m@
 -- and @m -> s@, the dependency gives @s0 := s@. Thus each round first
 -- improves the pending constraints against the givens.
+--
+-- The equalities come first. One of them can name a type family whose
+-- injectivity annotation gives a variable that the dictionary predicates
+-- mention. Without this step, @f@ in @(RandomGen f, FrozenGen f m, g ~
+-- MutableGen f m)@ would stay a meta variable that no predicate on its own
+-- can solve.
 solveInstanceDefaultSignature :: Text -> [Pred] -> [Pred] -> TcM [EvTerm]
 solveInstanceDefaultSignature className givens predicates = do
   _ <- improveInjectivity givens [predicate | predicate@EqPred {} <- predicates]
@@ -299,9 +296,9 @@ solveInstanceDefaultSignature className givens predicates = do
     go solved pending = do
       improvable <- mapM (newWanted (InstOrigin className) Nothing . snd) pending
       _ <- improveFunDeps givens improvable
-      before <- mapM (zonkPred . snd) pending
+      before <- mapM (zonkPredWithDefaultKinds . snd) pending
       attempts <- mapM (\(index, predicate) -> (index,predicate,) <$> attemptInstanceConstraint className givens predicate) pending
-      after <- mapM (zonkPred . snd) pending
+      after <- mapM (zonkPredWithDefaultKinds . snd) pending
       let newlySolved = Map.fromList [(index, term) | (index, _, Right term) <- attempts]
           stuck = [(index, predicate, failure) | (index, predicate, Left failure) <- attempts]
           solved' = Map.union solved newlySolved

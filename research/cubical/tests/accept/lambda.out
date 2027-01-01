@@ -1,0 +1,4 @@
+cons (suc (suc zero)) (cons (suc (suc (suc (suc zero)))) nil)
+cons (suc (suc zero)) (cons (suc (suc (suc (suc zero)))) nil)
+cons (suc (suc zero)) (cons (suc (suc (suc (suc zero)))) nil)
+cons (suc (suc zero)) (cons (suc (suc (suc (suc zero)))) nil)

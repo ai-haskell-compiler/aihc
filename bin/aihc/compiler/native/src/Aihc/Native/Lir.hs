@@ -7,6 +7,7 @@
 -- instructions.
 module Aihc.Native.Lir
   ( BranchTest (..),
+    CArgumentLocation (..),
     Ctx (..),
     Fused (..),
     Fusion (..),
@@ -19,6 +20,7 @@ module Aihc.Native.Lir
     ObjectState (..),
     SlotEffect (..),
     Source (..),
+    cArgumentLayoutWith,
     cTailCallFrame,
     cTailNeedsCall,
     calleeSignature,
@@ -266,12 +268,10 @@ data NativeBackend statement register error = NativeBackend
     -- the operand to shift, and the count.
     nbShiftedAdd :: Maybe (Int -> Bool, register -> register -> register -> Int -> [statement]),
     -- | Select a load from a base plus an index that is shifted left by a
-    -- constant. The first function tells if the backend has the form for a
-    -- type and a count. The second gives the instructions from the type,
-    -- the destination, the base, the index, and the count.
-    -- | A load from a base plus an index shifted left by a count plus a
-    -- constant displacement, when the backend accepts the type, the count,
-    -- and the displacement.
+    -- count plus a constant displacement. The first function tells if the
+    -- backend has the form for the type, the count, and the displacement.
+    -- The second gives the instructions from the type, the destination, the
+    -- base, the index, the count, and the displacement.
     nbIndexedLoad :: Maybe (Type -> Int -> Integer -> Bool, Type -> register -> register -> register -> Int -> Integer -> [statement]),
     -- | Keep the carry of an addition, or the borrow of a subtraction, in the
     -- flags until the next instruction adds it to a value. The first
@@ -1829,6 +1829,35 @@ parallelMove backend = concatMap emit . orderMoves locationOf SourceLocation (Lo
           case literalBits ty literal >>= nbStoreSlotImmediate backend offset of
             Just statement -> [statement]
             Nothing -> nbLiteralInto backend ty (nbSlotMoveScratch backend) literal <> [nbStoreSlot backend (nbSlotMoveScratch backend) offset]
+
+-- | The place of a C argument: a general register, the number of a float
+-- register, or the offset in the stack area of the arguments.
+data CArgumentLocation register
+  = CGeneral register
+  | CFloat Int
+  | CStack Int
+
+-- | The index, the type and the place of each scalar argument of a C call, and
+-- the bytes of the stack area. The first argument gives the bytes that a stack
+-- argument of a type uses, which are also its alignment. The second argument
+-- gives the general registers for arguments. Integer and float arguments use
+-- independent counters, and the first eight float arguments use registers.
+cArgumentLayoutWith :: (Type -> Int) -> [register] -> [Type] -> ([(Int, Type, CArgumentLocation register)], Int)
+cArgumentLayoutWith stackBytes = go 0 0 0
+  where
+    go _ _ offset _ [] = ([], roundUp 16 offset)
+    go index floating offset registers (ty : rest)
+      | isFloatType ty, floating < 8 = next (CFloat floating) (floating + 1) offset registers
+      | not (isFloatType ty), register : registers' <- registers = next (CGeneral register) floating offset registers'
+      | otherwise =
+          let size = stackBytes ty
+              start = roundUp size offset
+           in next (CStack start) floating (start + size) registers
+      where
+        next location floating' offset' registers' =
+          let (locations, bytes) = go (index + 1) floating' offset' registers' rest
+           in ((index, ty, location) : locations, bytes)
+    roundUp alignment bytes = ((bytes + alignment - 1) `div` alignment) * alignment
 
 displaceSource :: Int -> MoveSource register -> MoveSource register
 displaceSource displacement source =

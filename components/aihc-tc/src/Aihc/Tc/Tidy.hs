@@ -16,6 +16,7 @@ where
 import Aihc.Tc.Constraint (EqProvenance (..), TypeTrace (..))
 import Aihc.Tc.Error
 import Aihc.Tc.Types
+import Data.Containers.ListUtils (nubOrd)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
@@ -87,21 +88,13 @@ mkTidyEnv :: TcKinds -> [TcType] -> [Pred] -> TidyEnv
 mkTidyEnv kinds types predicates =
   Map.fromList (zip metas (zipWith displayVariable freshNames metas))
   where
-    metas = orderedNub (concatMap typeMetas types ++ concatMap predMetas predicates)
+    metas = nubOrd (concatMap typeMetas types ++ concatMap predMetas predicates)
     usedNames = Set.fromList (concatMap typeNames types ++ concatMap predNames predicates)
     freshNames = filter (`Set.notMember` usedNames) [T.pack ('t' : show n) | n <- [0 :: Int ..]]
     -- A display variable stands for an unsolved meta, whose kind the
     -- diagnostic does not show. It still needs one, so give it the kind of
     -- an ordinary type.
     displayVariable name unique = mkTyVarId name unique (typeKind kinds)
-
-orderedNub :: [Unique] -> [Unique]
-orderedNub = go Set.empty
-  where
-    go _ [] = []
-    go seen (unique : rest)
-      | Set.member unique seen = go seen rest
-      | otherwise = unique : go (Set.insert unique seen) rest
 
 typeNames :: TcType -> [Text]
 typeNames ty =
@@ -134,11 +127,4 @@ tidyTypeWith env ty =
     TcAppTy function argument -> TcAppTy (tidyTypeWith env function) (tidyTypeWith env argument)
 
 tidyPredWith :: TidyEnv -> Pred -> Pred
-tidyPredWith env predicate =
-  case predicate of
-    ClassPredApp tyCon classKindArguments args -> ClassPredApp tyCon (map (tidyTypeWith env) classKindArguments) (map (tidyTypeWith env) args)
-    EqPred left right -> EqPred (tidyTypeWith env left) (tidyTypeWith env right)
-    IParamPred name payload -> IParamPred name (tidyTypeWith env payload)
-    IrredPred constraint -> IrredPred (tidyTypeWith env constraint)
-    QuantifiedPred variables antecedents consequent ->
-      QuantifiedPred variables (map (tidyPredWith env) antecedents) (tidyPredWith env consequent)
+tidyPredWith env = mapPredTypes (tidyTypeWith env)

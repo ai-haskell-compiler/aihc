@@ -47,7 +47,6 @@ module Aihc.Tc.Env
     -- * Instance info
     InstanceInfo (..),
     instanceInfoKey,
-    instanceClassTyCon,
     instanceIsForClass,
 
     -- * Instance environment
@@ -603,7 +602,8 @@ classInfoKey :: ClassInfo -> GlobalName
 classInfoKey = tyConKey . ciTyCon
 
 -- | Information about a class instance.
--- | The dictionary type, the type variables, the context, and the head
+--
+-- The dictionary type, the type variables, the context, and the head
 -- are lazy on purpose, as the kind scheme of 'TyConInfo' is: the instance
 -- environment reads the class of every instance at the start, and a
 -- consumer that reads type facts on demand decodes the rest on a lookup.
@@ -641,10 +641,6 @@ type InstanceKey = (TcModuleIdentity, Text)
 
 instanceInfoKey :: InstanceInfo -> InstanceKey
 instanceInfoKey instanceInfo = (iiDictOrigin instanceInfo, iiDictName instanceInfo)
-
--- | The exact class type constructor of an instance.
-instanceClassTyCon :: InstanceInfo -> TyCon
-instanceClassTyCon = iiClass
 
 -- | Whether an instance belongs to the class with the given type constructor.
 instanceIsForClass :: TyCon -> InstanceInfo -> Bool

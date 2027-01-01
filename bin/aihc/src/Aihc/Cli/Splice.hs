@@ -75,6 +75,7 @@ import Aihc.Cli.TypeArtifact (TypeArtifact (..))
 import Aihc.Doc.Table (DocNamespace (..), ModuleDocs (..), lookupArgDoc, lookupDeclDoc, lookupInstanceDocWith)
 import Aihc.Hackage.Package (PackageName, Version, mkPackageName, versionFromList)
 import Aihc.Native (NativeTarget (..), OptimizationLevel (..), hostNativeTarget, nativeTargetStoreDirectory, targetRunsOnHost)
+import Aihc.PackagePlan (canonicalPackageName)
 import Aihc.PackagePlan.Source (bootFilePath)
 import Aihc.Resolve (OperatorFixity)
 import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace (..), decodeExactText)
@@ -595,6 +596,9 @@ buildNativeImage caches reporter settings target request directory adjust = do
   loaderSource <- nativeLoaderPath
   let guest = directory </> "guest"
       dependencies = spliceRequestDependencies request
+      used = ["base", "template-haskell"]
+      canonical = canonicalPackageName . mkPackageName . T.unpack
+      linked = [name | (name, _) <- dependencies, canonical name `notElem` map canonical used]
   createDirectoryIfMissing True guest
   BS.readFile mainSource >>= writeChangedFile (guest </> "Main.hs")
   BS.readFile loaderSource >>= writeChangedFile (guest </> "aihc_native_loader.c")
@@ -611,7 +615,11 @@ buildNativeImage caches reporter settings target request directory adjust = do
       "  build-depends:"
     ]
       <> ["    " <> T.unpack name <> " ==" <> renderVersion version <> "," | (name, version) <- dependencies]
-      <> ["    " <> T.unpack name <> "," | name <- ["base", "template-haskell"], name `notElem` map fst dependencies]
+      <> ["    " <> T.unpack name <> "," | name <- used, name `notElem` map fst dependencies]
+      -- The program only links the other packages. A package can have a
+      -- module with the name of a module of base, such as Prelude.
+      <> ["  mixins:" | not (null linked)]
+      <> ["    " <> T.unpack name <> " ()," | name <- linked]
   images <-
     buildWithCaches
       caches
@@ -732,64 +740,47 @@ packageDirectories storeRoot staged root = do
         then readPackageManifest path >>= either (\message -> ioError (userError ("Invalid package manifest " <> path <> ": " <> message))) (pure . Just)
         else pure Nothing
 
--- | Give the facts of a name from the type artifact of its module. The
--- reifier reads each artifact one time.
+-- | Give the facts of a name from the type artifact of its module.
 newReifier :: Map PackageId FilePath -> IO (FactsAnswer -> GlobalName -> IO (Either Text Tree))
 newReifier packages = do
-  artifacts <- newIORef Map.empty
-  let artifactOf directory home = do
-        cached <- Map.lookup (directory, home) <$> readIORef artifacts
-        case cached of
-          Just artifact -> pure artifact
-          Nothing -> do
-            let path = directory </> moduleNameDirectory home </> "type.cbor"
-            exists <- doesFileExist path
-            -- A splice can reify a private value, so the reifier also reads
-            -- the private facts.
-            artifact <-
-              if exists
-                then do
-                  public <- typeArtifactInterface <$> readTypeArtifactFile path
-                  private <- typeArtifactInterface <$> readPrivateTypeArtifactFile directory home
-                  pure (Just (mergeTcInterfaces TrustMergedFacts [public, private]))
-                else pure Nothing
-            atomicModifyIORef' artifacts (\known -> (Map.insert (directory, home) artifact known, ()))
-            pure artifact
-  pure $ \answer global ->
-    case Map.lookup (globalNamePackage global) packages of
-      Nothing -> pure (Left ("The splice cannot use the package " <> packageIdText (globalNamePackage global) <> " of " <> globalNameText global <> "."))
-      Just directory -> do
-        artifact <- artifactOf directory (globalNameModule global)
-        pure $ case artifact of
-          Nothing -> Left ("The package " <> packageIdText (globalNamePackage global) <> " has no type facts of the module " <> globalNameModule global <> ".")
-          Just found -> answer found global
+  artifactOf <- newArtifactReader "type" packages $ \directory home path -> do
+    -- A splice can reify a private value, so the reifier also reads the
+    -- private facts.
+    public <- typeArtifactInterface <$> readTypeArtifactFile path
+    private <- typeArtifactInterface <$> readPrivateTypeArtifactFile directory home
+    pure (mergeTcInterfaces TrustMergedFacts [public, private])
+  pure $ \answer global -> (>>= (`answer` global)) <$> artifactOf global
 
 -- | Give the fixity of a name from the resolve artifact of its module.
--- The reader reads each artifact one time.
 newFixityReader :: Map PackageId FilePath -> IO (GlobalName -> IO (Either Text (Maybe OperatorFixity)))
 newFixityReader packages = do
+  artifactOf <- newArtifactReader "resolve" packages $ \_ _ path ->
+    either (\message -> ioError (userError ("Invalid resolve artifact " <> path <> ": " <> message))) pure . decodeResolveArtifact =<< BS.readFile path
+  pure $ \global -> fmap (\found -> exportedFixity (resolveArtifactExports found) global) <$> artifactOf global
+
+-- | Give the artifact of one kind for the module of a name. The kind is the
+-- name of the file without its extension. The action reads the file from the
+-- directory of the package, the module name, and the path. The reader reads
+-- each artifact one time.
+newArtifactReader :: Text -> Map PackageId FilePath -> (FilePath -> Text -> FilePath -> IO artifact) -> IO (GlobalName -> IO (Either Text artifact))
+newArtifactReader kind packages readArtifact = do
   artifacts <- newIORef Map.empty
   let artifactOf directory home = do
         cached <- Map.lookup (directory, home) <$> readIORef artifacts
         case cached of
           Just artifact -> pure artifact
           Nothing -> do
-            let path = directory </> moduleNameDirectory home </> "resolve.cbor"
+            let path = directory </> moduleNameDirectory home </> T.unpack kind <.> "cbor"
             exists <- doesFileExist path
-            artifact <-
-              if exists
-                then either (\message -> ioError (userError ("Invalid resolve artifact " <> path <> ": " <> message))) (pure . Just) . decodeResolveArtifact =<< BS.readFile path
-                else pure Nothing
+            artifact <- if exists then Just <$> readArtifact directory home path else pure Nothing
             atomicModifyIORef' artifacts (\known -> (Map.insert (directory, home) artifact known, ()))
             pure artifact
   pure $ \global ->
     case Map.lookup (globalNamePackage global) packages of
       Nothing -> pure (Left ("The splice cannot use the package " <> packageIdText (globalNamePackage global) <> " of " <> globalNameText global <> "."))
-      Just directory -> do
-        artifact <- artifactOf directory (globalNameModule global)
-        pure $ case artifact of
-          Nothing -> Left ("The package " <> packageIdText (globalNamePackage global) <> " has no resolve facts of the module " <> globalNameModule global <> ".")
-          Just found -> Right (exportedFixity (resolveArtifactExports found) global)
+      Just directory ->
+        maybe (Left ("The package " <> packageIdText (globalNamePackage global) <> " has no " <> kind <> " facts of the module " <> globalNameModule global <> ".")) Right
+          <$> artifactOf directory (globalNameModule global)
 
 -- | Build the image of a request and give its path. A package of the
 -- image that the user trusts runs its splices as native code.
@@ -899,6 +890,8 @@ splicePackageDescription engine request =
       ]
         <> ["    " <> T.unpack name <> " ==" <> renderVersion version <> "," | (name, version) <- spliceRequestDependencies request]
         <> ["    template-haskell," | "template-haskell" `notElem` map fst (spliceRequestDependencies request)]
+        <> ["  mixins:" | not (null mixins)]
+        <> ["    " <> T.unpack mixin <> "," | mixin <- mixins]
         <> ["  default-extensions:" | not (null extensions)]
         <> ["    " <> extension | extension <- extensions]
         <> ["  default-language: " <> language | Just language <- [spliceRequestLanguage request]]
@@ -911,8 +904,7 @@ splicePackageDescription engine request =
         <> executable
     )
   where
-    -- The executable of a native engine. It depends on the packages of the
-    -- library, so its main module can use the Prelude.
+    -- The executable of a native engine.
     executable =
       case engine of
         WasmEngine -> []
@@ -928,6 +920,7 @@ splicePackageDescription engine request =
             <> ["    " <> T.unpack name <> " ==" <> renderVersion version <> "," | (name, version) <- spliceRequestDependencies request]
             <> ["    template-haskell," | "template-haskell" `notElem` map fst (spliceRequestDependencies request)]
     extensions = spliceRequestExtensions request
+    mixins = [mixin | (package, mixin) <- spliceRequestMixins request, package `elem` map fst (spliceRequestDependencies request)]
     ownModules = spliceRequestOwnModules request
     -- The settings of the files of the module and of the copied modules.
     files = mapMaybe (\(_, path) -> Map.lookup path (spliceRequestPackageFiles request)) ownModules
@@ -954,16 +947,18 @@ nativeGuestName = "aihc-splice-guest"
 
 -- | The main module of the executable of a native engine. It gives the
 -- closure of each splice to "Aihc.TH.NativeEngine", in the order of the
--- splices, so the index of a closure is the index of its splice.
+-- splices, so the index of a closure is the index of its splice. The
+-- packages of the module can have no Prelude or more than one, thus the
+-- main module does not import it.
 nativeGuestText :: SpliceRequest -> Text
 nativeGuestText request =
   T.unlines
-    ( [ "module Main (main) where",
+    ( [ "{-# LANGUAGE NoImplicitPrelude #-}",
+        "module Main (main) where",
         "",
         "import qualified " <> spliceModuleName,
         "import qualified Aihc.TH.NativeEngine",
         "",
-        "main :: IO ()",
         "main =",
         "  Aihc.TH.NativeEngine.serveSplices"
       ]

@@ -6,6 +6,8 @@ module Cubical.Code
     Argument,
     Method (..),
     Result (..),
+    pairNode,
+    withErased,
     runCode,
   )
 where
@@ -39,6 +41,10 @@ data Code
   | -- | A program never evaluates this code, because its type has no value.
     Unreachable
 
+-- | The name of a pair in a 'Fold'. The library for univalent code uses it.
+pairNode :: Name
+pairNode = "$pair"
+
 -- | An argument of a function or of a constructor. An erased argument has no code.
 type Argument = Maybe Code
 
@@ -52,6 +58,33 @@ data Result
   | -- | The position of the argument. The argument is a function of arguments
     -- with these modes, and the function gives a value of the data type.
     ResultOf Int [Mode]
+
+-- | Add the erased arguments to code that has only the run-time arguments of the
+-- constructors. An erased argument is not a variable, thus the numbers of the
+-- variables stay correct.
+withErased :: (Name -> [Mode]) -> Code -> Code
+withErased modesOf = go
+  where
+    go code =
+      case code of
+        Function mode name body -> Function mode name (go body)
+        Apply function argument -> Apply (go function) (go <$> argument)
+        Make name arguments -> Make name (add (modesOf name) (map (fmap go) arguments))
+        Fold methods value -> Fold [Method name results (under (modesOf name) (go body)) | Method name results body <- methods] (go value)
+        Both left right -> Both (go left) (go right)
+        FirstPart pair -> FirstPart (go pair)
+        SecondPart pair -> SecondPart (go pair)
+        _ -> code
+    add modes arguments =
+      case (modes, arguments) of
+        (Erased : rest, _) -> Nothing : add rest arguments
+        (Run : rest, argument : others) -> argument : add rest others
+        _ -> arguments
+    under modes body =
+      case (modes, body) of
+        (Erased : rest, _) -> Function Erased "_" (under rest body)
+        (Run : rest, Function mode name inner) -> Function mode name (under rest inner)
+        _ -> body
 
 data Value
   = Closure (Maybe Value -> Value)
@@ -89,6 +122,8 @@ runCode program = display False . evaluate []
         Made name arguments
           | Just (_, results, body) <- find (\(found, _, _) -> found == name) methods ->
               foldl apply body (arguments <> map (resultFor methods arguments) results)
+        Couple left right -> fold methods (Made pairNode [Just left, Just right])
+        Made name _ -> stop ("there is no method for " <> name)
         _ -> stop "the value to examine has no constructor"
     resultFor methods arguments result =
       case result of

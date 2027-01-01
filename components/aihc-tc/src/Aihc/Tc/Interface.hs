@@ -59,7 +59,6 @@ module Aihc.Tc.Interface
     factEnvDataType,
     factEnvClass,
     factEnvPatSyn,
-    factEnvForeignImport,
     factEnvTyCons,
     factEnvDataTypes,
     factEnvClasses,
@@ -556,9 +555,6 @@ factEnvClass key = lookupFact tcInterfaceClassMap (Just (globalNameOrigin key)) 
 
 factEnvPatSyn :: Entity -> FactEnv -> Maybe PatSynInfo
 factEnvPatSyn key = lookupFact tcInterfacePatSynMap (entityOrigin key) key
-
-factEnvForeignImport :: Entity -> FactEnv -> Maybe TcForeignImportInfo
-factEnvForeignImport key = lookupFact tcInterfaceForeignImportMap (entityOrigin key) key
 
 -- | Each fact of one table: the extra facts first, then each module.
 -- A fact can be in the extra facts and in a module.

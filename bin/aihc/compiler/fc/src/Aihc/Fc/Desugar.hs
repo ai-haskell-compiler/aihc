@@ -10,7 +10,6 @@ module Aihc.Fc.Desugar
     factIndex,
     DesugarConfig (..),
     RuntimeErrorFunctions (..),
-    noRuntimeErrorFunctions,
     withBuiltinRuntimeErrors,
     withIgnoredAsserts,
     moduleDesugarConfig,

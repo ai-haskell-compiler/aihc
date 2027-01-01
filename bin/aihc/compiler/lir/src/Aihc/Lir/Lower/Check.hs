@@ -29,6 +29,7 @@ import Aihc.Lir.Lower.Transfer (continueTagged, continueTransfer)
 import Aihc.Lir.Lower.Info (nodePayloadShift)
 import Aihc.Lir.Syntax
 import Control.Monad (forM, unless)
+import Data.Containers.ListUtils (nubOrdOn)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust, isNothing)
 import Data.Set qualified as Set
@@ -188,14 +189,10 @@ enterThunkChecks env entersAll object continuation tests fallback = do
 
 -- | The info tables of the tags that a case tests, with the labels.
 objectTagSymbols :: LowerEnv -> [(GrinNodeTag, Label)] -> [(Symbol, Label)]
-objectTagSymbols env tests = [(symbol, label) | (infos, label) <- distinct Set.empty tables, symbol <- infos]
+objectTagSymbols env tests = [(symbol, label) | (infos, label) <- nubOrdOn (take 1 . fst) tables, symbol <- infos]
   where
-    tables = [(infos, label) | (tag, label) <- tests, infos@(_ : _) <- [tagInfos tag]]
     -- The merge of functions can give one tag to two alternatives.
-    distinct _ [] = []
-    distinct seen (entry@(infos, _) : rest)
-      | Set.member (take 1 infos) seen = distinct seen rest
-      | otherwise = entry : distinct (Set.insert (take 1 infos) seen) rest
+    tables = [(infos, label) | (tag, label) <- tests, infos@(_ : _) <- [tagInfos tag]]
     tagInfos tag =
       case tag of
         GrinThunk name -> Map.findWithDefault [] (name, Nothing) (envTagInfos env)

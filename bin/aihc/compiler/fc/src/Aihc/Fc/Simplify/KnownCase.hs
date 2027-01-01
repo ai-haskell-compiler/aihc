@@ -510,7 +510,7 @@ knownConstructor env expr = do
       pure found
     unfold body args = do
       copy <- freshenExpr body
-      pure (peel [] copy args)
+      pure (constructorForm copy args)
     -- A top-level value shares its fields that are not cheap. Each such
     -- field becomes 'expensiveField' before the copy, so the copy does
     -- not hold the field, and no alternative takes it.
@@ -546,24 +546,30 @@ knownConstructor env expr = do
                     guard (isLiftedType scope ty)
                     Just expensiveField
           rebuildSpine headExpr <$> traverse (traverse field) conArgs
-    peel binds body args =
+    constructorForm body args =
+      case applyLambdas body args of
+        (binds, ExCast inner coercion, []) -> do
+          (binds', con, types, fields, innerCasts) <- constructorForm inner []
+          Just (binds <> binds', con, types, fields, innerCasts <> [coercion])
+        (binds, inner, [])
+          | (ExVar con, conArgs) <- collectSpine inner,
+            isConstructorName con ->
+              Just (binds, con, lefts conArgs, rights conArgs, [])
+        _ -> Nothing
+
+-- | Apply the leading lambdas of an expression to arguments. A trivial
+-- argument replaces its binder, and a let binds each other argument. The
+-- result has the lets, the body, and the arguments that no lambda takes.
+applyLambdas :: Expr -> [Either Type Expr] -> ([Bind], Expr, [Either Type Expr])
+applyLambdas = go []
+  where
+    go binds body args =
       case (body, args) of
-        (ExTyLam binder inner, Left ty : rest) -> peel binds (substTypeExpr (Map.singleton (binderName binder) ty) inner) rest
+        (ExTyLam binder inner, Left ty : rest) -> go binds (substTypeExpr (Map.singleton (binderName binder) ty) inner) rest
         (ExLam binder inner, Right argument : rest)
-          | isTrivial argument -> peel binds (substExpr (Map.singleton (binderName binder) argument) inner) rest
-          | otherwise -> peel (Bind binder argument : binds) inner rest
-        (ExLam {}, []) -> Nothing
-        (ExTyLam {}, []) -> Nothing
-        (ExCast inner coercion, []) -> do
-          (binds', con, types, fields, innerCasts) <- peel binds inner []
-          Just (binds', con, types, fields, innerCasts <> [coercion])
-        _ ->
-          case collectSpine body of
-            (ExVar con, conArgs)
-              | isConstructorName con,
-                null args ->
-                  Just (reverse binds, con, lefts conArgs, rights conArgs, [])
-            _ -> Nothing
+          | isTrivial argument -> go binds (substExpr (Map.singleton (binderName binder) argument) inner) rest
+          | otherwise -> go (Bind binder argument : binds) inner rest
+        _ -> (reverse binds, body, args)
 
 -- | The field of a known newtype dictionary under the cast by the axiom of
 -- its class. This is 'knownConstructor' for the dictionary of a class with
@@ -581,9 +587,12 @@ knownNewtypeDictionary env expr coercion =
           case known name args of
             Just (body, callArgs) -> do
               copy <- freshenExpr body
-              case peel [] copy callArgs of
-                Just (binds, dictionary)
-                  | cheap (any isRight callArgs) dictionary -> do
+              case applyLambdas copy callArgs of
+                -- The copy keeps the cast of the body, and the cast of the
+                -- selection cancels it.
+                (binds, dictionary@(ExCast field (CoSym (CoAxiom bodyAxiom _))), [])
+                  | "$ax$Dict$" `T.isPrefixOf` nameText bodyAxiom,
+                    cheap (any isRight callArgs) field -> do
                       modify' (\st -> st {ssKnownUsed = ssKnownUsed st + 1})
                       pure (Just (foldr ExLet (ExCast dictionary coercion) binds))
                 _ -> pure Nothing
@@ -599,20 +608,7 @@ knownNewtypeDictionary env expr coercion =
         Just body <- knownTop env function =
           Just (body, callArgs)
       | otherwise = Nothing
-    -- The copy keeps the cast of the body, and the cast of the selection
-    -- cancels it.
-    peel binds body args =
-      case (body, args) of
-        (ExTyLam binder inner, Left ty : rest) -> peel binds (substTypeExpr (Map.singleton (binderName binder) ty) inner) rest
-        (ExLam binder inner, Right argument : rest)
-          | isTrivial argument -> peel binds (substExpr (Map.singleton (binderName binder) argument) inner) rest
-          | otherwise -> peel (Bind binder argument : binds) inner rest
-        (ExCast _ (CoSym (CoAxiom axiom _)), [])
-          | "$ax$Dict$" `T.isPrefixOf` nameText axiom -> Just (reverse binds, body)
-        _ -> Nothing
-    cheap call (ExCast field _) =
-      isCheapValue (spArity (spFixed env)) field || (call && isTopLevelCall field)
-    cheap _ _ = False
+    cheap call field = isCheapValue (spArity (spFixed env)) field || (call && isTopLevelCall field)
 
 -- | A call of a top-level function whose arguments are cheap values, such
 -- as a method worker applied to a dictionary.

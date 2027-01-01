@@ -226,10 +226,6 @@ desugarOverloadedInteger annotation resolution value = do
       integer <- desugarIntegerLiteral value
       pure (ExApp fromIntegerExpression integer)
 
--- | An overloaded fractional literal applies fromRational to a Rational.
---
--- The Rational is the ratio of the numerator and the denominator of the
--- literal. Both are Integer literals.
 -- | An overloaded string literal applies fromString to a String.
 --
 -- The argument type is the String of the method, so the literal is the
@@ -240,6 +236,8 @@ desugarOverloadedString annotation resolution value = do
   string <- desugarStringCharacters value
   pure (ExApp fromStringExpression string)
 
+-- | A Rational is the ratio of the numerator and the denominator of the
+-- literal. Both are Integer literals.
 desugarRationalLiteral :: Rational -> ValueM Expr
 desugarRationalLiteral value = do
   constructor <- primitiveName "GHC.Prim.Real" ":%" SortDataConstructor

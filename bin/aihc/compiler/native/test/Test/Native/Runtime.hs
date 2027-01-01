@@ -952,11 +952,6 @@ localWeakSource =
       "}"
     ]
 
--- | A minor collection copies the young value of an old mutable variable
--- into gen1, as it copies other survivors. The variable stays in the
--- remembered set. The defect was promotion by reference: the value went to
--- gen2, and only a gen2 cycle freed it after the next store. A network of
--- reactive-banana in old variables thus grew until a gen2 cycle.
 -- | A tick waits, and the roots of a replay heap check name no frame. Then
 -- the thread cannot stop, and the runtime gives zero. The replay helper
 -- then calls the function again, and the function makes its reservation
@@ -984,6 +979,11 @@ replayTickSource =
       "}"
     ]
 
+-- | A minor collection copies the young value of an old mutable variable
+-- into gen1, as it copies other survivors. The variable stays in the
+-- remembered set. The defect was promotion by reference: the value went to
+-- gen2, and only a gen2 cycle freed it after the next store. A network of
+-- reactive-banana in old variables thus grew until a gen2 cycle.
 mutableAgingSource :: String
 mutableAgingSource =
   unlines

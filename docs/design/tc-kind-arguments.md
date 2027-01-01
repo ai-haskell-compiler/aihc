@@ -39,7 +39,7 @@ Places that drop kind arguments:
 
 Functions that calculate kind arguments again:
 
-- `Types.typeApplicationKinds`: matches the scheme against the argument kinds and an optional expected kind.
+- `Types.typeApplicationKindsWith`: matches the scheme against the argument kinds and an optional expected kind.
 - `Finalize.recordKindArguments`, `recordKindArgumentsIn`, `recordPredKindArguments`,
   `openResultKindScheme`, `typeHasOpenResultKind`:
   they write `TcKindedTyCon` spines back for open result kinds, from the reduct or the place of the type.
@@ -70,7 +70,7 @@ The kinds list is full for each poly-kinded constructor, also for type families.
 - Family reduction: equations get kind patterns. Matching binds kind variables directly. `bareKindArguments` goes.
 - Instance matching: match the kinds lists. Two instances that differ only in kind get distinct heads.
 - Interfaces: `TypeArtifact.putType`/`getType` change. Bump `packageArtifactFormatVersion` (now `aihc-artifacts-57`).
-- FC: `convertTyConApplication` reads the kinds. `invisibleKindArgs` and `typeApplicationKinds` leave FC.
+- FC: `convertTyConApplication` reads the kinds. `invisibleKindArgs` and `typeApplicationKindsWith` leave FC.
 - Each site that builds `TcTyCon` from nothing (deriving, wired-in types, Template Haskell reify) must supply kinds.
   Some sites do not have them and need fresh metas, thus a monad.
 - Allocation: one more pointer field on each `TcTyCon` node (3 to 4 words).
@@ -159,7 +159,7 @@ Workarounds that each step can remove:
 | 5 | `canonicalApplications` (bare forms), `reflexiveWitness`, the bare rules in `unifyKindsAt` and `matchOne`, `bareKindArguments` in `Solve/Family.hs` |
 | 6 | `recordKindArguments`, `recordKindArgumentsIn`, `recordPredKindArguments`, `openResultKindScheme` (moves to the flag), `typeHasOpenResultKind`, the reduct scope check of #3173, the `Any` rule in `kindVarToType` |
 
-`typeApplicationKinds` stays. FC still uses it for applications whose kinds the visible arguments give.
+`typeApplicationKindsWith` stays. FC still uses it for applications whose kinds the visible arguments give.
 
 ## 5. Risks and required fixtures
 

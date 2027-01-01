@@ -22,7 +22,7 @@ import Aihc.Lir.Lower.Object (beginSafepoint, callRuntime, capabilityOperand, cu
 import Aihc.Lir.Lower.Transfer (compileCpsPrimitive, continueTagged, continueTransfer, resumeTransfer)
 import Aihc.Lir.Lower.Info (isFrameNode, nodeInfoSymbol, nodePayloadShift, nodePointerTag, programFrameWord, useSrt)
 import Aihc.Lir.Lower.Instrument (countFuzzEdge)
-import Aihc.Lir.Lower.Allocate (allocateNode, endReplay, escapeCollectWhen, initializeFields, nodeRegion, pushedFrameWords, reserveHeap, reserveStack)
+import Aihc.Lir.Lower.Allocate (allocateNode, emitHeapRoom, endReplay, escapeCollectWhen, initializeFields, nodeRegion, pushedFrameWords, reserveHeap, reserveStack)
 import Aihc.Lir.Lower.Foreign (protectedForeignCall)
 import Aihc.Lir.Lower.Primitive (bindVars, compilePrimitive, inlineAllocationWords)
 import Aihc.Lir.Lower.Check (alternativesObject, bindCaseAlternative, checkThunkFields, enterThunkChecks, evalWith, headerMatches, objectTagChecks, pointerTagChecks)
@@ -30,6 +30,7 @@ import Aihc.Lir.Lower.Force (compileCpsUpdate, compileForceDispatch, compileForc
 import Aihc.Lir.Syntax
 import Control.Monad (forM, forM_, unless, when, zipWithM)
 import Control.Monad.Trans.State.Strict (modify')
+import Data.Containers.ListUtils (nubOrdOn)
 import Data.Foldable (for_)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust, isNothing)
@@ -476,11 +477,7 @@ compileBinding ctx env vars expression =
           -- the compare of the room.
           GrinLitValue (GrinLitInt _ 0) -> do
             heapLimit <- loadHeapLimit context
-            nextWord <- emitValue "heap_word" I64 (PtrToInt (contextHeap context))
-            limitWord <- emitValue "heap_end_word" I64 (PtrToInt heapLimit)
-            below <- emitValue "heap_below_limit" I1 (Compare LeU I64 (typedOperand nextWord) (typedOperand limitWord))
-            room <- emitValue "heap_room" I64 (Binary Sub I64 (typedOperand limitWord) (typedOperand nextWord))
-            roomWords <- emitValue "heap_room_words" I64 (Binary ShrU I64 (typedOperand room) (OperandLiteral (LitInt 3)))
+            (below, roomWords) <- emitHeapRoom context heapLimit
             -- With 'moduleHeapEras', the object has one more word, its
             -- era word. The runtime path adds it itself.
             eras <- eraWords
@@ -646,7 +643,7 @@ compileCase ctx env scrutinee binder alternatives = do
           _ -> failWith (LowerUnsupportedExpression "constructor case on an unboxed value")
       if null cases
         then terminate (Jump (Target fallback []))
-        else terminate (Switch I64 wordValue (firstCases cases) (Just (Target fallback [])))
+        else terminate (Switch I64 wordValue (nubOrdOn switchCaseValue cases) (Just (Target fallback [])))
   forM_ targets $ \(alternative, label) -> branchWith $ do
     beginBlock label []
     countFuzzEdge (ctxEnv ctx) (ctxFunctionName ctx)
@@ -680,9 +677,3 @@ compileCase ctx env scrutinee binder alternatives = do
           unless (null rest) $ do
             beginBlock next []
             pointerChecks identity rest fallback
-    firstCases = go Set.empty
-      where
-        go _ [] = []
-        go seen (switchCase : rest)
-          | switchCaseValue switchCase `Set.member` seen = go seen rest
-          | otherwise = switchCase : go (Set.insert (switchCaseValue switchCase) seen) rest

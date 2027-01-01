@@ -1,0 +1,33 @@
+-- Univalent code cannot use an erased value.
+univalent def variable (erased x : Bool) : Bool := not x
+univalent def castLine (erased p : Bool = Bool) (x : Bool) : Bool := cast Bool Bool p x
+erased def hidden : Bool = Bool := notPath
+univalent def definition : Bool := cast Bool Bool hidden true
+
+-- In a data type with a run-time parameter, `coe` uses the boundary of each
+-- constructor of paths. Thus the boundary cannot use an erased argument.
+data Point (A : U 0) : U 0 := point (a : A) | segment (erased a : A) <i> [i=0. point a; i=1. point a]
+univalent def moved : Point Bool := coe 0 1 (i. Point (notPath i)) (point true)
+
+-- In a data type with a constructor of paths, a composition is a value. For this
+-- value, `elim` needs the type of its result.
+data Circle : U 0 := base | around <i> [i=0. base; i=1. base]
+erased def Secret : U 0 := Bool
+univalent def motive (c : Circle) : Secret := elim c return (_. Secret) { base. true; around i. true }
+
+-- A usual definition has no univalent form if univalent code cannot use its
+-- parts. The reasons name each definition.
+def usualPoint : Point Bool := coe 0 1 (_. Point Bool) (point true)
+univalent def usePoint : Point Bool := usualPoint
+
+-- Usual code can use a univalent value only if the two types of code have the
+-- same values of its type.
+univalent def line : Bool = Bool := notPath
+def useLine : Bool := cast Bool Bool line true
+univalent def family (b : Bool) : U 0 := Bool
+def useFamily (b : Bool) : U 0 := family b
+univalent def second (f : (Bool -> Bool) -> Bool) : Bool := f not
+run second (\f. f true)
+data Function : U 0 := function (f : Bool -> Bool)
+univalent def inData : Function := function not
+run elim inData return (x. Bool) { function f. f true }

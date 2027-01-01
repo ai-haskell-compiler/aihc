@@ -726,14 +726,11 @@ constructedSum known candidate = do
         (ExVar name, spine)
           | name == con,
             field : _ <- drop index (rights spine) ->
-              case constructorArguments lets fieldCon (length fieldFields) field of
-                Just values -> and (zipWith safeField fieldFields values)
-                Nothing -> False
+              buildsProduct env lets fieldCon fieldFields field
         -- A constructor under a cast does not show its field.
         _ -> case castedSpine leaf of
           (ExVar name, _) -> name /= con
           _ -> True
-    safeField ty value = isLiftedType env ty || isTrivial value || isJust (safePrimitiveCall env value)
     env = candidateEnv candidate
 
 -- | A function with a result of a type with more than one constructor.
@@ -1358,7 +1355,8 @@ splitFunction takesApart types self declaredType workerName demands function =
                   [ do
                       (con, arguments, fields) <- productConstructor env ty
                       guard (withinStrictLimit env con fields)
-                      guard (nestedTails env self unboxedNames joins tupleCon size position con fields inner)
+                      let component = tupleComponent tupleCon size position
+                      guard (nestedTails env self unboxedNames joins component con fields inner)
                       fieldReps <- traverse (repOf env) fields
                       -- A lazy field of the product is returned as its
                       -- fields too, when each tail builds it. See
@@ -1367,7 +1365,7 @@ splitFunction takesApart types self declaredType workerName demands function =
                             (fieldCon, fieldArguments, fieldFields) <- productConstructor env fieldType
                             guard (not (null fieldFields))
                             guard (withinStrictLimit env fieldCon fieldFields)
-                            guard (nestedFieldTails env self joins tupleCon size position con (length fields) index fieldCon fieldFields inner)
+                            guard (nestedFieldTails env self joins component con (length fields) index fieldCon fieldFields inner)
                             fieldFieldReps <- traverse (repOf env) fieldFields
                             pure (Shape fieldCon fieldArguments [FieldShape fieldFieldType rep Nothing | (fieldFieldType, rep) <- zip fieldFields fieldFieldReps])
                       pure (Shape con arguments [FieldShape fieldType rep (nestedField index fieldType) | (index, fieldType, rep) <- zip3 [0 ..] fields fieldReps])
@@ -1526,41 +1524,11 @@ splitFunction takesApart types self declaredType workerName demands function =
         ResultProduct con arguments fields returned -> \body -> returnProduct result con arguments fields returned returnedRep (tailJoins body) body
         ResultNested tupleCon _ components returnedCon returnedArguments returnedType -> \body -> returnNested tupleCon components returnedCon returnedArguments returnedType returnedRep (tailJoins body) body
         ResultSum alternatives sumArguments returnedType -> \body -> returnSum result alternatives sumArguments returnedType returnedRep (tailJoins body) body
-    returnSum result alternatives sumArguments returnedType returnedRep joins = go
+    -- The tails of an expression of the worker, each changed by the given
+    -- function. A call that the predicate keeps and a call of a join point
+    -- return the fields already.
+    returnTails keepsCall returnedType returnedRep joins returnTail = go
       where
-        go expr =
-          case expr of
-            _
-              | (ExVar head', _) <- collectSpine expr,
-                head' == workerName || Set.member head' joins ->
-                  pure expr
-            ExAbsurd scrutinee _ -> pure (ExAbsurd scrutinee returnedType)
-            ExCase scrutinee binder (NE.toList -> branches) -> caseFromList scrutinee binder returnedType <$> traverse (\branch -> (\rhs -> branch {altRhs = rhs}) <$> go (altRhs branch)) branches
-            ExLet bind body
-              | Just joined <- joinWith go returnedRep returnedType joins bind -> ExLet <$> joined <*> go body
-            ExLet bind body -> ExLet bind <$> go body
-            ExRec binds body -> ExRec binds <$> go body
-            _
-              | (ExVar head', spine) <- collectSpine expr,
-                found : _ <- [alternative | alternative@(SumAlternative _ (Shape con _ _) _) <- alternatives, con == head'] ->
-                  alternativeValue found (rights spine)
-              | otherwise -> do
-                  caseBinder <- (`Binder` result) <$> fresh "result"
-                  caseFromList expr (Just caseBinder) returnedType <$> traverse takeAlternative alternatives
-        takeAlternative alternative@(SumAlternative _ (Shape con _ fields) _) = do
-          binders <- traverse (\(FieldShape ty _ _) -> (`Binder` ty) <$> fresh "field") fields
-          Alt (AltData con) [] binders <$> alternativeValue alternative (map (ExVar . binderName) binders)
-        alternativeValue (SumAlternative sumCon (Shape _ _ fields) payload) values = do
-          (wrap, flat) <- takeFields returnedType fields values
-          pure . wrap . construct sumCon sumArguments $ case (payload, flat) of
-            (PayloadTuple tupleCon arguments, _) -> [construct tupleCon arguments flat]
-            (PayloadField _, _) -> flat
-    returnProduct result con arguments fields returned returnedRep joins = go
-      where
-        returnedType = case (returned, fields) of
-          (ReturnTuple _ ty, _) -> ty
-          (ReturnField, (ty, _) : _) -> ty
-          (ReturnField, []) -> result
         go expr =
           case expr of
             ExAbsurd scrutinee _ -> pure (ExAbsurd scrutinee returnedType)
@@ -1572,47 +1540,57 @@ splitFunction takesApart types self declaredType workerName demands function =
             ExRec binds body -> ExRec binds <$> go body
             _
               | (ExVar head', _) <- collectSpine expr,
-                Set.member head' joins ->
+                keepsCall head' || Set.member head' joins ->
                   pure expr
-              | (ExVar head', spine) <- collectSpine expr,
-                head' == con,
-                length (rights spine) == length fields ->
-                  pure (returnedValue con arguments fields returned (rights spine))
-              | otherwise -> do
-                  binders <- traverse (\(ty, _) -> (`Binder` ty) <$> fresh "field") fields
-                  caseBinder <- (`Binder` result) <$> fresh "result"
-                  pure (caseFromList expr (Just caseBinder) returnedType [Alt (AltData con) [] binders (returnedValue con arguments fields returned (map (ExVar . binderName) binders))])
+              | otherwise -> returnTail expr
+    returnSum result alternatives sumArguments returnedType returnedRep joins = returnTails (== workerName) returnedType returnedRep joins returnTail
+      where
+        returnTail expr
+          | (ExVar head', spine) <- collectSpine expr,
+            found : _ <- [alternative | alternative@(SumAlternative _ (Shape con _ _) _) <- alternatives, con == head'] =
+              alternativeValue found (rights spine)
+          | otherwise = do
+              caseBinder <- (`Binder` result) <$> fresh "result"
+              caseFromList expr (Just caseBinder) returnedType <$> traverse takeAlternative alternatives
+        takeAlternative alternative@(SumAlternative _ (Shape con _ fields) _) = do
+          binders <- traverse (\(FieldShape ty _ _) -> (`Binder` ty) <$> fresh "field") fields
+          Alt (AltData con) [] binders <$> alternativeValue alternative (map (ExVar . binderName) binders)
+        alternativeValue (SumAlternative sumCon (Shape _ _ fields) payload) values = do
+          (wrap, flat) <- takeFields returnedType fields values
+          pure . wrap . construct sumCon sumArguments $ case (payload, flat) of
+            (PayloadTuple tupleCon arguments, _) -> [construct tupleCon arguments flat]
+            (PayloadField _, _) -> flat
+    returnProduct result con arguments fields returned returnedRep joins = returnTails (const False) returnedType returnedRep joins returnTail
+      where
+        returnedType = case (returned, fields) of
+          (ReturnTuple _ ty, _) -> ty
+          (ReturnField, (ty, _) : _) -> ty
+          (ReturnField, []) -> result
+        returnTail expr
+          | (ExVar head', spine) <- collectSpine expr,
+            head' == con,
+            length (rights spine) == length fields =
+              pure (returnedValue con arguments fields returned (rights spine))
+          | otherwise = do
+              binders <- traverse (\(ty, _) -> (`Binder` ty) <$> fresh "field") fields
+              caseBinder <- (`Binder` result) <$> fresh "result"
+              pure (caseFromList expr (Just caseBinder) returnedType [Alt (AltData con) [] binders (returnedValue con arguments fields returned (map (ExVar . binderName) binders))])
     -- Each tail of the worker returns the larger tuple. A tail that is the
     -- tuple gives its components, with the fields of each product in place
     -- of the product: the arguments of the constructor, or the binders of
     -- a case on an evaluated value. Another tail, such as a recursive
     -- call, is taken apart by a case.
-    returnNested tupleCon components returnedCon returnedArguments returnedType returnedRep joins = go
+    returnNested tupleCon components returnedCon returnedArguments returnedType returnedRep joins = returnTails (== workerName) returnedType returnedRep joins returnTail
       where
-        go expr =
-          case expr of
-            _
-              | (ExVar head', _) <- collectSpine expr,
-                head' == workerName ->
-                  pure expr
-            ExAbsurd scrutinee _ -> pure (ExAbsurd scrutinee returnedType)
-            ExCase scrutinee binder (NE.toList -> alternatives) -> caseFromList scrutinee binder returnedType <$> traverse (\alternative -> (\rhs -> alternative {altRhs = rhs}) <$> go (altRhs alternative)) alternatives
-            ExLet bind body
-              | Just joined <- joinWith go returnedRep returnedType joins bind -> ExLet <$> joined <*> go body
-            ExLet bind body -> ExLet bind <$> go body
-            ExRec binds body -> ExRec binds <$> go body
-            _
-              | (ExVar head', _) <- collectSpine expr,
-                Set.member head' joins ->
-                  pure expr
-              | (ExVar head', spine) <- collectSpine expr,
-                head' == tupleCon,
-                length (rights spine) == length components ->
-                  flatten (rights spine)
-              | otherwise -> do
-                  binders <- traverse (\(Component ty _ _) -> (`Binder` ty) <$> fresh "component") components
-                  inner <- flatten (map (ExVar . binderName) binders)
-                  pure (caseFromList expr Nothing returnedType [Alt (AltData tupleCon) [] binders inner])
+        returnTail expr
+          | (ExVar head', spine) <- collectSpine expr,
+            head' == tupleCon,
+            length (rights spine) == length components =
+              flatten (rights spine)
+          | otherwise = do
+              binders <- traverse (\(Component ty _ _) -> (`Binder` ty) <$> fresh "component") components
+              inner <- flatten (map (ExVar . binderName) binders)
+              pure (caseFromList expr Nothing returnedType [Alt (AltData tupleCon) [] binders inner])
         flatten values = do
           pieces <- zipWithM piece components values
           pure (foldr (\(wrap, _) inner -> wrap inner) (construct returnedCon returnedArguments (concatMap snd pieces)) pieces)
@@ -1868,34 +1846,26 @@ nameOccurrences name = go
 -- the product, so it evaluates them. An unlifted field must therefore be
 -- a value or a primitive call that is safe to run early. A case binder is
 -- an evaluated value, because the case evaluates its scrutinee.
-nestedTails :: TypeEnv -> Name -> Set Name -> Set Name -> Name -> Int -> Int -> Name -> [Type] -> Expr -> Bool
-nestedTails env self unboxed joins tupleCon size position con fields body = all acceptable leaves && any given leaves
+nestedTails :: TypeEnv -> Name -> Set Name -> Set Name -> (Expr -> Maybe Expr) -> Name -> [Type] -> Expr -> Bool
+nestedTails env self unboxed joins component con fields body = all acceptable leaves && any given leaves
   where
     leaves = tupleLeaves joins body
     -- A tail that gives the component, and is not a recursive call.
     given (evaluated, lets, leaf) =
-      case tupleComponent tupleCon size position leaf of
+      case component leaf of
         Just (ExVar name) | Set.member name evaluated || Set.member name unboxed -> True
         _ -> constructed lets leaf
     constructed lets leaf =
-      case tupleComponent tupleCon size position leaf of
+      case component leaf of
         Just (ExVar name) | Set.member name unboxed -> True
-        Just value
-          | Just values <- constructorArguments lets con (length fields) value ->
-              and (zipWith safeField fields values)
-        _ -> False
-    safeField ty value = isLiftedType env ty || isTrivial value || isJust (safePrimitiveCall env value)
+        Just value -> buildsProduct env lets con fields value
+        Nothing -> False
     acceptable (evaluated, lets, leaf) =
-      case leaf of
-        ExAbsurd {} -> True
-        _
-          -- A recursive call of an action is the call under a cast,
-          -- applied to the state token.
-          | (ExVar head', _) <- castedSpine leaf, head' == self -> True
-          | (ExVar head', _) <- collectSpine leaf, Set.member head' joins -> True
-          | constructed lets leaf -> True
-          | Just (ExVar name) <- tupleComponent tupleCon size position leaf -> Set.member name evaluated
-          | otherwise -> False
+      needsNoResult self joins leaf
+        || constructed lets leaf
+        || case component leaf of
+          Just (ExVar name) -> Set.member name evaluated
+          _ -> False
 
 -- | Whether every tail of a body that returns an unboxed tuple builds the
 -- field at an index of the product in a component as the one constructor
@@ -1915,22 +1885,35 @@ nestedTails env self unboxed joins tupleCon size position con fields body = all 
 -- Each tail builds the pair and the state, so the worker returns the
 -- fields of the state, and a loop that the caller runs over the state
 -- gets the state as a constructor.
-nestedFieldTails :: TypeEnv -> Name -> Set Name -> Name -> Int -> Int -> Name -> Int -> Int -> Name -> [Type] -> Expr -> Bool
-nestedFieldTails env self joins tupleCon size position con fieldCount index fieldCon fieldFields body = all acceptable (tupleLeaves joins body)
+nestedFieldTails :: TypeEnv -> Name -> Set Name -> (Expr -> Maybe Expr) -> Name -> Int -> Int -> Name -> [Type] -> Expr -> Bool
+nestedFieldTails env self joins component con fieldCount index fieldCon fieldFields body = all acceptable (tupleLeaves joins body)
   where
     acceptable (_, lets, leaf) =
-      case leaf of
-        ExAbsurd {} -> True
-        _
-          | (ExVar head', _) <- castedSpine leaf, head' == self -> True
-          | (ExVar head', _) <- collectSpine leaf, Set.member head' joins -> True
-          | Just value <- tupleComponent tupleCon size position leaf,
-            Just values <- constructorArguments lets con fieldCount value,
-            field : _ <- drop index values,
-            Just inner <- constructorArguments lets fieldCon (length fieldFields) field ->
-              and (zipWith safeField fieldFields inner)
-          | otherwise -> False
-    safeField ty value = isLiftedType env ty || isTrivial value || isJust (safePrimitiveCall env value)
+      needsNoResult self joins leaf
+        || case drop index <$> (constructorArguments lets con fieldCount =<< component leaf) of
+          Just (field : _) -> buildsProduct env lets fieldCon fieldFields field
+          _ -> False
+
+-- | Whether a tail does not itself build the result: an absurd case, a call
+-- of the function itself, or a call of a join point. A recursive call of an
+-- action is the call under a cast, applied to the state token.
+needsNoResult :: Name -> Set Name -> Expr -> Bool
+needsNoResult self joins leaf =
+  case leaf of
+    ExAbsurd {} -> True
+    _
+      | (ExVar head', _) <- castedSpine leaf, head' == self -> True
+      | (ExVar head', _) <- collectSpine leaf -> Set.member head' joins
+      | otherwise -> False
+
+-- | Whether a value is the constructor of a product, directly or through
+-- variables that lets bind. An unlifted field must be a value or a
+-- primitive call that is safe to run early.
+buildsProduct :: TypeEnv -> Map.Map Name Expr -> Name -> [Type] -> Expr -> Bool
+buildsProduct env lets con fields value =
+  maybe False (and . zipWith safeField fields) (constructorArguments lets con (length fields) value)
+  where
+    safeField ty field = isLiftedType env ty || isTrivial field || isJust (safePrimitiveCall env field)
 
 -- | The tails of a body that returns an unboxed tuple, each with the case
 -- binders and the lets in scope. The tails of a join point are tails of
