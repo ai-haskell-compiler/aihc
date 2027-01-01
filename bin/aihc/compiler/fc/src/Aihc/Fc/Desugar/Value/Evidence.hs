@@ -1358,7 +1358,8 @@ instantiatedDictionaryType declaredType types subEvidence
 -- value, as GHC does at @-O0@, and each occurrence names that value. The
 -- dictionary is built once for the whole program run. The value is
 -- @INLINE@: the optimizer puts the application back at each use before it
--- decides anything, see 'Aihc.Fc.Inline.expandDictionaries'. Any other
+-- decides anything, see 'Aihc.Fc.Inline.expandDictionaries'. The plan of
+-- @-O0@ keeps the value, see 'Aihc.Fc.Inline.quickPolicy'. Any other
 -- dictionary stays where the type checker put it.
 --
 -- The build runs without an evidence scope. Then the sub-evidence of the

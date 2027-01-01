@@ -1,0 +1,97 @@
+---
+extensions: []
+modules:
+- |
+  module Test (first, second) where
+  data Unit = Unit
+  data Box a = Box a
+
+  class Name a where
+    name :: a -> a
+    other :: a -> a
+
+  instance Name Unit where
+    name x = x
+    other x = x
+
+  instance Name a => Name (Box a) where
+    name x = x
+    other x = x
+
+  {-# NOINLINE call #-}
+  call :: Name a => a -> a
+  call x = name x
+
+  first :: Box Unit -> Box Unit
+  first x = call x
+
+  second :: Box Unit -> Box Unit
+  second x = call (call x)
+passes:
+- inline:
+    policy: quick
+    rounds: 1
+    phase: 0
+reason: The quick policy of -O0 keeps the shared value of a closed dictionary. Before, each use got its own copy of the application, so the program built the dictionary again at each use.
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  type 1.tUnit :: sType {
+    pub 1.cUnit :: tUnit
+  }
+
+  type 1.tBox (a : sType) :: sType {
+    pub 1.cBox :: ∀(a : sType). a → tBox a
+  }
+
+  type 1.t$Dict$Name (a : sType) :: sType {
+    1.c$Dict$Name :: ∀(a : sType). (a → a) → (a → a) → t$Dict$Name a
+  }
+
+  pub val 1.v$fNameUnit :: t$Dict$Name tUnit
+    = c$Dict$Name @tUnit v$fNameUnit$cname v$fNameUnit$cother
+
+  val 1.v$fNameUnit$cname :: tUnit → tUnit
+    = λ(x : tUnit).
+      x
+
+  val 1.v$fNameUnit$cother :: tUnit → tUnit
+    = λ(x : tUnit).
+      x
+
+  pub val 1.v$fNameBoxa :: ∀(a : sType). t$Dict$Name a → t$Dict$Name (tBox a)
+    = Λ(a : sType). λ(unused $dName : t$Dict$Name a).
+      c$Dict$Name @(tBox a) (λ(x : tBox a).
+        x) (λ(x : tBox a).
+        x)
+
+  val 1.v$dName$1 inline :: t$Dict$Name (tBox tUnit)
+    = v$fNameBoxa @tUnit v$fNameUnit
+
+  val 1.vcall noinline :: ∀(a : sType). t$Dict$Name a → a → a
+    = Λ(a : sType). λ($dName : t$Dict$Name a) (x : a).
+      let! c$Dict$Name ($cname : a → a) (unused $cother : a → a) = $dName;
+      $cname x
+
+  pub val 1.vfirst :: tBox tUnit → tBox tUnit
+    = λ(x : tBox tUnit).
+      vcall @(tBox tUnit) v$dName$1 x
+
+  pub val 1.vsecond :: tBox tUnit → tBox tUnit
+    = λ(x : tBox tUnit).
+      vcall @(tBox tUnit) v$dName$1 (vcall @(tBox tUnit) v$dName$1 x)
+status: pass
