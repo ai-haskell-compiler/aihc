@@ -421,8 +421,8 @@ The design has three parts:
 | --- | --- | --- |
 | R1 | The mark `univalent`, types as values, and `coe` and `hcom` for all types without constructors of paths | Done, 1,100 |
 | R2 | Constructors of paths at run time | Done, 120 |
-| R3 | The cost: a comparison with usual code, and with the evaluator `cctt` | Estimate: 100 to 300 |
-| | **Decision R: does the idea work, and what does univalence cost?** | |
+| R3 | The cost: a comparison with usual code, and with the evaluator `cctt` | Done, 270 |
+| | **Decision R: does the idea work, and what does univalence cost?** | The answer is below |
 
 The tests are:
 
@@ -439,7 +439,7 @@ The tests are:
   But the rule for `Glue` replaces the variable in the parts of a type, and a part can contain a function.
   Thus each function in univalent code is a node with two functions: its call, and the same function after a replacement.
 - `hcom` was necessary in step R1, because the rule for `Glue` uses it. Thus step R1 is larger than its estimate, and step R2 is smaller.
-- The programs are large. The first program above has approximately 14,000 lines of GRIN. Step R3 must examine this.
+- The programs were large. The first program above had approximately 14,000 lines of GRIN. After step R3, it has 7,900 lines.
 
 **Results of step R2.**
 
@@ -450,6 +450,29 @@ The tests are:
 - `coe` must correct the boundary of a constructor. A test shows an error without this correction.
 - The step also corrected three defects of step R1. The random programs of step R1 did not find them.
 
+**Results of step R3.** The script `research/cubical/scripts/cost.sh` measures eight programs. The README of the study has the table.
+
+| Code | Memory, compared with usual code |
+| --- | --- |
+| Code without the mark | The same |
+| Univalent code without `coe` | 1.3 times |
+| `coe` without `Glue` | 5 times |
+| One `coe` with `Glue` in a list | 28 times |
+| A chain of paths between types, or the turns of a loop | 220 to 340 times, approximately 12 µs for each path. A different order of the same chain needs much more |
+
+- The time is almost equal to the time of `cctt` for the same chains and loops.
+- The first measurement showed defects in the run-time library and in the library of paths.
+  Before their correction, a chain with 256 paths needed 180 times the memory of the present version.
+- In three programs, the cost of one step still increases with the number of steps.
+  The largest cost is 14,000 times the memory of usual code, for a chain with 1,024 paths.
+  `cctt` also has this growth for two of them, and it cannot complete the third one.
+  The evaluator of the checker has much less growth. Thus a better run-time library is possible.
+
+**The answer to decision R.** The idea works. Compiled code can run univalence, and code that does not use it has no cost.
+Univalence itself has a large cost for each path that a `coe` goes through.
+This cost is acceptable if a program converts data one time, and then uses it in usual code.
+It is not acceptable in the inner loop of a program.
+
 **A path in usual code.** In usual code, `subst` returns its value without a change.
 If univalent code calls this `subst` with a path from `ua`, the result is wrong.
 Step R1 compiles a second version of `subst` for univalent code.
@@ -458,7 +481,8 @@ Usual code can call a univalent function only if the checker can convert each ar
 If not, the checker refuses the call.
 
 [`cctt`](https://github.com/AndrasKovacs/cctt) is an evaluator for closed programs. Its documentation says that only `coe` for `Glue` has a significant cost there.
-If this is also correct for compiled code, only programs that use univalence pay for it.
+Step R3 shows a similar result for compiled code. `coe` without `Glue` has a small cost there, and `coe` with `Glue` has a large cost.
+Usual code pays for neither of them.
 
 ### 7.2 Proofs for Haskell packages
 
