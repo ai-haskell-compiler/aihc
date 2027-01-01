@@ -512,6 +512,11 @@ library
     Aihc.Fc.Desugar.Value.Coverage
     Aihc.Fc.Desugar.Value.Evidence
     Aihc.Fc.Desugar.Value.Expr
+    Aihc.Fc.Desugar.Value.Expr.Application
+    Aihc.Fc.Desugar.Value.Expr.Command
+    Aihc.Fc.Desugar.Value.Expr.Location
+    Aihc.Fc.Desugar.Value.Expr.Match
+    Aihc.Fc.Desugar.Value.Expr.Statement
     Aihc.Fc.Desugar.Value.Group
     Aihc.Fc.Desugar.Value.Literal
     Aihc.Fc.Desugar.Value.Match
