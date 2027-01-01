@@ -450,7 +450,7 @@ nameMessages env declaration =
     goAlternative found alternative = (\rhs -> alternative {altRhs = rhs}) <$> go found (altRhs alternative)
     messageName number =
       let name = valName declaration
-       in name {nameText = nameText name <> "$fail" <> T.pack (show number)}
+       in name {nameText = nameText name <> "$fail" <> T.show number}
 
 -- | Whether a value is a dictionary constructor application.
 --

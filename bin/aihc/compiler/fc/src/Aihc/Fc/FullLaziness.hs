@@ -341,7 +341,7 @@ freshTop :: Name -> FloatM Name
 freshTop owner = do
   state <- get
   let next = floatNext state
-      name = derivedTopName (floatHome state) owner (nameText owner <> "$float$" <> T.pack (show next))
+      name = derivedTopName (floatHome state) owner (nameText owner <> "$float$" <> T.show next)
   modify' (\current -> current {floatNext = next + 1})
   if Set.member name (floatTaken state)
     then freshTop owner

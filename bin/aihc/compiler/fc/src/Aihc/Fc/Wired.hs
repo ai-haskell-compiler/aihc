@@ -102,7 +102,7 @@ passTypeNames package =
     <> [wiredGhcTypes package text SortDataConstructor | text <- ["IntRep", "WordRep", "BoxedRep", "Lifted", "TupleRep", ":", "[]"]]
     <> [wiredGhcTypes package "Type" SortSynonym, liftedRepName package, unliftedRepName package]
     <> [typeConstructor package, functionArrowConstructor package, runtimeRepConstructor package, levityConstructor package]
-    <> [ wiredGhcTypes package ("Tuple" <> T.pack (show arity) <> "#") sort
+    <> [ wiredGhcTypes package ("Tuple" <> T.show arity <> "#") sort
        | arity <- [2 .. maxUnboxedTupleArity],
          sort <- [SortTypeConstructor, SortDataConstructor]
        ]
@@ -189,7 +189,7 @@ unboxedBinders package arity =
     [Binder name (TyApp (TyCon (typeConstructor package)) (TyVar rep)) | (name, rep) <- zip valueVariables repVariables]
   )
   where
-    variable prefix index = Name (prefix <> T.pack (show index)) SortTypeVariable (OriginLocal (Unique 0))
+    variable prefix index = Name (prefix <> T.show index) SortTypeVariable (OriginLocal (Unique 0))
     repVariables = [variable "r" index | index <- [1 .. arity]]
     valueVariables = [variable "a" index | index <- [1 .. arity]]
 
@@ -230,7 +230,7 @@ unboxedTupleDecl package arity =
         ]
     }
   where
-    count = T.pack (show arity)
+    count = T.show arity
     tyCon = wiredGhcTypes package ("Tuple" <> count <> "#") SortTypeConstructor
     con = wiredGhcTypes package ("Tuple" <> count <> "#") SortDataConstructor
     (repVariables, valueVariables, reps, values) = unboxedBinders package arity

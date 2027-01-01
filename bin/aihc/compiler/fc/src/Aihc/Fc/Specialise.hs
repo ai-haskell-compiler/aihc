@@ -350,7 +350,7 @@ specialiseTopProgram primPackage home program =
             | otherwise = variable : foldl' visit found (kindVariables variable)
           variables = reverse (foldl' visit [] named)
       kinds <- mapM (\variable -> binderType <$> Map.lookup variable typeScope) variables
-      let canonical = [Name ("$t" <> T.pack (show index)) SortTypeVariable (OriginLocal (Unique (negate (index + 1)))) | index <- [0 .. length variables - 1]]
+      let canonical = [Name ("$t" <> T.show index) SortTypeVariable (OriginLocal (Unique (negate (index + 1)))) | index <- [0 .. length variables - 1]]
           renaming = Map.fromList (zip variables (map TyVar canonical))
           rename = either (Left . substTypes renaming) (Right . substTypeExpr renaming)
           binders = zipWith Binder canonical (map (substTypes renaming) kinds)
@@ -596,7 +596,7 @@ instantiateStatic static prefix ty0 = go ty0 (prefixTypes prefix)
 -- | Select a name that no value declaration uses.
 freshTopName :: Home -> Set Name -> Name -> Int -> Name
 freshTopName home used original index =
-  let candidate = derivedTopName home original ("$s" <> nameText original <> "_" <> T.pack (show index))
+  let candidate = derivedTopName home original ("$s" <> nameText original <> "_" <> T.show index)
    in if Set.member candidate used
         then freshTopName home used original (index + 1)
         else candidate

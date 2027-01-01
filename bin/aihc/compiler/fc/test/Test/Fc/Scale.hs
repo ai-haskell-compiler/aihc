@@ -235,11 +235,11 @@ enumerationModule size =
            "classify :: T -> Int",
            "classify t = case t of"
          ]
-      <> [ "  " <> constructor index <> " -> I# " <> T.pack (show (index `mod` 3)) <> "#"
+      <> [ "  " <> constructor index <> " -> I# " <> T.show (index `mod` 3) <> "#"
          | index <- [0 .. size - 1]
          ]
   where
-    constructor index = "C" <> T.pack (show index)
+    constructor index = "C" <> T.show index
 
 -- | A module with a @do@ block of n pairs of statements, in the form that
 -- the desugarer gives to it: each statement is an argument of 'bind', and
@@ -275,8 +275,8 @@ doBlockModule size =
       <> ["  get"]
   where
     statement index =
-      let name = "x" <> T.pack (show index)
-          number = T.pack (show index) <> "#"
+      let name = "x" <> T.show index
+          number = T.show index <> "#"
           use = "(case " <> name <> " of { I# " <> number <> " -> put (I# 1#); _ -> put (I# 2#) })"
        in "  get `bind` \\" <> name <> " -> " <> use <> " `bind` \\_ ->"
 
@@ -324,7 +324,7 @@ dictionaryBlockModule size =
       <> ["  Action (effect0 x0) `bind` \\x" <> number index <> " ->" | index <- [1 .. size]]
       <> ["  collect (" <> T.concat ["Cons (one x" <> number index <> ") (" | index <- [1 .. size]] <> "Nil" <> T.replicate size ")" <> ")"]
   where
-    number = T.pack . show
+    number = T.show
 
 -- | A module with a case on a known constructor of n fields. The
 -- alternative uses all the fields.
@@ -346,5 +346,5 @@ fieldsModule size =
       "test x = total (T" <> T.replicate size " x" <> ")"
     ]
   where
-    number = T.pack . show
+    number = T.show
     names prefix = T.concat [" " <> prefix <> number index | index <- [1 .. size]]

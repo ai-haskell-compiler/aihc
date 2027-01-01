@@ -683,7 +683,7 @@ uniqueRenames modu =
     fresh :: (Text, (Text, Text, Text)) -> State (Set Text, Map Text Text) ()
     fresh (text, (base, hashes, _)) = do
       (used, known) <- get
-      let candidate number = base <> "_" <> T.pack (show number) <> hashes
+      let candidate number = base <> "_" <> T.show number <> hashes
           pick number
             | candidate number `Set.member` used = pick (number + 1)
             | otherwise = candidate number

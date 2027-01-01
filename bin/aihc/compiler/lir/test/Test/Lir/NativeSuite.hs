@@ -308,7 +308,7 @@ snapshotTest backend getExports directory name = testCase name $ do
                   | heap == "[]" = "return: " <> returnValue <> "\nheap: []"
                   | otherwise = "return: " <> returnValue <> "\nheap:\n" <> T.unlines (map ("  " <>) (T.lines heap))
             case allocatedBytes of
-              Just count -> assertEqual "native snapshot" (T.stripEnd expected <> "\nallocated bytes: " <> T.pack (show count)) (T.stripEnd snapshot)
+              Just count -> assertEqual "native snapshot" (T.stripEnd expected <> "\nallocated bytes: " <> T.show count) (T.stripEnd snapshot)
               Nothing -> assertEqual "native snapshot" (T.stripEnd expected) (T.stripEnd (fst (T.breakOn "\nallocated bytes:" snapshot)))
           (Nothing, Nothing, Just err, Left message) -> assertEqual "native error" (T.strip err) message
           (_, _, _, Left message) -> assertFailure ("native snapshot failed: " <> T.unpack message)
@@ -350,7 +350,7 @@ runObservedUnit backend fixture output metadata =
     TIO.writeFile
       metadataPath
       ( (if snapshotFixtureRequireGc fixture || snapshotFixtureGcStress fixture then "#define AIHC_SNAPSHOT_REQUIRE_GC\n" else "")
-          <> maybe "" (\count -> "#define AIHC_SNAPSHOT_MINIMUM_COLLECTIONS " <> T.pack (show count) <> "\n") (snapshotFixtureMinimumCollections fixture)
+          <> maybe "" (\count -> "#define AIHC_SNAPSHOT_MINIMUM_COLLECTIONS " <> T.show count <> "\n") (snapshotFixtureMinimumCollections fixture)
           <> metadata
       )
     forM_ (snapshotFixtureCSource fixture) (TIO.writeFile cPath)
@@ -723,7 +723,7 @@ largeFrameProgram =
          ]
   where
     number :: Int -> Text
-    number = T.pack . show
+    number = T.show
     putchar = "$ffi$putchar = unsafe \"putchar\" :: (int32) -> int32 ! pure"
     fields name indexes = T.unwords ["(" <> name <> number index <> " :: IntRep)" | index <- indexes]
     add result left right = "(" <> result <> " :: IntRep) <- primitive-call @IntRep +# (" <> left <> " :: IntRep) (" <> right <> ")"

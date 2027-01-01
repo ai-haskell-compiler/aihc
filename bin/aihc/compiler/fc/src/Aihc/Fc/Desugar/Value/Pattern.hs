@@ -560,7 +560,7 @@ patternKey pattern' =
     Syn.PTuple _ fields -> "(" <> T.replicate (max 0 (length fields - 1)) "," <> ")"
     Syn.PLit _ literal
       | isBoxedCharacterLiteral literal -> "C#"
-      | otherwise -> T.pack (show (literalValueKey (Syn.peelLiteralSourceSpan literal)))
+      | otherwise -> T.show (literalValueKey (Syn.peelLiteralSourceSpan literal))
     _ -> "_"
 
 -- | A literal without its source text. Two spellings of the same value, for
@@ -576,7 +576,7 @@ literalValueKey literal =
     Syn.LitCharHash value _ -> Syn.LitCharHash value T.empty
     -- Two literals with different surrogates have the same text.
     Syn.LitString value source
-      | T.any (== '\xFFFD') value -> Syn.LitString value (T.pack (show (stringLiteralCharacters value source)))
+      | T.any (== '\xFFFD') value -> Syn.LitString value (T.show (stringLiteralCharacters value source))
       | otherwise -> Syn.LitString value T.empty
     Syn.LitStringHash value _ -> Syn.LitStringHash value T.empty
     _ -> literal

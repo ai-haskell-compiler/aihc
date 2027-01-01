@@ -539,13 +539,11 @@ renderLocation :: Source.SourceLocation -> Text
 renderLocation (Source.SourceLocation file startLine startCol endLine endCol) =
   file <> ":" <> position
   where
-    showText :: Int -> Text
-    showText = T.pack . show
     lastCol = if endCol == 0 then endCol else endCol - 1
     position
-      | startLine == endLine && endCol - startCol <= 1 = showText startLine <> ":" <> showText startCol
-      | startLine == endLine = showText startLine <> ":" <> showText startCol <> "-" <> showText lastCol
-      | otherwise = "(" <> showText startLine <> "," <> showText startCol <> ")-(" <> showText endLine <> "," <> showText lastCol <> ")"
+      | startLine == endLine && endCol - startCol <= 1 = T.show startLine <> ":" <> T.show startCol
+      | startLine == endLine = T.show startLine <> ":" <> T.show startCol <> "-" <> T.show lastCol
+      | otherwise = "(" <> T.show startLine <> "," <> T.show startCol <> ")-(" <> T.show endLine <> "," <> T.show lastCol <> ")"
 
 -- | The place in the source of a span in a module. The file is the path
 -- below the source directory. Thus the build output does not depend on the
@@ -650,7 +648,7 @@ freshArgument index = freshBinder (argumentName index)
 argumentName :: Int -> Text
 argumentName index
   | index < 3 = T.singleton (['x', 'y', 'z'] !! index)
-  | otherwise = "x" <> T.pack (show (index - 2))
+  | otherwise = "x" <> T.show (index - 2)
 
 freshBinder :: Text -> TcType -> ValueM Binder
 freshBinder name ty = do
@@ -900,4 +898,4 @@ tupleConstructorText :: Syn.TupleFlavor -> Int -> Text
 tupleConstructorText flavor arity =
   case flavor of
     Syn.Boxed -> "(" <> T.replicate (max 0 (arity - 1)) "," <> ")"
-    Syn.Unboxed -> "Tuple" <> T.pack (show arity) <> "#"
+    Syn.Unboxed -> "Tuple" <> T.show arity <> "#"

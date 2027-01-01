@@ -224,7 +224,7 @@ renderRecord :: RemarkRecord -> Text
 renderRecord record =
   recordSubject record
     <> ": pass "
-    <> T.pack (show (recordStep record))
+    <> T.show (recordStep record)
     <> ", "
     <> recordPass record
     <> ": "
@@ -234,12 +234,12 @@ renderRecord record =
     <> ": "
     <> recordReason record
     <> (if null (recordDetail record) then "" else " (" <> T.intercalate ", " [key <> " " <> detailText value | (key, value) <- recordDetail record] <> ")")
-    <> (if recordCount record == 1 then "" else ", " <> T.pack (show (recordCount record)) <> " sites")
+    <> (if recordCount record == 1 then "" else ", " <> T.show (recordCount record) <> " sites")
 
 detailText :: Detail -> Text
 detailText detail =
   case detail of
-    DetailInt value -> T.pack (show value)
+    DetailInt value -> T.show value
     DetailText value -> value
     DetailBool value -> if value then "true" else "false"
 
@@ -270,7 +270,7 @@ renderRemarkFile level unit records =
     header =
       object
         [ ("record", string "header"),
-          ("schema", T.pack (show remarkSchema)),
+          ("schema", T.show remarkSchema),
           ("unit", string unit),
           ("level", string level)
         ]
@@ -284,20 +284,20 @@ encodeRecord record =
         ("unit", string (recordUnit record)),
         ("pass", string (recordPass record))
       ]
-        <> [("phase", T.pack (show phase)) | Just phase <- [recordPhase record]]
-        <> [ ("step", T.pack (show (recordStep record))),
+        <> [("phase", T.show phase) | Just phase <- [recordPhase record]]
+        <> [ ("step", T.show (recordStep record)),
              ("status", string (recordStatus record)),
              ("subject", string (recordSubject record)),
              ("target", string (recordTarget record)),
              ("reason", string (recordReason record)),
              ("detail", object [(key, detail value) | (key, value) <- recordDetail record]),
-             ("count", T.pack (show (recordCount record)))
+             ("count", T.show (recordCount record))
            ]
     )
   where
     detail value =
       case value of
-        DetailInt number -> T.pack (show number)
+        DetailInt number -> T.show number
         DetailText text -> string text
         DetailBool flag -> if flag then "true" else "false"
 

@@ -410,7 +410,7 @@ foreignOriginInfix :: Origin -> Text
 foreignOriginInfix origin = "$x" <> T.pack (showHex (digest (originText origin)) "")
   where
     originText (OriginTop package moduleName') = packageIdText package <> ":" <> moduleName'
-    originText (OriginLocal (Unique unique)) = T.pack (show unique)
+    originText (OriginLocal (Unique unique)) = T.show unique
     -- FNV-1a, so that the digest of an origin is the same in every build.
     digest :: Text -> Word64
     digest = T.foldl' step 14695981039346656037

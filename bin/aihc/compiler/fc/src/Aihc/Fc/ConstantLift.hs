@@ -270,8 +270,8 @@ literalBoxName expression = do
   kind <- boxKind (nameText constructor)
   value <- case literal of
     LitInt _ number
-      | number < 0 -> Just ("minus" <> T.pack (show (negate number)))
-      | otherwise -> Just (T.pack (show number))
+      | number < 0 -> Just ("minus" <> T.show (negate number))
+      | otherwise -> Just (T.show number)
     LitChar _ character -> Just (characterName character)
     LitAddr {} -> Nothing
   pure ("$" <> kind <> "_" <> value)
@@ -366,7 +366,7 @@ freshConstant base = do
     numbered = do
       state <- get
       let index = liftNext state
-          name = base {nameText = nameText base <> separator <> T.pack (show index)}
+          name = base {nameText = nameText base <> separator <> T.show index}
       put state {liftNext = index + 1}
       if Set.member name (liftNames state)
         then numbered

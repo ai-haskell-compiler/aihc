@@ -629,7 +629,7 @@ data After
 cellForm :: [Text] -> Maybe Text -> After -> Text -> Form
 cellForm names pattern' after action =
   Form names $ \number older ->
-    let name base = base <> T.pack (show number)
+    let name base = base <> T.show number
         scoped = withOlder older names action
         cell = name "aihcReplCell"
         result = name "aihcReplResult"
@@ -731,13 +731,13 @@ sessionPackageId = "aihc-repl-0"
 
 -- | The qualifier of the names of a module of the session.
 qualifierName :: Int -> Text
-qualifierName number = "AihcReplM" <> T.pack (show number)
+qualifierName number = "AihcReplM" <> T.show number
 
 moduleName :: Int -> Text
-moduleName number = "AihcRepl" <> T.pack (show number)
+moduleName number = "AihcRepl" <> T.show number
 
 runName :: Int -> Text
-runName number = "aihcReplRun" <> T.pack (show number)
+runName number = "aihcReplRun" <> T.show number
 
 -- | The text of the module of a form. The module hides each name that the
 -- form or an earlier module defines from the imports that can supply an

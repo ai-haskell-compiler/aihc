@@ -48,10 +48,10 @@ encodeTree = BL.toStrict . Builder.toLazyByteString . go
     go tree =
       case tree of
         TreeNode name fields -> Builder.word8 0 <> text name <> count (length fields) <> foldMap go fields
-        TreeInteger number -> Builder.word8 1 <> text (T.pack (show number))
+        TreeInteger number -> Builder.word8 1 <> text (T.show number)
         TreeChar char -> Builder.word8 2 <> count (ord char)
         TreeString string -> Builder.word8 3 <> text string
-        TreeRatio ratio -> Builder.word8 4 <> text (T.pack (show (numerator ratio))) <> text (T.pack (show (denominator ratio)))
+        TreeRatio ratio -> Builder.word8 4 <> text (T.show (numerator ratio)) <> text (T.show (denominator ratio))
     text string =
       let bytes = TE.encodeUtf8 string
        in count (BS.length bytes) <> Builder.byteString bytes
@@ -96,7 +96,7 @@ treeDecoder bytes =
       if bottom == 0
         then Left "The splice result has a ratio with the denominator zero."
         else Right (TreeRatio (top % bottom), afterBottom)
-    Just (tag, _) -> Left ("The splice result has the unknown tag " <> T.pack (show tag) <> ".")
+    Just (tag, _) -> Left ("The splice result has the unknown tag " <> T.show tag <> ".")
 
 -- | A number of trees. Each tree has one byte or more, so a count that is
 -- larger than the number of bytes is not valid.

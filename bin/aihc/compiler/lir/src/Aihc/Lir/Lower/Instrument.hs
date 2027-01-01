@@ -85,7 +85,7 @@ lowerCostCentres = do
   centres <- getsUnit (List.sortOn snd . Map.toList . unitCostCentres)
   let (scopes, bases) = unzip [functionNameParts name | (name, _) <- centres]
       texts = Map.fromList (zip (List.nub (concat [[moduleName, packageName] | (packageName, moduleName) <- scopes] <> bases)) [0 :: Int ..])
-      textSymbol text = Symbol ("aihc_cost_centre_text_" <> T.pack (show (texts Map.! text)))
+      textSymbol text = Symbol ("aihc_cost_centre_text_" <> T.show (texts Map.! text))
   forM_ (List.sortOn snd (Map.toList texts)) $ \(text, _) ->
     emitItem (ItemData (DataItem (textSymbol text) Internal False 1 0 [DataBytes (TE.encodeUtf8 text), DataInt I8 0]))
   forM_ (zip centres (zip scopes bases)) $ \((_, symbol), ((packageName, moduleName), base)) ->
@@ -203,8 +203,8 @@ countAllocation info tag words' = do
     profileName current =
       T.map (\c -> if c < ' ' then ':' else c) $
         case current of
-          GrinConstructor name remaining -> "C " <> name <> (if remaining == 0 then "" else "/" <> T.pack (show remaining))
-          GrinClosure name layouts -> "P " <> unFunctionName name <> "/" <> T.pack (show (length layouts))
+          GrinConstructor name remaining -> "C " <> name <> (if remaining == 0 then "" else "/" <> T.show remaining)
+          GrinClosure name layouts -> "P " <> unFunctionName name <> "/" <> T.show (length layouts)
           GrinThunk name -> "F " <> unFunctionName name
 
 -- | The symbols of the allocation profile of a unit: the counters, the
@@ -226,7 +226,7 @@ lowerAllocationProfile = do
   target <- targetM
   sites <- getsUnit (List.sortOn fst . Map.elems . unitProfileSites)
   names <- forM sites $ \(index, name) -> do
-    let symbol = Symbol ("aihc_allocation_profile_name_" <> T.pack (show index))
+    let symbol = Symbol ("aihc_allocation_profile_name_" <> T.show index)
     emitItem (ItemData (DataItem symbol Internal False 1 0 [DataBytes (TE.encodeUtf8 name), DataInt I8 0]))
     pure symbol
   emitItem (ItemData (DataItem allocationCountsSymbol Internal True 8 0 (if null sites then [DataInt I64 0] else concat [[DataInt I64 0, DataInt I64 0] | _ <- sites])))
@@ -380,11 +380,11 @@ countCoverageTick moduleName hash count index = do
 -- | The symbols of the coverage table and of the counters of the module
 -- with the given number in the unit.
 coverageModuleSymbol, coverageCountersSymbol, coverageNameSymbol :: Int -> Symbol
-coverageModuleSymbol number = Symbol ("aihc_hpc_module_" <> T.pack (show number))
+coverageModuleSymbol number = Symbol ("aihc_hpc_module_" <> T.show number)
 
-coverageCountersSymbol number = Symbol ("aihc_hpc_tix_" <> T.pack (show number))
+coverageCountersSymbol number = Symbol ("aihc_hpc_tix_" <> T.show number)
 
-coverageNameSymbol number = Symbol ("aihc_hpc_name_" <> T.pack (show number))
+coverageNameSymbol number = Symbol ("aihc_hpc_name_" <> T.show number)
 
 -- | The coverage tables of the modules of the unit, after its code. A unit
 -- without tick boxes gets none.
@@ -435,7 +435,7 @@ lowerTickyTable = do
   target <- targetM
   functions <- getsUnit (List.sortOn snd . Map.toList . unitTickyFunctions)
   names <- forM functions $ \(name, index) -> do
-    let symbol = Symbol ("aihc_ticky_name_" <> T.pack (show index))
+    let symbol = Symbol ("aihc_ticky_name_" <> T.show index)
     emitItem (ItemData (DataItem symbol Internal False 1 0 [DataBytes (TE.encodeUtf8 (profileFunctionName name)), DataInt I8 0]))
     pure symbol
   let size = toInteger (length functions)

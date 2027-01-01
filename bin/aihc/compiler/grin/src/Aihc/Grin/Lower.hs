@@ -364,7 +364,7 @@ shapeText layouts resultRep =
         DoubleRep -> "d"
         SumRep fields -> "s" <> T.concat (map repCode fields) <> "e"
         TupleRep fields -> "t" <> T.concat (map repCode fields) <> "e"
-        VecRep count element -> "v" <> T.pack (show count) <> T.pack (show element)
+        VecRep count element -> "v" <> T.show count <> T.show element
 
 -- | GRIN inherits the export visibility of the declaration a global comes
 -- from, so that the roots of reachability are the same names another unit
@@ -976,7 +976,7 @@ sharedApplier layouts = do
   case known of
     Just applier -> pure applier
     Nothing -> do
-      applier <- freshFunction ("apply" <> T.pack (show (length layouts)))
+      applier <- freshFunction ("apply" <> T.show (length layouts))
       modify' (\state -> state {lowerSharedAppliers = Map.insert layouts applier (lowerSharedAppliers state)})
       value <- freshVar "function" liftedGrinRep
       emitApplication applier [value] (GrinVarValue value) (map (: []) layouts) liftedResultRep
