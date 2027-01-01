@@ -1,4 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE ViewPatterns #-}
 
 -- | The binding groups of a declaration list, and the types of expressions.
 module Aihc.Fc.Desugar.Value.Group

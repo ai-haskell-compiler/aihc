@@ -1,3 +1,5 @@
+{-# LANGUAGE ViewPatterns #-}
+
 -- | What the simplifier knows about an argument or a result at a call.
 module Aihc.Fc.Simplify.Known
   ( namedByRule,

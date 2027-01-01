@@ -1,4 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE ViewPatterns #-}
 
 -- | The alternatives of a case: construction, merges and shared parts.
 module Aihc.Fc.Simplify.Alternatives
