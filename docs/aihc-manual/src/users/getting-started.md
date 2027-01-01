@@ -89,7 +89,7 @@ Use `linux-amd64-portable` for a program that must also run on an older processo
 With both targets, a position-independent executable that uses the shared glibc needs glibc 2.36 or later.
 A static executable does not have this limit.
 
-A release of AIHC has an executable for each of these two targets.
+A release of AIHC has an executable for each native target.
 The `linux-amd64` executable needs one of the recent processors.
 The `linux-amd64-portable` executable runs on each AMD64 processor, and its default target is `linux-amd64-portable`.
 With this executable, `aihc upgrade` gets the portable executable of the new release.

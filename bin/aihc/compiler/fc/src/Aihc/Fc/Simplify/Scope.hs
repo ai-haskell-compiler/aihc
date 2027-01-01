@@ -1,3 +1,5 @@
+{-# LANGUAGE ViewPatterns #-}
+
 -- | The extension of the environment below a binder, an alternative or an
 -- argument.
 module Aihc.Fc.Simplify.Scope
