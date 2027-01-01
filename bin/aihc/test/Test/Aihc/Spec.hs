@@ -104,8 +104,6 @@ import Test.Aihc.SeedStore
     acquireCoreStore,
     acquireEngineStore,
     acquireHostPrimStore,
-    acquireOptimizedPrimStore,
-    acquireOptimizedStore,
     acquireTemplateHaskellStore,
     acquireLtoStore,
     acquirePrimStore,
@@ -136,10 +134,6 @@ tests =
       -- tests, so it is populated only when a test asks for it.
       withResource (lazySeedStore (acquirePrimStore hostPrimStore)) releaseLazySeedStore $ \lazyPrimStore ->
         withResource (acquireCoreStore hostPrimStore) releaseSeedStore $ \coreStore ->
-          -- The stores at -O1 serve only a few tests, so they are populated
-          -- only when a test asks for them.
-          withResource (lazySeedStore acquireOptimizedPrimStore) releaseLazySeedStore $ \lazyOptimizedPrimStore ->
-          withResource (lazySeedStore (acquireOptimizedStore (forceSeedStore lazyOptimizedPrimStore))) releaseLazySeedStore $ \lazyOptimizedStore ->
             -- The tests that use template-haskell share one store that holds
             -- it, so that each test does not compile aihc-internal and
             -- aihc-template-haskell again. The build tests and the engine
@@ -147,10 +141,8 @@ tests =
             withResource (lazySeedStore (acquireTemplateHaskellStore coreStore)) releaseLazySeedStore $ \lazyTemplateHaskellStore ->
               -- The engine store serves the engine tests and a build test
               -- whose splices run in the engine.
-              withResource (lazySeedStore (acquireEngineStore (forceSeedStore lazyPrimStore))) (releaseLazySeedStoreWith (mapM_ releaseSeedStore)) $ \lazyEngineStore ->
+              withResource (lazySeedStore acquireEngineStore) (releaseLazySeedStoreWith (mapM_ releaseSeedStore)) $ \lazyEngineStore ->
                 let primStore = forceSeedStore lazyPrimStore
-                    optimizedPrimStore = forceSeedStore lazyOptimizedPrimStore
-                    optimizedStore = forceSeedStore lazyOptimizedStore
                     templateHaskellStore = forceSeedStore lazyTemplateHaskellStore
                     engineStore = forceSeedStore lazyEngineStore
                  in testGroup
@@ -172,10 +164,10 @@ tests =
                        testCase "evaluates the inputs of a session in one native engine" (test_replNativeSession coreStore),
                        testCase "shares the units of two build roots through the build cache" (test_buildCacheSharesUnits coreStore),
                        testCase "shares the units of two stores through a remote build cache" (test_buildCacheRemote coreStore),
-                       testCase "takes the units and then the store packages from a remote build cache" (test_buildCacheStagedDependency optimizedStore),
+                       testCase "takes the units and then the store packages from a remote build cache" (test_buildCacheStagedDependency coreStore),
                        testCase "makes the archive again after a unit comes from the build cache" (test_buildCacheRestoredArchive coreStore),
                        testCase "makes the archive again after a build that failed" (test_buildArchiveAfterFailure coreStore),
-                       testCase "gives the same object in each build root" (test_buildRootObjects optimizedStore),
+                       testCase "gives the same object in each build root" (test_buildRootObjects coreStore),
                        testCase "serves a build cache on two streams" test_buildCacheStreams,
                        testCase "names the format of a store that a different aihc wrote" test_foreignStoreFormat,
                        testCase "keeps a build cache entry and its blobs in one object" test_buildCachePackedEntry,
@@ -214,7 +206,7 @@ tests =
                        testCase "copies a stable pointer and frees function pointers from C code" (test_buildStablePtrCopy coreStore),
                        testCase "gives the -with-rtsopts options of a Cabal executable to the runtime" (test_buildRuntimeOptions coreStore),
                        testCase "gives the source of a value to whereFrom with --info-table-map" (test_buildInfoTableMap coreStore),
-                       testCase "counts the tick boxes of a program with --coverage" (test_buildCoverage optimizedStore),
+                       testCase "counts the tick boxes of a program with --coverage" (test_buildCoverage coreStore),
                        testCase "runs other threads during a safe foreign call" (test_buildSafeCallHandover coreStore),
                        testCase "ends an STM wait when a timer fires before the wait starts" (test_buildStmTimerWake coreStore),
                        testCase "derives Eq, Ord, and Show from tables" (test_buildDerivedTables coreStore),
@@ -230,13 +222,13 @@ tests =
                        testCase "links each framework of a package" (test_buildFrameworks coreStore),
                        testCase "keeps the intermediate output of the executable modules" (test_buildModuleKeepIntermediates coreStore),
                        testCase "reuses the store packages that cannot run splices in each splice mode" (test_buildSpliceModeReusesStore coreStore),
-                       testCase "gives the passes of -O0 to a module with -O0 in its options" (test_unoptimizedModule optimizedStore),
-                       testCase "reuses the modules that import a store package of the same build" (test_buildReusesAfterStorePackage optimizedStore),
+                       testCase "gives the passes of -O0 to a module with -O0 in its options" (test_unoptimizedModule coreStore),
+                       testCase "reuses the modules that import a store package of the same build" (test_buildReusesAfterStorePackage coreStore),
                        testCase "compiles again when the package stamp does not agree with the library or the artifacts" (test_buildPackageStamp coreStore),
-                       testCase "compiles a module again when an earlier build with an error changed the interface below" (test_buildAfterError optimizedStore),
+                       testCase "compiles a module again when an earlier build with an error changed the interface below" (test_buildAfterError coreStore),
                        testCase "checks a module again when the set of visible instances changes, but not for a new import below" (test_buildVisibleFacts coreStore),
-                       testCase "checks the interfaces of the store entry that the build uses" (test_buildOtherStoreEntry optimizedStore),
-                       testCase "builds the dependencies at the level of --dependency-optimization" (test_buildDependencyLevel optimizedStore),
+                       testCase "checks the interfaces of the store entry that the build uses" (test_buildOtherStoreEntry coreStore),
+                       testCase "builds the dependencies at the level of --dependency-optimization" (test_buildDependencyLevel coreStore),
                        testCase "finds the store entries when the store is also the build root" test_stampStoreIsBuildRoot,
                        testGroup "fuzz" (fuzzCommandTests coreStore),
                        testGroup
@@ -244,7 +236,7 @@ tests =
                          [ testCase "runs the splices of a program as native code without the sandbox" (test_buildNativeSplices templateHaskellStore),
                            testCase "runs a native splice when the image does not find its own symbols" (test_buildSpliceHiddenSymbols templateHaskellStore),
                            testCase "gives the messages of a splice to the progress reporter" (test_buildSpliceMessages templateHaskellStore),
-                           testCase "flattens a splice that names a module that its module does not import" (test_flattenOwnModule templateHaskellStore),
+                           testCase "flattens splices with a name or a type that the source of the module does not give" (test_flattenOwnModule templateHaskellStore),
                            testCase "compiles and links the foreign source files that a splice adds" (test_buildSpliceForeignSource templateHaskellStore),
                            testCase "builds against two packages that define one C symbol" (test_buildSharedCSymbol templateHaskellStore),
                            testCase "adds the declarations of addTopDecls to the top level of a module" (test_buildTopLevelDeclarations templateHaskellStore),
@@ -285,7 +277,7 @@ tests =
                      -- A test whose package depends on base gets the store that holds
                      -- aihc-base. With aihc-prim alone, each such test would compile
                      -- aihc-base again. The code-quality fixtures choose per fixture.
-                     [ testGroup "code-quality" (fixtureTests primStore coreStore optimizedPrimStore),
+                     [ testGroup "code-quality" (fixtureTests primStore coreStore),
                        testGroup
                          "engine"
                          [ testCase "runs closures of a position-independent package in an engine image" (test_engineClosures engineStore),
@@ -306,11 +298,11 @@ tests =
                        testCase "reuses a module with a type warning" (test_installReusesWarningModule primStore),
                        testCase "reuses the importers of a module whose body changed" (test_installReusesImportersOfBodyChange primStore),
                        testCase "compiles the importers after a change of a COMPLETE pragma" (test_installCompletePragma primStore),
-                       testCase "compiles the importers of a module whose inlined body changed" (test_installCompilesImportersOfInlinedBody optimizedPrimStore),
-                       testCase "compiles an importer only for a change to the part of an interface that it uses" (test_installInterfaceParts optimizedPrimStore),
-                       testCase "keeps an importer when a different interface still has the same facts of a name" (test_installInterfaceFacts optimizedPrimStore),
-                       testCase "keeps an importer when an interface gets the facts of a name of a store package" (test_installStoreInterfaceFacts optimizedPrimStore),
-                       testCase "keeps the object of a module after a new comment" (test_installKeepsObject optimizedPrimStore),
+                       testCase "compiles the importers of a module whose inlined body changed" (test_installCompilesImportersOfInlinedBody hostPrimStore),
+                       testCase "compiles an importer only for a change to the part of an interface that it uses" (test_installInterfaceParts hostPrimStore),
+                       testCase "keeps an importer when a different interface still has the same facts of a name" (test_installInterfaceFacts hostPrimStore),
+                       testCase "keeps an importer when an interface gets the facts of a name of a store package" (test_installStoreInterfaceFacts hostPrimStore),
+                       testCase "keeps the object of a module after a new comment" (test_installKeepsObject hostPrimStore),
                        testCase "wraps a capi import of an RTS entry point" (test_installRtsCapi coreStore),
                        testCase "defines MIN_VERSION macros from the installed dependency versions" (test_installMinVersionMacros coreStore),
                        testCase "installs a package again when pkg-config gives new flags" (test_installPkgConfigFlags coreStore),
@@ -779,30 +771,24 @@ installFixture = D.objectWithExtraKeys $ do
 -- | One test for each code-quality fixture, so that the fixtures run in
 -- parallel. A fixture directory that cannot be read becomes one test that
 -- fails, because the test tree must not fail before the tests start.
-installFixtureTests :: IO (IO SeedStore -> IO SeedStore -> IO SeedStore -> [TestTree])
+installFixtureTests :: IO (IO SeedStore -> IO SeedStore -> [TestTree])
 installFixtureTests = do
   listing <- try $ do
     root <- findFixtureRoot "bin/aihc/test/Test/Fixtures/install/code-quality"
     names <- sort <$> listDirectory root
     pure (root, names)
-  pure $ \getPrimStore getCoreStore getOptimizedPrimStore ->
+  pure $ \getPrimStore getCoreStore ->
     case listing :: Either SomeException (FilePath, [FilePath]) of
       Left err -> [testCase "code-quality install fixtures" (assertFailure (displayException err))]
       Right (root, names) ->
-        [testCase name (testInstallFixture getPrimStore getCoreStore getOptimizedPrimStore root name) | name <- names]
+        [testCase name (testInstallFixture getPrimStore getCoreStore root name) | name <- names]
 
-testInstallFixture :: IO SeedStore -> IO SeedStore -> IO SeedStore -> FilePath -> FilePath -> Assertion
-testInstallFixture getPrimStore getCoreStore getOptimizedPrimStore root name = do
+testInstallFixture :: IO SeedStore -> IO SeedStore -> FilePath -> FilePath -> Assertion
+testInstallFixture getPrimStore getCoreStore root name = do
   let directory = root </> name
   fixture <- decodeYamlFile installFixture (directory </> "fixture.yaml") >>= either (assertFailure . T.unpack) pure
   assertBool (name <> ": empty expected diagnostic") (maybe True (not . null) (installFixtureError fixture))
-  -- A fixture at -O1 that needs only aihc-prim gets aihc-prim at -O1.
-  -- The level is a part of the key of a store package, so aihc-prim at
-  -- the default level does not serve it.
-  let getStore
-        | installFixtureNeedsBase fixture = getCoreStore
-        | installFixtureOptimization fixture == O1 = getOptimizedPrimStore
-        | otherwise = getPrimStore
+  let getStore = if installFixtureNeedsBase fixture then getCoreStore else getPrimStore
   withSandbox getStore ("aihc-" <> name) $ \sandbox -> do
     store <- sandboxStore sandbox "store"
     let absoluteInput = if installFixtureInput fixture == "." then directory else directory </> installFixtureInput fixture
@@ -1107,6 +1093,13 @@ test_testSuiteSplices getStore getEngineStore = do
 -- module. Before, the flatten command failed for such a name. The package
 -- generics-sop showed this. The splices run as native code, so the test
 -- needs no WebAssembly tools.
+--
+-- The body of a typed splice can be the only source of the type of its
+-- result. Then the flat module has a signature with this type. Before, the
+-- type was lost, and the flat module was ambiguous. The package
+-- text-builder-linear showed this. A type with a type variable gets no
+-- signature, because the variable has no name in the module. A type @Unit@
+-- of the package keeps its name. Before, the compiler wrote it as @()@.
 test_flattenOwnModule :: IO SeedStore -> Assertion
 test_flattenOwnModule getStore =
   withSandbox getStore "aihc-flatten-own-module" $ \sandbox -> do
@@ -1116,6 +1109,10 @@ test_flattenOwnModule getStore =
     output <- flattenWith (quietProgress SystemIO.stdout) (withNativeSplices [(mkPackageName "flatten-own-module", Nothing)]) (FlattenOptions (sandboxRoot sandbox </> "flat") False options)
     flat <- TIO.readFile (output </> "User.hs")
     assertBool ("the flat module imports Hidden:\n" <> T.unpack flat) ("import qualified Hidden as Flat.Hidden" `T.isInfixOf` flat)
+    typed <- TIO.readFile (output </> "Typed.hs")
+    assertBool ("the result of the splice has its type:\n" <> T.unpack typed) ("minBound) :: Flat.Prelude.Char)" `T.isInfixOf` typed)
+    assertBool ("the type Unit of the package is not the unit type:\n" <> T.unpack typed) ("Unit) :: Flat.Maker.Unit)" `T.isInfixOf` typed)
+    assertEqual "the result with a type variable" ["pass = ((\\ value_1 -> value_1))"] (filter ("pass =" `T.isPrefixOf`) (T.lines typed))
 
 -- | With @--unsafe-disable-th-sandbox=program@, a build runs the splices
 -- of the executable @program@ in a native program for the host, not in the
@@ -1987,7 +1984,8 @@ replSessionWith engine getStore =
 -- link and the packages of the constraints. The shared module has the
 -- modules of the fixture package @engine-NAME@, with the
 -- position-independent code model. The engine can read the files of the
--- fixture package. The action does not run when the
+-- fixture package. All packages are at @-O0@, as in the engine of a splice,
+-- thus they come from the engine store. The action does not run when the
 -- WebAssembly toolchain or Node.js is not installed.
 withEngineFixture :: IO (Maybe SeedStore) -> [String] -> String -> (Engine -> Assertion) -> Assertion
 withEngineFixture getStore constraints name action = do
@@ -2005,6 +2003,7 @@ withEngineFixture getStore constraints name action = do
               buildPackageConstraints = buildPackageConstraints options <> constraints,
               buildTarget = Wasm32Wasip3,
               buildEngineImage = True,
+              buildDependencyOptimization = Just O0,
               buildOutput = Just (root </> "guest.wasm")
             }
       image <- case images of
@@ -2014,7 +2013,8 @@ withEngineFixture getStore constraints name action = do
       result <-
         install
           ((defaultInstallOptions Wasm32Wasip3 fixtureRoot) {installStoreRoot = Just storeRoot, installBuildRoot = Just (root </> "fixture-build")})
-            { installPositionIndependent = True
+            { installPositionIndependent = True,
+              installDependencyOptimization = Just O0
             }
       linkSharedModule shared [] [installStorePath result </> "lib" </> "libengine-" <> name <> ".a"]
       withEngine (SystemIO.hPutStrLn SystemIO.stderr) (Just fixtureRoot) image $ \engine -> do
@@ -4343,9 +4343,11 @@ test_buildReusesAfterStorePackage getStore = do
       paths <- filter (".unit.cbor" `isSuffixOf`) <$> filesBelow root
       forM (sort paths) $ \path -> (,) path <$> getModificationTime path
 
--- | With @--dependency-optimization@, the store packages have the level of
--- the option, and the local packages have the level of @-O@. Thus the second
--- build uses the store packages of the first build, and it adds no entry.
+-- | At @-O0@, the store packages have the level 1, and the local packages
+-- have the level of @-O@. Thus the second build uses the store packages of
+-- the first build, and it adds no entry. A build with @--only-dependencies@
+-- also adds no entry, because it prepares the store for a usual build. The
+-- option @--dependency-optimization@ gives a different level.
 --
 -- The package @middle@ takes the part of a Hackage release above the local
 -- package @lower@. At @-O1@, it copies the body of @difference@ from the
@@ -4403,13 +4405,20 @@ test_buildDependencyLevel getStore =
     assertEqual "output and flags at -O1" ("7\n", [["O1"], ["O1"], ["O1"]]) first
     entries <- sort <$> listDirectory (store </> targetDirectory)
     writeLower "+"
-    second <- run O0 (Just O1)
+    second <- run O0 Nothing
     assertEqual "output and flags at -O0 with dependencies at -O1" ("13\n", [[], ["O1"], []]) second
     after <- sort <$> listDirectory (store </> targetDirectory)
     assertEqual "the builds use the store packages at -O1" entries after
+    _ <- build options {buildOptimization = O0, buildOnlyDependencies = True}
+    prepared <- sort <$> listDirectory (store </> targetDirectory)
+    assertEqual "--only-dependencies uses the store packages at -O1" entries prepared
     writeMiddle "5"
     third <- run O1 (Just O0)
     assertEqual "output and flags at -O1 with dependencies at -O0" ("15\n", [["O1"], [], ["O1"]]) third
+    -- A build with --lto has one level. Thus the default level of the
+    -- dependencies must not stop a build at -O0 with --lto.
+    caches <- newCommandCaches
+    _ <- withDependencyLevel Nothing =<< newModuleCompileConfig caches buildHostTarget (store </> targetDirectory) True O0
     merged <- try (build options {buildOptimization = O2, buildDependencyOptimization = Just O1})
     case merged of
       Left err -> assertBool ("the error names the option: " <> show err) ("--dependency-optimization" `isInfixOf` show (err :: IOException))

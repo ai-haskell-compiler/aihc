@@ -15,12 +15,13 @@ module Aihc.Cli.TypeArtifact
   ( TypeArtifact (..),
     decodeTypeArtifact,
     encodeTypeArtifactParts,
-    TypeImports (..),
-    typeArtifactTypeImports,
-    encodeTypeImports,
-    decodeTypeImports,
     encodeTypeInterface,
     decodeTypeInterface,
+
+    -- * Parts of other files
+    putOrigin,
+    getOrigin,
+    sectionAt,
   )
 where
 
@@ -79,7 +80,6 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.List.NonEmpty qualified as NonEmpty
-import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (listToMaybe, maybeToList)
 import Data.Set qualified as Set
@@ -89,18 +89,27 @@ import Data.Word (Word64)
 
 data TypeArtifact = TypeArtifact
   { typeArtifactModuleName :: !Text,
-    -- | The modules whose instances each module of a unit sees.
-    typeArtifactInstanceProviders :: Map Text [TcModuleIdentity],
     -- | The modules of other module groups that the module group of this
     -- module imports, each with its package. The facts of this module can
     -- refer to the facts of these modules and of the modules below them.
-    typeArtifactImports :: ![TcModuleIdentity],
+    --
+    -- This field and the next fields are lazy. Most consumers of a file use
+    -- only the facts.
+    typeArtifactImports :: [TcModuleIdentity],
+    -- | The modules that only the result of a splice of the module group
+    -- names. The facts of this module can also refer to their facts, but the
+    -- module group does not see their instances.
+    typeArtifactNamed :: [TcModuleIdentity],
     -- | The modules of this package that the module group imports only with
     -- a SOURCE pragma, also through a boot file. The facts of this module
     -- can refer to their types, but they are not below this module.
-    typeArtifactBoots :: ![Text],
+    typeArtifactBoots :: [Text],
     -- | The other modules of the module group of this module.
-    typeArtifactSiblings :: ![Text],
+    typeArtifactSiblings :: [Text],
+    -- | The modules of the module group that declare an instance. The
+    -- instances that a module sees are those of its module group and of each
+    -- module group below it, thus no artifact has the full list.
+    typeArtifactProviders :: [TcModuleIdentity],
     -- | The first unique of the facts. Each module group has its own
     -- range of uniques, see 'Aihc.Tc.Share.publishTcInterface'. The bytes
     -- of the facts have the difference from this number.
@@ -110,56 +119,6 @@ data TypeArtifact = TypeArtifact
     typeArtifactInterface :: TcInterface
   }
   deriving (Show)
-
--- | The part of the type artifact of a module that a consumer needs to find
--- the modules below it. The fields are those of 'TypeArtifact'.
-data TypeImports = TypeImports
-  { typeImportsModules :: ![TcModuleIdentity],
-    typeImportsBoots :: ![Text],
-    typeImportsSiblings :: ![Text],
-    -- | A number above each unique in the facts of the module.
-    typeImportsUniqueBound :: !Int
-  }
-
-typeArtifactTypeImports :: TypeArtifact -> TypeImports
-typeArtifactTypeImports artifact =
-  TypeImports
-    { typeImportsModules = typeArtifactImports artifact,
-      typeImportsBoots = typeArtifactBoots artifact,
-      typeImportsSiblings = typeArtifactSiblings artifact,
-      typeImportsUniqueBound = tcInterfaceUniqueBound (typeArtifactInterface artifact)
-    }
-
--- | The imports of the modules of a package, in one file.
---
--- A consumer follows the imports to all modules below it, and it then uses
--- the facts of a few of them. With this file, it reads no type artifact
--- before it uses a fact of the module.
-encodeTypeImports :: Map Text TypeImports -> BL.ByteString
-encodeTypeImports modules = BL.fromChunks [importsMagic, encodeSection [map entry (Map.toAscList modules)]]
-  where
-    entry (name, imports) =
-      putText name
-        <> putOriginGroups (typeImportsModules imports)
-        <> putList putText (typeImportsBoots imports)
-        <> putList putText (typeImportsSiblings imports)
-        <> putInt (typeImportsUniqueBound imports)
-
--- | The inverse of 'encodeTypeImports'. The reader decodes the entry of a
--- module when a consumer looks it up.
-decodeTypeImports :: BS.ByteString -> Either String (Map Text TypeImports)
-decodeTypeImports bytes
-  | BS.take magicSize bytes /= importsMagic = Left "the file does not have the format of this compiler"
-  | otherwise = do
-      section <- sectionAt 1 (sectionBytes bytes) magicSize (BS.length bytes)
-      Right (tableMap section 0 (keyedEntry getText (const entry)))
-  where
-    magicSize = BS.length importsMagic
-    entry = TypeImports <$> getOriginGroups <*> getList getText <*> getList getText <*> getInt
-
--- | The first bytes of the file with the imports. See 'artifactMagic'.
-importsMagic :: BS.ByteString
-importsMagic = "aihcimp1"
 
 -- | What a decoder resolves a reference against: the type constructors and
 -- the parts of the artifact. The decoder makes an entry of these tables when
@@ -172,7 +131,7 @@ data PartTable = PartTable
 -- | The first bytes of each file. The last character is the version of the
 -- format. Change it when the layout changes.
 artifactMagic :: BS.ByteString
-artifactMagic = "aihctyp2"
+artifactMagic = "aihctyp3"
 
 -- | The bytes of an artifact, and the bytes of its facts for a digest.
 --
@@ -188,12 +147,13 @@ encodeTypeArtifactParts artifact =
     header =
       encodeSection
         [ [ putText (typeArtifactModuleName artifact)
-              <> putList putOrigin (typeArtifactImports artifact)
+              <> putInt (typeArtifactUniqueBase artifact)
+              <> putOriginGroups (typeArtifactImports artifact)
+              <> putOriginGroups (typeArtifactNamed artifact)
               <> putList putText (typeArtifactBoots artifact)
               <> putList putText (typeArtifactSiblings artifact)
-              <> putInt (typeArtifactUniqueBase artifact)
-          ],
-          [putText name <> putOriginGroups providers | (name, providers) <- Map.toAscList (typeArtifactInstanceProviders artifact)]
+              <> putOriginGroups (typeArtifactProviders artifact)
+          ]
         ]
 
 -- | A size in the start of a file: 32 bits, the least significant byte
@@ -218,23 +178,23 @@ decodeTypeArtifact bytes
   | otherwise = do
       let array = sectionBytes bytes
           interfaceStart = sectionsStart + headerSize
-      header <- sectionAt 2 array sectionsStart interfaceStart
+      header <- sectionAt 1 array sectionsStart interfaceStart
       facts <- sectionAt 13 array interfaceStart (interfaceStart + interfaceSize)
       let !artifact = readEntry header 0 getMain 0
           getMain = do
             name <- getText
-            imports <- getList getOrigin
-            boots <- getList getText
-            siblings <- getList getText
             uniqueBase <- getInt
+            Later group <- later ((,,,,) <$> getOriginGroups <*> getOriginGroups <*> getList getText <*> getList getText <*> getOriginGroups)
+            let (imports, named, boots, siblings, providers) = group
             let !interface = readInterface uniqueBase facts
             pure
               TypeArtifact
                 { typeArtifactModuleName = name,
-                  typeArtifactInstanceProviders = tableMap header 1 (keyedEntry getText (const getOriginGroups)),
                   typeArtifactImports = imports,
+                  typeArtifactNamed = named,
                   typeArtifactBoots = boots,
                   typeArtifactSiblings = siblings,
+                  typeArtifactProviders = providers,
                   typeArtifactUniqueBase = uniqueBase,
                   typeArtifactInterface = interface
                 }
@@ -987,9 +947,8 @@ getOrigin :: Reader TcModuleIdentity
 getOrigin = TcModuleIdentity <$> getPackageId <*> getText
 
 -- | A list of modules, with one text for the names of adjacent modules of
--- one package. The list of the instance providers has hundreds of modules
--- and is in the artifact of each unit. One text for each name was the
--- largest part of the cost of that artifact. A module name has no line end.
+-- one package. One text for each name costs more than the names. A module
+-- name has no line end.
 putOriginGroups :: [TcModuleIdentity] -> Put
 putOriginGroups origins = putList putGroup (NonEmpty.groupWith moduleIdentityPackage origins)
   where

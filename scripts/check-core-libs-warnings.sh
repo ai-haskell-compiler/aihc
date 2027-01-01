@@ -22,6 +22,9 @@
 # default store. The script makes that store again on each run. Thus the
 # store has only the entries of the given aihc and of the present sources.
 # The aihc-play tests read that store.
+#
+# Each library and its dependencies have the level 0. Thus the store has one
+# entry for each library, and no library compiles two times.
 set -euo pipefail
 
 if [ "$#" -eq 0 ]; then
@@ -50,6 +53,6 @@ for directory in core-libs/*/; do
   # aihc-data has the runtime files of the compiler. It is not a package.
   [ -f "$directory/$library.cabal" ] || continue
   echo "Check the warnings of $library"
-  "$aihc" install "core-libs/$library" --no-code -O0 -Wall -Werror "$@" || status=1
+  "$aihc" install "core-libs/$library" --no-code -O0 --dependency-optimization 0 -Wall -Werror "$@" || status=1
 done
 exit "$status"

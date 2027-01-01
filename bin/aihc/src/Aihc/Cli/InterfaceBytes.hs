@@ -42,6 +42,7 @@ module Aihc.Cli.InterfaceBytes
     readEntry,
     tableList,
     tableMap,
+    tableLookup,
     keyedEntry,
     EntryArray,
     tableArray,
@@ -421,6 +422,24 @@ keyedEntry getKey getValue = do
 tableMap :: Section -> Int -> Reader (key, value) -> Map key value
 tableMap section number reader = LazyMap.fromDistinctAscList (tableList section number reader)
 {-# INLINE tableMap #-}
+
+-- | Find the value of a key in a table. The writer puts the entries in the
+-- order of the keys. The function reads only the entries that the search
+-- compares, thus a few searches cost less than a map of the table.
+tableLookup :: (Ord key) => Section -> Int -> Reader (key, value) -> key -> Maybe value
+tableLookup section number reader key = search 0 (tableSize section number)
+  where
+    entry = readEntry section number reader
+    search low high
+      | low >= high = Nothing
+      | otherwise =
+          let middle = (low + high) `div` 2
+              (found, value) = entry middle
+           in case compare key found of
+                LT -> search low middle
+                EQ -> Just value
+                GT -> search (middle + 1) high
+{-# INLINE tableLookup #-}
 
 -- | The entries of a table.
 tableList :: Section -> Int -> Reader value -> [value]

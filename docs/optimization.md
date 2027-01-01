@@ -228,9 +228,17 @@ An inliner pass stops when a round makes no progress. At `-O1`, each inliner
 pass has at most 2 rounds. At `-O2` and `-Os`, most have at most 4 rounds. At
 `-O1`, the later passes do most of the work of a third and a fourth round.
 
-Two rules make `-O0` code allocate less, and they also make the compile
-cheaper, because the module has less code:
+By default, the packages that are not local have the level 1 in a build at
+`-O0`. See `defaultDependencyLevel` in `bin/aihc/src/Aihc/Cli/Install.hs`.
+Then the plan of `-O0` applies to the local packages only. With `--lto` or
+`--dependency-optimization 0`, it applies to all packages.
 
+Three rules make `-O0` code allocate less, and none of them is a pass:
+
+- The desugarer gives `a && b` and `a || b` a case on the first operand, and
+  not a call of the library function. A call makes a thunk for the second
+  operand, and most conditions have such a thunk. The other levels inline the
+  two functions.
 - `quickPolicy` keeps the shared value of a closed dictionary. The other
   policies put the application of the dictionary function back at each use,
   because a later pass can select a method or make a specialized copy there.
@@ -240,9 +248,9 @@ cheaper, because the module has less code:
   literal and a lambda without captures. At the other levels, full laziness and
   the lift of constants make these constants in System FC.
 
-In the build of Parun with its dependencies, the two rules decreased the
-allocation of the compiler by 2.9%. The engine tests of Parun then allocated
-11% less.
+In a build of Parun with its dependencies at level 1, the three rules
+decreased the allocation of the compiler by 1.6%. The engine tests of Parun
+then allocated 50% less, and they used 30% less CPU time.
 
 `-O2` and `-Os` also run the heap points-to analysis of GRIN on the lowered
 whole program. See "Heap points-to analysis" below.

@@ -316,7 +316,10 @@ The level is part of the identity of an installed package.
 `aihc install -O2` writes a store entry next to the entry of the default level, and its manifest records the flag `O2`; `-O1` and `-Os` record `O1` and `Os`.
 `aihc build -O2` builds its modules and its packages at level 2, so the first optimized build of a store also builds `aihc-base` at level 2.
 
-`--dependency-optimization LEVEL` gives a different level to the packages that are not local, and to the build tools.
+At `-O0` without `--lto`, the packages that are not local and the build tools have the level 1.
+In all other cases, they have the level of `-O`.
+`--dependency-optimization LEVEL` gives them a different level.
+The WebAssembly engine of the splices and of the repl has the level 0 for all its packages.
 Each package has its own level in its store key, so a store package at level 1 is the same entry in a build at `-O0` and in a build at `-O1`.
 The option accepts two different levels only if each module compiles alone.
 A Hackage release can be above a local package.
@@ -401,8 +404,11 @@ At a level that optimizes, the stamp of a unit also names the optimizer interfac
 When a unit below compiles in the same build, the desugar task of the unit checks these interfaces, because the unit below writes them only in its own desugar task.
 If one of them changed, the unit compiles again.
 No interface is encoded to learn its digest: source digests come from parsing, and artifact digests are taken from the bytes as they are written.
-Each package writes `digests.cbor` next to its manifest, from which consumers take the digests of its interfaces and find the facts artifact of each module.
-Each package also writes `imports.cbor`, which has the imports of each type artifact of the package.
+Each package writes `digests.cbor` next to its manifest, from which consumers take the digests of its interfaces.
+Each package also writes `imports.cbor`, which has the module groups of the package, the facts artifact of each group, and the modules that each group imports.
+It leaves out an import that a lower group of the same package already gives, so a consumer visits fewer modules.
+The instance providers of each group are in `instances.cbor`, which a consumer reads only when it needs them.
+Thus a consumer opens a facts artifact only for a module whose facts it uses.
 With this file, a consumer finds the modules below an import and opens a type artifact only when it uses a fact of that module.
 
 `aihc build` takes a main module, a local Cabal package directory, or a Hackage package name with an optional version, as `aihc install` takes it.

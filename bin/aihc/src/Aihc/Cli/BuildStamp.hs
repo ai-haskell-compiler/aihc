@@ -465,10 +465,7 @@ data ModuleDigests = ModuleDigests
     -- | The digests of the facts of the unit of the module and of every
     -- unit below that unit, in the package and in the packages it depends
     -- on.
-    moduleTypeDigests :: !TypeDigests,
-    -- | The facts artifact of the unit of the module, relative to the
-    -- package.
-    moduleFactsArtifact :: !Text
+    moduleTypeDigests :: !TypeDigests
   }
   deriving (Eq, Show)
 
@@ -589,17 +586,15 @@ instance Cbor TypeDigests where
 
 instance Cbor ModuleDigests where
   toCbor value =
-    cborArray 4
-      <> cborText "aihc-moduledigests-3"
+    cborArray 3
+      <> cborText "aihc-moduledigests-4"
       <> toCbor (moduleScopeDigest value)
       <> toCbor (moduleTypeDigests value)
-      <> toCbor (moduleFactsArtifact value)
   fromCbor = do
-    expectArray 4
-    "aihc-moduledigests-3" <- getText
+    expectArray 3
+    "aihc-moduledigests-4" <- getText
     ModuleDigests
       <$!> fromCbor
-        <*!> fromCbor
         <*!> fromCbor
 
 instance Cbor PackageDigests where
