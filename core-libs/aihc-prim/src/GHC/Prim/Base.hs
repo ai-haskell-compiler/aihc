@@ -73,6 +73,8 @@ class (Functor f) => Applicative (f :: Type -> Type) where
   -- | Apply a function of two arguments to the values inside two structures.
   -- Do the effects from left to right.
   liftA2 :: (a -> b -> c) -> f a -> f b -> f c
+  {-# MINIMAL pure, ((<*>) | liftA2) #-}
+  (<*>) = liftA2 (\function -> function)
   first *> second = fmap (\_ value -> value) first <*> second
   liftA2 function left right = fmap function left <*> right
   first <* second = fmap (\value _ -> value) first <*> second
