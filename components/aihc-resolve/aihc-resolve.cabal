@@ -46,12 +46,18 @@ library
     Aihc.Resolve.Types
 
   other-modules:
+    Aihc.Resolve.Binder
     Aihc.Resolve.Boot
+    Aihc.Resolve.DoBlock
+    Aihc.Resolve.Import
     Aihc.Resolve.Infix
     Aihc.Resolve.Monad
+    Aihc.Resolve.Name
+    Aihc.Resolve.Pragma
     Aihc.Resolve.Result
     Aihc.Resolve.Scope
     Aihc.Resolve.Span
+    Aihc.Resolve.SyntaxName
     Aihc.Resolve.Warning
 
   hs-source-dirs: src
