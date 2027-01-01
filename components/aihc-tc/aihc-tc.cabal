@@ -82,6 +82,11 @@ library
     Aihc.Tc.Finalize
     Aihc.Tc.FunDep
     Aihc.Tc.Generalize
+    Aihc.Tc.Generate.Bind.Annotate
+    Aihc.Tc.Generate.Bind.FreeVars
+    Aihc.Tc.Generate.Bind.Group
+    Aihc.Tc.Generate.Bind.Residual
+    Aihc.Tc.Generate.Bind.Solve
     Aihc.Tc.Generate.Decl
     Aihc.Tc.Generate.Decl.Annotate
     Aihc.Tc.Generate.Decl.Check
