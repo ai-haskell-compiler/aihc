@@ -370,7 +370,9 @@ inferNameOccurrence ambient nameSyntax = do
       name = renderName nameSyntax
   target <- resolvedTermTarget nameSyntax
   mBinder <- lookupResolvedTerm name target
-  rejectUnidirectionalPatSyn sp name target
+  -- Only a constructor name can be a pattern synonym.
+  when (isConstructorName nameSyntax) $
+    rejectUnidirectionalPatSyn sp name target
   case mBinder of
     Just (TcIdBinder scheme _) -> do
       inst <- instantiateWithArgs scheme
@@ -1709,9 +1711,7 @@ spineHasQualifiedParameter ty frames = case frames of
 isConstructorArgument :: Expr -> Bool
 isConstructorArgument expr =
   case expr of
-    EVar name -> case T.uncons (nameText name) of
-      Just (first, _) -> isUpper first || first == ':'
-      Nothing -> False
+    EVar name -> isConstructorName name
     ESectionL {} -> True
     ESectionR {} -> True
     EParen inner -> isConstructorArgument inner
@@ -1719,6 +1719,13 @@ isConstructorArgument expr =
     ESourceSpan _ inner -> isConstructorArgument inner
     ETc _ inner -> isConstructorArgument inner
     _ -> False
+
+-- | Whether a name has the form of a constructor name.
+isConstructorName :: Name -> Bool
+isConstructorName name =
+  case T.uncons (nameText name) of
+    Just (first, _) -> isUpper first || first == ':'
+    Nothing -> False
 
 -- | Whether a name is the operator @$@ of the base library. It is in
 -- @GHC.Internal.Base@, and a test can declare it in @GHC.Base@.

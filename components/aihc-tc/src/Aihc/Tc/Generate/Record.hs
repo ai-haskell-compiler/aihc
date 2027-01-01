@@ -106,7 +106,12 @@ duplicateLabels labels = nub [label | (index, label) <- zip [0 :: Int ..] labels
 -- constructor information.
 recordUpdateHeads :: Maybe SourceSpan -> Maybe TcType -> [RecordField a] -> TcM [(RecordHead, Maybe DataConInfo)]
 recordUpdateHeads sp scrutineeType fields = do
-  ordinaryTypes <- getDataTypes
+  -- A selector and the constructors of its data type are in one module. Thus
+  -- one selector gives the only module to read.
+  ordinaryTypes <-
+    case selectors of
+      (_, TcModuleIdentity packageId moduleName', _) : _ -> getModuleDataTypes (moduleName', packageId)
+      [] -> getDataTypes
   familyInstances <- getDataFamilyInstances
   kinds <- getKinds
   let familyTypes =
