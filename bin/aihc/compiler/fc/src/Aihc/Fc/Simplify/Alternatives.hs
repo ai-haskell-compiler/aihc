@@ -543,7 +543,7 @@ nestedComponentCase env scrutinee binder alternatives
     position <- length before,
     flat <- before <> fields <> after,
     Just reps <- traverse (repOf types . binderType) flat,
-    count <- T.pack (show (length flat)),
+    count <- T.show (length flat),
     -- 'passTypeNames' has the unboxed tuples.
     newCon <- wiredGhcTypes (tePrimPackage types) ("Tuple" <> count <> "#") SortDataConstructor,
     newTyCon <- wiredGhcTypes (tePrimPackage types) ("Tuple" <> count <> "#") SortTypeConstructor,

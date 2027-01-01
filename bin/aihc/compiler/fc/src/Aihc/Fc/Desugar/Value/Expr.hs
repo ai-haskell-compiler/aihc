@@ -2120,7 +2120,7 @@ desugarCmdCase env variables stackType resultType scrutinee alternatives = do
       pure (Syn.CaseAlt annotations pattern' rhs', leaves)
     branch specs command = do
       Unique unique <- freshUnique
-      let key = cmdBranchPrefix <> T.pack (show unique)
+      let key = cmdBranchPrefix <> T.show unique
       pure (Syn.EVar (Syn.Name Nothing Syn.NameVarId key noSourceSpan Nothing Nothing Nothing), (key, specs, command))
     guardQualifierSpecs qualifier =
       case qualifier of
@@ -3043,7 +3043,7 @@ desugarStaticSite span' = do
   TcModuleIdentity currentPackage currentModule <- gets vsModuleOrigin
   source <- gets vsModuleSource
   let (line, column) = maybe (0, 0) (\at -> (Source.locationStartLine at, Source.locationStartCol at)) (span' >>= spanLocation source)
-      site = T.intercalate "\n" [packageIdText currentPackage, currentModule, T.pack (show line), T.pack (show column)]
+      site = T.intercalate "\n" [packageIdText currentPackage, currentModule, T.show line, T.show column]
       bytes = BS.pack (map (fromIntegral . fromEnum) (T.unpack site))
   pure (ExLit (LitAddr representation bytes) addrHashType)
 

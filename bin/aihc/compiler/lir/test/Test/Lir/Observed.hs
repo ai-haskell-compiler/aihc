@@ -250,8 +250,8 @@ forceCollection (Module items) =
         array = Var "stress_roots"
         words' = Var "stress_words"
         element index = byteAddress (OperandVar array) (8 * index)
-        root index = Var ("stress_root_" <> T.pack (show index))
-        moved index = Var ("stress_moved_" <> T.pack (show index))
+        root index = Var ("stress_root_" <> T.show index)
+        moved index = Var ("stress_moved_" <> T.show index)
         collect instruction = case instruction of
           Instruction _ (Call (Symbol "aihc_heap_collect_replay") (capability : packedWords : srt : _)) ->
             [Instruction [array] (StackAlloc (8 * max 1 (toInteger (length roots))) (byteAlignment 8))]

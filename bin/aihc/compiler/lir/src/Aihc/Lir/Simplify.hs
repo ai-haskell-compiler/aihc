@@ -678,7 +678,7 @@ branchOnOrders uses function
           | Set.member candidate labels = search (n + 1)
           | otherwise = candidate
           where
-            candidate = Label (base <> "$order" <> T.pack (show n))
+            candidate = Label (base <> "$order" <> T.show n)
 
 -- | A zero extension from i1 can only produce zero or one.
 -- Keep the extension if another instruction or an edge argument reads it.

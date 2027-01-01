@@ -751,7 +751,7 @@ addGlobal name object = do
   writeColumn (objectSymbolGlobals object) identifier True
 
 localText :: Int -> Text
-localText identifier = ".L" <> T.pack (show identifier)
+localText identifier = ".L" <> T.show identifier
 
 defineLabel :: Object s -> Section s -> Int -> Name -> ST s (Either ObjectError ())
 defineLabel object section offset name = do
@@ -1305,7 +1305,7 @@ layoutObjectWith keepNames object = do
                 IntMap.fromList
                   ( zip
                       [identifier | ((_, identifier), row) <- needed, not (symbolRowGlobal row), defined row]
-                      ["l" <> T.pack (show index) | index <- [0 :: Int ..]]
+                      ["l" <> T.show index | index <- [0 :: Int ..]]
                   )
           emitted (name, identifier) = IntMap.findWithDefault name identifier privateLabels
           ordered = sortOn fst [(emitted named, (named, row)) | (named, row) <- needed]
@@ -1497,7 +1497,7 @@ mergeImages keepNames images = do
         Map.fromList
           ( zip
               (sortOn (\entry -> (symbolName (definitionArray ! entry), entry)) [entry | (entry, symbol) <- zip [0 ..] definitions, not (symbolGlobal symbol)])
-              ["l" <> T.pack (show index) | index <- [0 :: Int ..]]
+              ["l" <> T.show index | index <- [0 :: Int ..]]
           )
       emitted entry symbol
         | keepNames = symbol

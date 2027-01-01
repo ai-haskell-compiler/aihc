@@ -293,5 +293,5 @@ bootFixityWarnings moduleScope' bootScope boot =
             Infix -> "infix"
             InfixL -> "infixl"
             InfixR -> "infixr",
-          T.pack (show precedence)
+          T.show precedence
         ]

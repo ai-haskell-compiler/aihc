@@ -323,7 +323,7 @@ orderSymbols placed =
 -- position is not a position of an image symbol.
 atomStartSymbols :: [Symbol] -> [(Int, Symbol)]
 atomStartSymbols symbols =
-  [ (-1 - index, Symbol ("lt" <> T.pack (show index)) False (symbolSection symbol) (symbolOffset symbol - symbolTag symbol) 0 False)
+  [ (-1 - index, Symbol ("lt" <> T.show index) False (symbolSection symbol) (symbolOffset symbol - symbolTag symbol) 0 False)
   | (index, symbol) <- zip [0 :: Int ..] (filter ((/= 0) . symbolTag) symbols)
   ]
 

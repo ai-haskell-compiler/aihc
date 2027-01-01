@@ -129,7 +129,7 @@ lowerCallbackPool call signature = do
   let Symbol pool = callbackPoolSymbol call
       stop = Symbol (pool <> "_stop")
       info = Symbol (pool <> "_info")
-      entries = [Symbol (pool <> "_" <> T.pack (show index)) | index <- [0 .. callbackPoolSize - 1]]
+      entries = [Symbol (pool <> "_" <> T.show index) | index <- [0 .. callbackPoolSize - 1]]
   target <- targetM
   emitItem (ItemData (DataItem (Symbol pool) Internal True (toInteger (lowerWordSize target)) 0 (concatMap (\entry -> [DataCode (Just entry), DataNull, DataNull, DataNull]) entries)))
   callbackStopFunction info stop signature

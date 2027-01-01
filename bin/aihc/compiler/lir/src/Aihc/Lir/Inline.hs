@@ -310,7 +310,7 @@ mergeTailCallees root members
 data Copy = Copy !Text !Int !Function
 
 copyPrefix :: Copy -> Text
-copyPrefix (Copy prefix index _) = prefix <> T.pack (show index) <> "$"
+copyPrefix (Copy prefix index _) = prefix <> T.show index <> "$"
 
 copyResults :: Copy -> [Type]
 copyResults (Copy _ _ callee) = functionResults callee

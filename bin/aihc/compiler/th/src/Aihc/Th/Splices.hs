@@ -604,7 +604,7 @@ data QuoteField
 -- @Aihc.TH.Splice@, which exports the fields.
 quasiQuoteBody :: QuoteField -> Text -> Text -> Expr
 quasiQuoteBody field quoter text =
-  EApp (EApp (EVar (mkName (Just "Aihc.TH.Splice") NameVarId fieldName)) (EVar quoterName)) (EString text (T.pack (show (T.unpack text))))
+  EApp (EApp (EVar (mkName (Just "Aihc.TH.Splice") NameVarId fieldName)) (EVar quoterName)) (EString text (T.show (T.unpack text)))
   where
     fieldName =
       case field of
@@ -648,8 +648,8 @@ locateNestedSplices request = runIdentity . traverseSplicesAt expression typeSpl
                 <> [EParen body]
             )
         Nothing -> body
-    text value = EString value (T.pack (show (T.unpack value)))
-    number value = EInt (toInteger value) TInteger (T.pack (show value))
+    text value = EString value (T.show (T.unpack value))
+    number value = EInt (toInteger value) TInteger (T.show value)
 
 -- | The name of the splice package. All the modules of a package use one
 -- splice package, so its copies of the modules of the package compile one
@@ -695,7 +695,7 @@ spliceModuleName = "AihcSplice"
 -- | The name of the closure that runs a splice, from its position in
 -- 'moduleSplices'.
 spliceClosureName :: Int -> Text
-spliceClosureName index = "aihcSplice" <> T.pack (show index)
+spliceClosureName index = "aihcSplice" <> T.show index
 
 -- | The source text of the splice module of a request.
 spliceModuleText :: SpliceRequest -> Text

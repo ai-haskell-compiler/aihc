@@ -477,7 +477,7 @@ snapshotTest directory name = testCase name $ do
   assertBool "info tables have 4-byte words" ("\t.p2align\t2, 0x0" `T.isInfixOf` assembly)
   forM_ (snapshotFixtureWasmIntegerFields fixture) $ \(globalName, expected) -> do
     let fields =
-          [ [T.pack (show ty) | DataInt ty _ <- dataFields item]
+          [ [T.show ty | DataInt ty _ <- dataFields item]
           | ItemData item <- moduleItems lirModule,
             dataName item == Symbol (renderLinkedGlobalSymbol globalName)
           ]

@@ -127,7 +127,7 @@ boxedTupleTyConName arity =
   case arity of
     0 -> "Unit"
     1 -> "Solo"
-    _ -> "Tuple" <> T.pack (show arity)
+    _ -> "Tuple" <> T.show arity
 
 -- | The name of the boxed tuple data constructor of one arity, as
 -- @GHC.Tuple@ declares it: @()@, @MkSolo@, @(,)@ and so on.
@@ -144,20 +144,20 @@ boxedTupleDataConName arity =
 -- FC name cannot hold. The FC desugarer and the GRIN lowering spell the
 -- same name.
 unboxedTupleTyConName :: Int -> Text
-unboxedTupleTyConName arity = "Tuple" <> T.pack (show arity) <> "#"
+unboxedTupleTyConName arity = "Tuple" <> T.show arity <> "#"
 
 -- | The class in @GHC.Classes@ that is the constraint tuple of one arity.
 constraintTupleTyConName :: Int -> Text
-constraintTupleTyConName arity = "CTuple" <> T.pack (show arity)
+constraintTupleTyConName arity = "CTuple" <> T.show arity
 
 -- | The primitive declaration names the unboxed sum type.
 unboxedSumTyConName :: Int -> Text
-unboxedSumTyConName arity = "Sum" <> T.pack (show arity) <> "#"
+unboxedSumTyConName arity = "Sum" <> T.show arity <> "#"
 
 -- | Each alternative has a distinct name that System FC can print.
 unboxedSumDataConName :: Int -> Int -> Text
 unboxedSumDataConName alternative arity =
-  "Sum" <> T.pack (show arity) <> "_" <> T.pack (show alternative) <> "#"
+  "Sum" <> T.show arity <> "_" <> T.show alternative <> "#"
 
 -- | The deriving-reference table of the aihc core libraries, given the
 -- identity of the @aihc-prim@ package.

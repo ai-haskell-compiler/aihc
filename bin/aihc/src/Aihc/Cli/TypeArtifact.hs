@@ -655,7 +655,7 @@ tyLitSortTag literal =
 tyLitPayload :: TyLit -> Text
 tyLitPayload literal =
   case literal of
-    TyLitNat value -> T.pack (show value)
+    TyLitNat value -> T.show value
     TyLitSymbol value -> value
     TyLitChar value -> T.singleton value
 

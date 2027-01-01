@@ -758,7 +758,7 @@ sumCandidate types count declaredType function = do
         let shape' = Shape con arguments [FieldShape ty rep (if Set.member (con, index) nested then fst <$> List.lookup (con, index) nestedFields else Nothing) | (index, ty, rep) <- zip3 [0 ..] fields fieldReps]
             payload = case shapeFields shape' of
               [(ty, _)] -> PayloadField ty
-              flat -> PayloadTuple (wired ("Tuple" <> T.pack (show (length flat)) <> "#") SortDataConstructor) (map snd flat <> map fst flat)
+              flat -> PayloadTuple (wired ("Tuple" <> T.show (length flat) <> "#") SortDataConstructor) (map snd flat <> map fst flat)
          in SumAlternative (wired (unboxedSumDataConName ordinal arity) SortDataConstructor) shape' payload
       result nested =
         let alternatives = zipWith3 (alternative nested) [1 ..] constructors reps
@@ -1374,7 +1374,7 @@ splitFunction takesApart types self declaredType workerName demands function =
             guard (any isJust products)
             let components = zipWith3 Component componentTypes reps products
                 flat = concat [maybe [(ty, rep)] shapeFields shape | Component ty rep shape <- components]
-                count = T.pack (show (length flat))
+                count = T.show (length flat)
                 -- 'passTypeNames' has the unboxed tuples.
                 returnedCon = wiredGhcTypes primPackage ("Tuple" <> count <> "#") SortDataConstructor
                 returnedTyCon = wiredGhcTypes primPackage ("Tuple" <> count <> "#") SortTypeConstructor
@@ -1398,7 +1398,7 @@ splitFunction takesApart types self declaredType workerName demands function =
           | isLiftedType env ty -> Nothing
           | otherwise -> Just ReturnField
         _ -> do
-          let size = T.pack (show (length fields))
+          let size = T.show (length fields)
               -- 'passTypeNames' has the unboxed tuples.
               tupleCon = wiredGhcTypes primPackage ("Tuple" <> size <> "#") SortDataConstructor
               tupleType = wiredGhcTypes primPackage ("Tuple" <> size <> "#") SortTypeConstructor

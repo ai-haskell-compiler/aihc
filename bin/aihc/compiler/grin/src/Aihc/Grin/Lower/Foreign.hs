@@ -160,7 +160,7 @@ foreignFunction env call dependencies argumentTypes resultType resultRep = do
       modify' (\state -> state {lowerForeignFunctions = Map.insert key functionName (lowerForeignFunctions state)})
       argumentGroups <-
         mapM
-          (\(index, argumentType) -> freshVarsForType env ("foreign_argument_" <> T.pack (show index), argumentType))
+          (\(index, argumentType) -> freshVarsForType env ("foreign_argument_" <> T.show index, argumentType))
           (zip [0 :: Int ..] argumentTypes)
       body <- lowerForeignCallBody env call dependencies argumentTypes (map (map GrinVarValue) argumentGroups) resultType resultRep
       emitFunction

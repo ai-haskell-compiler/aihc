@@ -297,9 +297,9 @@ compareModules expected actual =
       | left == right || field == "visible_exports" = []
       | otherwise = [Difference (prefix field) "order" (T.unwords (map renderIdentity left)) (T.unwords (map renderIdentity right))]
     renderDoc (NormalizedDoc since doc) =
-      maybe "" (\v -> "@since " <> T.pack (show v) <> " ") since <> TE.decodeUtf8 (BL.toStrict (Aeson.encode doc))
-    renderArgs args = T.intercalate "; " [T.pack (show n) <> ": " <> renderDoc d | (n, d) <- Map.toList args]
-    renderFixity (Fixity prec direction) = T.pack (show direction) <> " " <> T.pack (show prec)
+      maybe "" (\v -> "@since " <> T.show v <> " ") since <> TE.decodeUtf8 (BL.toStrict (Aeson.encode doc))
+    renderArgs args = T.intercalate "; " [T.show n <> ": " <> renderDoc d | (n, d) <- Map.toList args]
+    renderFixity (Fixity prec direction) = T.show direction <> " " <> T.show prec
 
 -- Hoogle -----------------------------------------------------------------------------
 
@@ -376,7 +376,7 @@ renderReport report =
     verdictLine =
       case reportVerdict report of
         Pass -> "PASS"
-        Fail -> "FAIL " <> T.pack (show (length (reportDifferences report))) <> " differences"
+        Fail -> "FAIL " <> T.show (length (reportDifferences report)) <> " differences"
     renderDifference d =
       [ differenceField d <> " " <> differenceKey d,
         "  expected: " <> differenceExpected d,

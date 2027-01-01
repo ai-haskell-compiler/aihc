@@ -71,7 +71,7 @@ fixtureTest backend directory name = testCase name $ do
 difference :: FilePath -> Text -> Text -> Text
 difference path expected actual =
   T.unlines
-    [ T.pack path <> " differs at line " <> T.pack (show (length common + 1)),
+    [ T.pack path <> " differs at line " <> T.show (length common + 1),
       "expected: " <> line (drop (length common) expectedLines),
       "actual:   " <> line (drop (length common) actualLines),
       "",
