@@ -101,6 +101,10 @@ library
     Aihc.Tc.Generate.PatternBranch
     Aihc.Tc.Generate.Record
     Aihc.Tc.Instantiate
+    Aihc.Tc.Kind.Constructor
+    Aihc.Tc.Kind.Substitution
+    Aihc.Tc.Kind.Syntax
+    Aihc.Tc.Kind.Unify
     Aihc.Tc.KindGeneralize
     Aihc.Tc.Monad.Declaration
     Aihc.Tc.Monad.Diagnostics
