@@ -9,9 +9,11 @@
 -- and the order in which the threads finish do not change it. Each
 -- result is in normal form when the map returns it.
 module Aihc.Util.Parallel
-  ( evaluateInOrder,
+  ( evaluateBefore,
+    evaluateInOrder,
     parallelMap,
     parallelMapIO,
+    shareCells,
   )
 where
 
@@ -55,11 +57,24 @@ parallelMap f inputs = unsafePerformIO $ do
 -- nothing. An element that is an exception gives the exception to each
 -- reader of the element.
 evaluateInOrder :: [a] -> ()
-evaluateInOrder elements = unsafePerformIO $ do
+evaluateInOrder elements = unsafePerformIO (runInOrder elements)
+{-# NOINLINE evaluateInOrder #-}
+
+-- | Evaluate each element as 'evaluateInOrder' does, and then the value.
+--
+-- The value can be strict in the elements. An optimizer can evaluate the
+-- elements of such a value before a call of 'evaluateInOrder', one after
+-- the other. Here the value is an argument that the function reads after an
+-- effect.
+evaluateBefore :: [a] -> value -> value
+evaluateBefore elements value = unsafePerformIO (runInOrder elements >> evaluate value)
+{-# NOINLINE evaluateBefore #-}
+
+runInOrder :: [a] -> IO ()
+runInOrder elements = do
   capabilities <- getNumCapabilities
   when (capabilities > 1 && not (null (drop 1 elements))) $
     runActions (2 * capabilities) (map (void . evaluate) elements)
-{-# NOINLINE evaluateInOrder #-}
 
 -- | Run an action for each element of a list, on all the capabilities. The
 -- results keep the order of the list. An exception of an action goes to the
@@ -108,6 +123,22 @@ data Cells = Cells
 freeCells :: MVar [Cells]
 freeCells = unsafePerformIO (newMVar [])
 {-# NOINLINE freeCells #-}
+
+-- | Give the mutable objects that an action names to all the capabilities.
+-- The action does not run.
+--
+-- A thread that gives its local data to other threads through new mutable
+-- objects must call this function first, while the objects are empty. See
+-- 'Cells'.
+shareCells :: IO () -> IO ()
+shareCells action = do
+  modifyMVar_ sharedCells (const (pure [action]))
+  modifyMVar_ sharedCells (const (pure []))
+
+-- | The cells on their way to the other capabilities.
+sharedCells :: MVar [IO ()]
+sharedCells = unsafePerformIO (newMVar [])
+{-# NOINLINE sharedCells #-}
 
 -- | Run the actions on the given number of threads, each action on the
 -- next free thread. The call returns when all the threads end. It ignores an

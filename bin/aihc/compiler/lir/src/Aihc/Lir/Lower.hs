@@ -83,6 +83,7 @@ where
 
 import Aihc.Grin.Analysis (freeExprVars)
 import Aihc.Grin.Gc (GcGrinProgram, entryGcProgram, gcGrinProgram, thunkOwnerWords)
+import Aihc.Grin.Parallel (evaluateFacts, overFunctions)
 import Aihc.Grin.Srt
 import Aihc.Grin.Syntax
 import Aihc.Lir.Inline (mergeTailCallees)
@@ -100,7 +101,7 @@ import Aihc.Lir.Lower.Foreign (lowerCallbackPool, lowerForeignExportEntry)
 import Aihc.Lir.Lower.Check (checkThunkFields, evalWith)
 import Aihc.Lir.Lower.Runtime (generateHelper, runLower, runtimeLirUnit, runtimeShapeItems)
 import Aihc.Lir.Lower.Entry (indirectEntryItems, indirectEntryUnit, lowerEnumerationEntries, lowerExecutableMain, lowerWasip3Entry, threadDoneContinuation)
-import Aihc.Lir.Lower.Copies (Weighted (..), copiedContinuations, grinExprSizeOf, splitGroups, tailCallCallers, tailCallGroups)
+import Aihc.Lir.Lower.Copies (Copies (..), Weighted (..), copiedContinuations, grinExprSizeOf, splitGroups, tailCallCallers, tailCallGroups)
 import Aihc.Lir.Lower.Expr (compileExpr, isCompactResult)
 import Aihc.Lir.Simplify (eliminateRedundantBlockParameters)
 import Aihc.Lir.Syntax
@@ -192,10 +193,11 @@ lowerPartitionable settings =
 -- size gives 'Nothing', and the consumer lowers it with 'lowerModuleTo'. See
 -- 'partitionedModuleSize'.
 --
--- The first list holds the parts. Each part has its own state. The first
--- part holds the static objects, the info tables, and the other items that
--- are not functions. It takes more time than each other part, so it starts
--- first. The function groups of the module go to the other parts in order.
+-- The first list holds the parts, each with its size. Each part has its own
+-- state. The first part holds the static objects, the info tables, and the
+-- other items that are not functions. It takes more time than each other
+-- part, so it has the largest size.
+-- The function groups of the module go to the other parts in order.
 -- See 'splitGroups'. Only the GRIN code sets the parts. Thus the parts, and
 -- the object that a consumer makes from them, do not depend on the number
 -- of capabilities that run them.
@@ -210,16 +212,20 @@ lowerPartitionable settings =
 -- private symbols of each part apart, and must let a part name a private
 -- symbol of another part. See
 -- 'Aihc.Native.Object.mergeImages'.
-lowerModulePartsTo :: (Monad m) => Int -> LowerTarget -> ModuleSettings -> GcGrinProgram -> Maybe ([(Map Symbol Signature -> Item -> m ()) -> m (Either LowerError LowerPartUses)], [LowerPartUses] -> (Map Symbol Signature -> Item -> m ()) -> m (Either LowerError ()))
+lowerModulePartsTo :: (Monad m) => Int -> LowerTarget -> ModuleSettings -> GcGrinProgram -> Maybe ([(Int, (Map Symbol Signature -> Item -> m ()) -> m (Either LowerError LowerPartUses))], [LowerPartUses] -> (Map Symbol Signature -> Item -> m ()) -> m (Either LowerError ()))
 lowerModulePartsTo leastSize target settings gcProgram
   -- The test reads only the program. The environment and the actions have a
   -- cost, and 'lowerModuleTo' makes them again for a small module.
-  | sum (map (grinExprSizeOf . grinFunctionBody) (grinFunctions (gcGrinProgram gcProgram))) < leastSize = Nothing
-  | otherwise = Just (map runPart ((unitChecks actions <> unitObjects actions <> unitLiterals actions) : splitGroups (unitGroups actions)), runTables)
+  | sum (map (grinExprSizeOf . grinFunctionBody) (grinFunctions program)) < leastSize = Nothing
+  | otherwise =
+      evaluateFacts program [length groups `seq` (), stateUnit initial `seq` ()] $
+        Just (map (fmap runPart) ((maxBound, unitChecks actions <> unitObjects actions <> unitLiterals actions) : groups), runTables)
   where
+    program = gcGrinProgram gcProgram
+    groups = splitGroups (unitGroups actions)
     options = libraryOptions target settings
     env = lowerEnvironment options gcProgram
-    actions = unitActions env (gcGrinProgram gcProgram)
+    actions = unitActions env program
     initial = initialLowerState options env gcProgram
     runPart part output = fmap (partUses . stateUnit) <$> consumeActions False env output initial part
     partUses unit = LowerPartUses (unitSrtUses unit) (unitHelpers unit)
@@ -287,14 +293,11 @@ unitActions env program@(GrinProgram _ _ _ _ functions _ _ _ _) =
   UnitActions
     { unitChecks = [mapM_ failWith (programRepError program)],
       unitGroups =
-        [ Weighted (envSymbol env (grinFunctionName function)) (sum (map (grinExprSizeOf . grinFunctionBody) (function : members function <> copies))) (lowerFunctionGroup env function (members function) copies)
-        | function <- functions,
-          grinFunctionName function `Set.notMember` envForwardingFunctions env,
-          grinFunctionName function `Set.notMember` grouped,
-          let copies = copiedContinuations env byName grouped (grinFunctionName function : map grinFunctionName (members function))
+        [ Weighted (envSymbol env (grinFunctionName function)) size (lowerFunctionGroup env function (members function) copies)
+        | (function, Copies copies size) <- zip roots (evaluateFacts program [grouped `seq` (), byName `seq` ()] (overFunctions groupCopies roots))
         ],
       unitObjects =
-        map (lowerStaticObject env) (programStaticObjects program)
+        map (lowerStaticObject env) (staticReferenceObjects (envStaticReferences env))
           <> map lowerInfo (envInfos env)
           <> [lowerCallbackPool call signature | call <- grinForeignCalls program, GrinForeignWrapper signature <- [grinForeignCallTarget call]]
           <> [lowerEnumerationEntries env enumeration | Just enumeration <- [envEnumeration env], lowerUnitKind (envOptions env) == LibraryUnit]
@@ -308,6 +311,15 @@ unitActions env program@(GrinProgram _ _ _ _ functions _ _ _ _) =
     groups = tailCallGroups absorbed [grinFunctionName function | function <- functions]
     grouped = Set.fromList (concat (Map.elems groups))
     members function = [byName Map.! member | member <- Map.findWithDefault [] (grinFunctionName function) groups]
+    roots =
+      [ function
+      | function <- functions,
+        grinFunctionName function `Set.notMember` envForwardingFunctions env,
+        grinFunctionName function `Set.notMember` grouped
+      ]
+    groupCopies function =
+      let copies = copiedContinuations env byName grouped (grinFunctionName function : map grinFunctionName (members function))
+       in Copies copies (sum (map (grinExprSizeOf . grinFunctionBody) (function : members function <> copies)))
 
 -- | Lower a function together with the functions that only it reaches by
 -- tail calls, and merge their Lir functions into one. See

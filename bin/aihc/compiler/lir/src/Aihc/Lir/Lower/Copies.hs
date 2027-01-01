@@ -2,6 +2,7 @@
 module Aihc.Lir.Lower.Copies
   ( Weighted (..),
     splitGroups,
+    Copies (..),
     copiedContinuations,
     grinExprSizeOf,
     tailCallCallers,
@@ -16,6 +17,7 @@ import Aihc.Lir.Lower.Env (LowerEnv (..))
 import Aihc.Lir.Lower.Monad (LowerM, envSettings)
 import Aihc.Lir.Syntax
 import Aihc.Util.Occurrences qualified as Occurrences
+import Control.DeepSeq (NFData (..))
 import Control.Monad (when)
 import Data.Char (ord)
 import Data.Foldable (for_)
@@ -42,19 +44,27 @@ data Weighted = Weighted
 -- it. A change in one function changes its own part, and the parts after it
 -- until the next common end. The least size is a power of two, so it stays
 -- the same for almost each change of the module. It gives fewer than 32
--- parts.
-splitGroups :: [Weighted] -> [[LowerM ()]]
+-- parts. Each part has its size.
+splitGroups :: [Weighted] -> [(Int, [LowerM ()])]
 splitGroups weighted = go 0 [] weighted
   where
     least = last (takeWhile (<= max 2048 (sum (map weightedSize weighted) `div` 16)) (iterate (* 2) 2048))
-    go _ part [] = [reverse part | not (null part)]
+    go size part [] = [(size, reverse part) | not (null part)]
     go size part (group : rest)
-      | size' >= 2 * least || (size' >= least && endsPart (weightedName group)) = reverse part' : go 0 [] rest
+      | size' >= 2 * least || (size' >= least && endsPart (weightedName group)) = (size', reverse part') : go 0 [] rest
       | otherwise = go size' part' rest
       where
-        size' = size + weightedSize group
+        !size' = size + weightedSize group
         part' = weightedAction group : part
     endsPart (Symbol name) = T.foldl' (\hash char -> (hash * 31 + ord char) `mod` 1000003) 7 name `mod` 32 == 0
+
+-- | The functions that a merge group copies, and the GRIN size of the group
+-- with the copies.
+data Copies = Copies ![GrinFunction] !Int
+
+-- | The functions of the program are already evaluated.
+instance NFData Copies where
+  rnf (Copies functions _) = foldr seq () functions
 
 -- | The small continuations that a merge group reaches by tail calls, and
 -- that the lowering copies into the group. A continuation that is called

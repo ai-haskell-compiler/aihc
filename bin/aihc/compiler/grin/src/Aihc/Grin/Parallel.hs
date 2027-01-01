@@ -6,11 +6,12 @@
 module Aihc.Grin.Parallel
   ( mapFunctions,
     overFunctions,
+    evaluateFacts,
   )
 where
 
 import Aihc.Grin.Syntax
-import Aihc.Util.Parallel (parallelMap)
+import Aihc.Util.Parallel (evaluateBefore, parallelMap)
 import Control.DeepSeq (NFData)
 
 -- | Change each function of a program. See 'overFunctions'.
@@ -37,6 +38,15 @@ overFunctions :: (NFData result) => (GrinFunction -> result) -> [GrinFunction] -
 overFunctions result functions
   | isLarge functions = parallelMap result functions
   | otherwise = map result functions
+
+-- | Evaluate the facts of a large program on all the capabilities, and then
+-- the value that reads them. Each element evaluates one fact. A fact can
+-- read other facts of the list, and these facts must come first. For a
+-- small program, the result is the value alone.
+evaluateFacts :: GrinProgram -> [()] -> value -> value
+evaluateFacts program facts value
+  | isLarge (grinFunctions program) = evaluateBefore facts value
+  | otherwise = value
 
 -- | Whether a program has more functions than a module.
 isLarge :: [GrinFunction] -> Bool

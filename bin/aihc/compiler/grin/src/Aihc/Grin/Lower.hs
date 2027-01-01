@@ -209,7 +209,7 @@ withCurrentValue name action = do
 -- ever a node built where it is used, saturated or partial, exactly like the
 -- partial application of a function next to it, so a global holding the same
 -- node would never be referred to. A nullary one is a shared value, but its
--- layout already says so: 'programStaticObjects' and the interpreter both
+-- layout already says so: 'staticReferenceObjects' and the interpreter both
 -- give a constructor with no fields one object that every use of the name
 -- refers to, so that @casMutVar#@ and pointer equality see one identity.
 lowerTypeDecl :: LowerEnv -> Fc.TypeDecl -> LowerM TopParts

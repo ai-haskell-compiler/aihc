@@ -30,7 +30,7 @@ tests =
             ("unboxed", True),
             ("Unit", False)
           ]
-          [(staticObjectName object, staticObjectTraced object) | object <- programStaticObjects program],
+          [(staticObjectName object, staticObjectTraced object) | object <- staticReferenceObjects (programStaticReferences program)],
       testCase "an object from another compilation unit enters the table" $
         assertEqual
           "usesImported"
