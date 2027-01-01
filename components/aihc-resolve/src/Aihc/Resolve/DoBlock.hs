@@ -26,7 +26,6 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (mapMaybe)
 import Data.Set qualified as Set
 import Data.Text (Text)
-import Data.Text qualified as T
 
 -- | Rewrite a resolved do block with the Applicative methods when
 -- ApplicativeDo is on. GHC does this rewrite in its renamer.

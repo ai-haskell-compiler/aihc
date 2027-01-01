@@ -40,7 +40,6 @@ import Aihc.Resolve.Syntax qualified as R
 import Aihc.Resolve.Types
 import Control.Applicative ((<|>))
 import Data.Char (isAlpha)
-import Data.List qualified as List
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.Ratio (denominator, numerator)

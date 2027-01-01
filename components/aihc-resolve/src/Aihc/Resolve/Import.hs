@@ -16,7 +16,6 @@ import Aihc.Resolve.Syntax.FromParser
 import Aihc.Resolve.Types
 import Control.Applicative ((<|>))
 import Data.List (find)
-import Data.List qualified as List
 import Data.Map.Strict qualified as Map
 import Data.Maybe (mapMaybe)
 import Data.Text (Text)

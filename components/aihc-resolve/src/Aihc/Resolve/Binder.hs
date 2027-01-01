@@ -35,7 +35,6 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust)
 import Data.Set qualified as Set
 import Data.Text (Text)
-import Data.Text qualified as T
 import Data.Traversable (mapAccumM)
 
 -- | A field of a record wildcard, as a pun.

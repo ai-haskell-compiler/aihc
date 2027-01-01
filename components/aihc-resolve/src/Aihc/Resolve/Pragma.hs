@@ -14,7 +14,6 @@ import Aihc.Resolve.Name (resolvedNameTarget)
 import Aihc.Resolve.Syntax qualified as R
 import Aihc.Resolve.Types
 import Data.Char (isUpper)
-import Data.List qualified as List
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
