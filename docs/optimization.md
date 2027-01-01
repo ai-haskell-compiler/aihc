@@ -141,6 +141,36 @@ Lir or object pipeline branches on it. A new optimization is a pass with a
 place in one or more plans, never a condition on the level inside another
 pass.
 
+## Derived instances as tables
+
+A derived `Eq`, `Ord`, or `Show` instance has one of two forms.
+In the first form, the instance has its own code for each field.
+In the second form, the instance is a table, and the functions of `GHC.Prim.Deriving` read the table.
+The type checker writes the instances, thus the plan gives it the limits in `planDerivingTables`.
+
+The code of the first form compares one field after the other.
+While it compares a field, it must keep all the later fields of the two records in a frame.
+Thus the size of the code grows with the square of the number of fields.
+The cost of an instance is the sum of the squares of the field counts of its constructors.
+An instance is a table when its cost is equal to the limit or larger.
+
+| Plan | Limit for `Eq` and `Ord` | Limit for `Show` |
+| ---- | ------------------------ | ---------------- |
+| `-O0` | 0, each instance is a table | 0, each instance is a table |
+| `-O1` | 200 | 50 |
+| `-O2`, `-Os` | no tables | no tables |
+
+These times are for the comparison of equal records at `-O1`, with 7.2 million pairs of fields in total.
+The size is the text of the module with the `Eq` and the `Ord` instance.
+
+| Fields | Time of the code | Time of the table | Size of the code | Size with the table |
+| -----: | ---------------: | ----------------: | ---------------: | ------------------: |
+| 6 | 0.09 s | 0.19 s | 27 KB | 5 KB |
+| 12 | 0.11 s | 0.18 s | 48 KB | 5 KB |
+| 16 | 0.16 s | 0.18 s | 81 KB | 6 KB |
+| 24 | 0.22 s | 0.17 s | 167 KB | 6 KB |
+| 72 | 0.70 s | 0.16 s | 2,233 KB | 9 KB |
+
 ## Passes
 
 A pass is a value of `Aihc.Fc.Pass.Pass`. Each one is a pure function from a

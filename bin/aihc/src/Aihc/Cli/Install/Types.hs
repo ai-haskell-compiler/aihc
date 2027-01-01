@@ -136,6 +136,7 @@ import Aihc.Resolve
   )
 import Aihc.Tc
   ( DerivingReference (..),
+    DerivingTables,
     InstanceFacts,
     ModuleOrigin,
     TcDiagnostic (..),
@@ -618,6 +619,9 @@ data ModuleCompileConfig = ModuleCompileConfig
     compileObjectModel :: !ObjectModel,
     -- | Whether a function can return a constructor in registers.
     compileGrinNodeResults :: !Bool,
+    -- | The derived instances that the type checker writes as tables, from
+    -- the plan of the optimization level.
+    compileDerivingTables :: !DerivingTables,
     -- | Write the optimizer interface of each module, and read the
     -- interfaces of the modules it imports. Only a plan that optimizes
     -- each module on its own sets it. See "Aihc.Fc.Interface".

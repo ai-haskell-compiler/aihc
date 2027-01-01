@@ -81,7 +81,10 @@ module Aihc.Tc.Monad
     TcConfig (..),
     mkTcConfig,
     getDerivingReferences,
-    isDerivingTablesEnabled,
+    DerivingTables (..),
+    noDerivingTables,
+    allDerivingTables,
+    getDerivingTables,
     getPrimPackage,
     getWiring,
     isCoverageEnabled,
@@ -614,11 +617,8 @@ data TcConfig = TcConfig
     -- | Whether to run the check for incomplete patterns. The check costs
     -- time, so a build that shows no warning of the package omits it.
     tcConfigCoverage :: !Bool,
-    -- | Whether a derived @Eq@, @Ord@, or @Show@ instance is a table that
-    -- library functions read, if the datatype permits it. The code of such
-    -- an instance is small, and the program is slower. Thus, a build
-    -- without optimization uses tables.
-    tcConfigDerivingTables :: !Bool,
+    -- | The derived instances that are tables.
+    tcConfigDerivingTables :: !DerivingTables,
     -- | The names of the modules that have the GHC option
     -- @-funbox-strict-fields@. The names are of modules of the package
     -- that the check is for. The option does not change a constructor
@@ -627,11 +627,40 @@ data TcConfig = TcConfig
   }
   deriving (Show)
 
+-- | Which derived @Eq@, @Ord@, and @Show@ instances are tables that library
+-- functions read, if the datatype permits it. Each other instance has code
+-- of its own.
+--
+-- A table is small, and the library functions read one field after the
+-- other. The code of one instance is faster for a small datatype. But it
+-- keeps all the later fields of a constructor while it reads a field. Thus
+-- its size grows with the square of the number of fields, and the code of
+-- a large record is also slower than the table.
+--
+-- The cost of the code is thus the sum of the squares of the field counts
+-- of the constructors. An instance is a table when its cost is equal to
+-- the limit or larger. Without a limit, no instance is a table.
+data DerivingTables = DerivingTables
+  { -- | The limit for @Eq@ and @Ord@.
+    derivingTablesCompare :: !(Maybe Int),
+    -- | The limit for @Show@.
+    derivingTablesShow :: !(Maybe Int)
+  }
+  deriving (Eq, Show)
+
+-- | No instance is a table.
+noDerivingTables :: DerivingTables
+noDerivingTables = DerivingTables {derivingTablesCompare = Nothing, derivingTablesShow = Nothing}
+
+-- | Each instance is a table.
+allDerivingTables :: DerivingTables
+allDerivingTables = DerivingTables {derivingTablesCompare = Just 0, derivingTablesShow = Just 0}
+
 -- | A configuration from the tables of one compiler. The type checker has
 -- no default: every table names a library it does not itself define.
 mkTcConfig :: PackageId -> DerivingReferences -> TcWiring -> TcConfig
 mkTcConfig primPackage references wiring =
-  TcConfig primPackage references wiring (mkTcKinds wiring) False False Set.empty
+  TcConfig primPackage references wiring (mkTcKinds wiring) False noDerivingTables Set.empty
 
 getDerivingReferences :: TcM DerivingReferences
 getDerivingReferences = asks (tcConfigDerivingReferences . tcEnvConfig)
@@ -641,9 +670,9 @@ getDerivingReferences = asks (tcConfigDerivingReferences . tcEnvConfig)
 getPrimPackage :: TcM PackageId
 getPrimPackage = asks (tcConfigPrimPackage . tcEnvConfig)
 
--- | Whether the configuration writes derived instances as tables.
-isDerivingTablesEnabled :: TcM Bool
-isDerivingTablesEnabled = asks (tcConfigDerivingTables . tcEnvConfig)
+-- | The derived instances that the configuration writes as tables.
+getDerivingTables :: TcM DerivingTables
+getDerivingTables = asks (tcConfigDerivingTables . tcEnvConfig)
 
 -- | Whether a module has the option @-funbox-strict-fields@.
 isUnboxStrictFieldsEnabled :: Text -> TcM Bool

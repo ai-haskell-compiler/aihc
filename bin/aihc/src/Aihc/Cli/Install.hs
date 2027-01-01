@@ -530,6 +530,7 @@ newModuleCompileConfig caches target storeTargetRoot lto level = do
         compileCheckPrimBounds = False,
         compileLto = planWholeProgram plan,
         compilePasses = planPasses plan,
+        compileDerivingTables = planDerivingTables plan,
         compileGrinPointsTo = planGrinPointsTo plan,
         compileObjectModel = EnumeratedObjects,
         compileGrinNodeResults = planGrinNodeResults plan,

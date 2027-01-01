@@ -93,10 +93,10 @@ generateDerivedInstances selected origin modu = do
   references <- getDerivingReferences
   primPackage <- getPrimPackage
   unlifted <- unliftedFieldReferences
-  tables <- isDerivingTablesEnabled
+  tables <- getDerivingTables
   concat <$> mapM (declDerivedInstances tables selected references primPackage unlifted origin) (moduleDecls modu)
 
-declDerivedInstances :: Bool -> (TcDerivingPlan -> Bool) -> DerivingReferences -> PackageId -> [(UnliftedFieldType, UnliftedFieldReferences)] -> TcModuleIdentity -> Decl -> TcM [Decl]
+declDerivedInstances :: DerivingTables -> (TcDerivingPlan -> Bool) -> DerivingReferences -> PackageId -> [(UnliftedFieldType, UnliftedFieldReferences)] -> TcModuleIdentity -> Decl -> TcM [Decl]
 declDerivedInstances tables selected references primPackage unlifted origin decl =
   case decl of
     DeclSourceSpan _ inner -> declDerivedInstances tables selected references primPackage unlifted origin inner
@@ -119,15 +119,15 @@ data Gen = Gen
     -- | The unlifted field types that a derived @Eq@ or @Ord@ compares
     -- with primitive operators, by identity.
     genUnliftedFields :: ![(UnliftedFieldType, UnliftedFieldReferences)],
-    -- | Whether an instance can be a table. See 'tableConstructors'.
-    genTables :: !Bool,
+    -- | The instances that are tables. See 'tableConstructors'.
+    genTables :: !DerivingTables,
     genPlan :: !TcDerivingPlan,
     -- | Package and module of the class, where its methods live, and where
     -- a reference of the class package comes from.
     genClassOrigin :: !TcModuleIdentity
   }
 
-generatePlan :: Bool -> TcKinds -> DerivingReferences -> PackageId -> [(UnliftedFieldType, UnliftedFieldReferences)] -> TcModuleIdentity -> Decl -> TcDerivingPlan -> TcM (Maybe Decl)
+generatePlan :: DerivingTables -> TcKinds -> DerivingReferences -> PackageId -> [(UnliftedFieldType, UnliftedFieldReferences)] -> TcModuleIdentity -> Decl -> TcDerivingPlan -> TcM (Maybe Decl)
 generatePlan tables kinds references primPackage unlifted origin sourceDecl plan =
   case supportedStrategy of
     Left message -> do
@@ -437,9 +437,9 @@ generateItems gen =
         (Right fieldTypes, Just dataType) ->
           let constructors = dtiConstructors dataType
            in case stockClassMethodsOf (tcDerivingClassName plan) of
-                Just StockEqMethods -> Just <$> maybe (eqItems gen (zip constructors fieldTypes)) (eqTableItems gen) (tableConstructors gen (zip constructors fieldTypes))
-                Just StockOrdMethods -> Just <$> maybe (ordItems gen (zip constructors fieldTypes)) (ordTableItems gen) (tableConstructors gen (zip constructors fieldTypes))
-                Just StockShowMethods -> Just <$> maybe (showItems gen (zip constructors fieldTypes)) (showTableItems gen) (tableConstructors gen (zip constructors fieldTypes))
+                Just StockEqMethods -> Just <$> maybe (eqItems gen (zip constructors fieldTypes)) (eqTableItems gen) (tableConstructors gen derivingTablesCompare (zip constructors fieldTypes))
+                Just StockOrdMethods -> Just <$> maybe (ordItems gen (zip constructors fieldTypes)) (ordTableItems gen) (tableConstructors gen derivingTablesCompare (zip constructors fieldTypes))
+                Just StockShowMethods -> Just <$> maybe (showItems gen (zip constructors fieldTypes)) (showTableItems gen) (tableConstructors gen derivingTablesShow (zip constructors fieldTypes))
                 Just StockReadMethods -> Just <$> readItems gen constructors
                 Just StockBoundedMethods -> boundedItems gen constructors
                 Just StockEnumMethods -> enumItems gen constructors
@@ -481,7 +481,7 @@ referencesAvailable gen = do
             select <- stockClassReferences stockClass
           ]
             <> [ select (derivingTables references)
-               | genTables gen,
+               | genTables gen /= noDerivingTables,
                  stockClassMethodsOf (tcDerivingClassName (genPlan gen)) `elem` [Just StockEqMethods, Just StockOrdMethods, Just StockShowMethods],
                  select <- tableReferenceList,
                  referenceNamespace (select (derivingTables references)) == ResolutionNamespaceTerm
@@ -496,13 +496,15 @@ referencesAvailable gen = do
 -- * Tables
 
 -- | The constructors of a datatype with the types of their fields as source
--- syntax, if the instance can use "GHC.Prim.Deriving".
+-- syntax, if the instance uses "GHC.Prim.Deriving". The selector gives the
+-- limit of the class. See 'DerivingTables'.
 --
 -- The library functions read a field by its position. Thus each field is
 -- one boxed word of the constructor, and a constructor has no evidence.
-tableConstructors :: Gen -> [(DataConInfo, [TcType])] -> Maybe [(DataConInfo, [Type])]
-tableConstructors gen constructors = do
-  guard (genTables gen)
+tableConstructors :: Gen -> (DerivingTables -> Maybe Int) -> [(DataConInfo, [TcType])] -> Maybe [(DataConInfo, [Type])]
+tableConstructors gen select constructors = do
+  limit <- select (genTables gen)
+  guard (sum [length fieldTypes * length fieldTypes | (_, fieldTypes) <- constructors] >= limit)
   guard (not (null constructors))
   dataType <- tcDerivingDataType (genPlan gen)
   guard (dtiFlavor dataType /= NewtypeTyCon)

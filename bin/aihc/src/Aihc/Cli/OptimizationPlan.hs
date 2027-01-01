@@ -20,6 +20,7 @@ where
 
 import Aihc.Fc qualified as Fc
 import Aihc.Native (OptimizationLevel (..))
+import Aihc.Tc (DerivingTables (..), allDerivingTables, noDerivingTables)
 
 -- | How a whole-program build evaluates a thunk and applies a closure. Only
 -- a plan with 'planGrinPointsTo' reads it, and only a target that uses
@@ -53,6 +54,10 @@ data OptimizationPlan = OptimizationPlan
     -- per-module scope, and on the merged program at a whole-program
     -- scope.
     planPasses :: ![Fc.Pass],
+    -- | The derived instances that the type checker writes as tables. All
+    -- other derived instances have code of their own. See
+    -- 'DerivingTables'.
+    planDerivingTables :: !DerivingTables,
     -- | Whether the whole program gets the heap points-to analysis of GRIN
     -- and the rewrites that its result permits.
     planGrinPointsTo :: !Bool,
@@ -138,16 +143,18 @@ data OptimizationPlan = OptimizationPlan
 optimizationPlan :: Bool -> OptimizationLevel -> OptimizationPlan
 optimizationPlan lto level =
   case level of
-    O0 -> plan {planWholeProgram = lto, planPasses = unoptimizedPasses}
-    O1 -> withInterfaces plan {planWholeProgram = lto, planPasses = shrink <> specialise <> split <> grow}
+    O0 -> plan {planWholeProgram = lto, planPasses = unoptimizedPasses, planDerivingTables = allDerivingTables}
+    O1 -> withInterfaces plan {planWholeProgram = lto, planPasses = shrink <> specialise <> split <> grow, planDerivingTables = largeTables}
     O2 -> withInterfaces plan {planWholeProgram = True, planPasses = superSpecialisation (shrink <> evaluate <> specialise <> reduce <> split <> grow), planGrinPointsTo = True, planGrinNodeResults = True}
     Os -> withInterfaces plan {planWholeProgram = True, planPasses = shrink <> evaluate <> specialiseSmall <> finish, planGrinPointsTo = True}
   where
-    plan = OptimizationPlan {planWholeProgram = False, planPasses = [], planGrinPointsTo = False, planGrinNodeResults = False, planModuleInterfaces = False}
+    plan = OptimizationPlan {planWholeProgram = False, planPasses = [], planDerivingTables = noDerivingTables, planGrinPointsTo = False, planGrinNodeResults = False, planModuleInterfaces = False}
     -- The interfaces serve the plans that optimize each module on its
     -- own. A whole-program plan sees every module already, and a plan
     -- without passes copies nothing. @-O0@ does not use them.
     withInterfaces current = current {planModuleInterfaces = not (planWholeProgram current) && not (null (planPasses current))}
+    -- The derived instances of a datatype with many fields are tables.
+    largeTables = DerivingTables {derivingTablesCompare = Just 200, derivingTablesShow = Just 50}
     -- The phases count down from 2 to 0.
     -- Phase 2 keeps producer rules active until specialization finishes.
     -- The root lets move before each inliner group, so that a parser such
