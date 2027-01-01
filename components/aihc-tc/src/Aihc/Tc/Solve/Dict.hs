@@ -204,10 +204,8 @@ solveNormalizedDictWith kindContext hitsUsed visited givens ct
   -- 'depthLimitHitsUsed').
   | length visited >= reductionDepthLimit || hitsUsed = do
       countDepthLimitHit
-      -- The record names the wanted that started the reduction: the
-      -- oldest entry of 'visited'.
-      recordReductionOverflow =<< zonkPred (last (ctPred ct : visited))
-      pure (DictStuck ct)
+      recordOverflow
+      leaveStuck
   | any (equalPred (ctPred ct)) visited = do
       -- A wanted that comes back to a dictionary that an instance is
       -- building names that dictionary. The loop goes through the
@@ -215,10 +213,8 @@ solveNormalizedDictWith kindContext hitsUsed visited givens ct
       -- loop cannot be solved.
       recursive <- getRecursiveDictionaries
       if any (equalPred (ctPred ct)) recursive
-        then do
-          bindEvidence (ctEvVar ct) (EvGiven (ctPred ct))
-          pure DictSolved
-        else pure (DictStuck ct)
+        then solvedWith (EvGiven (ctPred ct))
+        else leaveStuck
   | otherwise =
       case ctPred ct of
         ClassPred className args -> do
@@ -269,9 +265,7 @@ solveNormalizedDictWith kindContext hitsUsed visited givens ct
               givens' <- mapM zonkGivenPred givens
               evidence <- firstGivenOrSuperclass (ctPred ct : visited) (IrredPred reduced) givens'
               case evidence of
-                Just given -> do
-                  bindEvidence (ctEvVar ct) given
-                  pure DictSolved
+                Just given -> solvedWith given
                 Nothing ->
                   withNormalForm givens' [reduced] $ \rules normal ->
                     case normal of
@@ -280,12 +274,10 @@ solveNormalizedDictWith kindContext hitsUsed visited givens ct
                         fromGivens <- normalGivenEvidence (ctPred ct : visited) rules (IrredPred reduced) givens'
                         found <- maybe (congruentIrreducibleGiven givens' reduced) (pure . Just) (join fromGivens)
                         case found of
-                          Just given -> do
-                            bindEvidence (ctEvVar ct) given
-                            pure DictSolved
+                          Just given -> solvedWith given
                           Nothing -> pure (DictStuck ct {ctPred = IrredPred reduced})
         quantified@QuantifiedPred {} -> solveQuantifiedWanted visited givens quantified
-        EqPred {} -> pure (DictStuck ct)
+        EqPred {} -> leaveStuck
         IParamPred name payload -> do
           payload' <- zonkType payload
           givens' <- mapM zonkGivenPred givens
@@ -299,12 +291,21 @@ solveNormalizedDictWith kindContext hitsUsed visited givens ct
               -- Then the wanted stays and the solver tries it again.
               deferred <- unifyDeferring (ctLoc ct) (ctOrigin ct) payload' givenPayload
               if null deferred
-                then do
-                  implicitParamEvidence ct name givenPayload (EvGiven given) >>= bindEvidence (ctEvVar ct)
-                  pure DictSolved
-                else pure (DictStuck ct)
-            _ -> pure (DictStuck ct)
+                then implicitParamEvidence ct name givenPayload (EvGiven given) >>= solvedWith
+                else leaveStuck
+            _ -> leaveStuck
   where
+    leaveStuck = pure (DictStuck ct)
+
+    -- The record names the wanted that started the reduction: the oldest
+    -- entry of 'visited'.
+    recordOverflow = recordReductionOverflow =<< zonkPred (last (ctPred ct : visited))
+
+    -- The wanted has this evidence.
+    solvedWith evidence = do
+      bindEvidence (ctEvVar ct) evidence
+      pure DictSolved
+
     -- The solver keeps two caches of class wanteds, by their givens and
     -- their zonked predicate.
     --
@@ -330,14 +331,10 @@ solveNormalizedDictWith kindContext hitsUsed visited givens ct
       cached <- if cacheable then lookupSolvedDict givens' predicate else pure Nothing
       knownFailure <- isFailedDict givens' predicate
       case (grouped, cached) of
-        (Just binding, _) -> do
-          bindEvidence (ctEvVar ct) (EvGiven binding)
-          pure DictSolved
-        (Nothing, Just evidence) -> do
-          bindEvidence (ctEvVar ct) evidence
-          pure DictSolved
+        (Just binding, _) -> solvedWith (EvGiven binding)
+        (Nothing, Just evidence) -> solvedWith evidence
         (Nothing, Nothing)
-          | knownFailure -> pure (DictStuck ct)
+          | knownFailure -> leaveStuck
           | otherwise -> do
               overflowBefore <- getsTables tcsReductionOverflow
               (result, failed) <- withErrorTracking (solveClass className args' givens')
@@ -388,9 +385,7 @@ solveNormalizedDictWith kindContext hitsUsed visited givens ct
       typeableClass <- (`isTypeableClass` className) <$> getWiring
       givenEvidence <- givenDict (ctPred ct : visited) givens' className args'
       case givenEvidence of
-        Just evidence -> do
-          bindEvidence (ctEvVar ct) evidence
-          pure DictSolved
+        Just evidence -> solvedWith evidence
         Nothing -> do
           -- A functional dependency with a given can solve a meta
           -- variable of the wanted. The given then solves the wanted, and
@@ -419,10 +414,8 @@ solveNormalizedDictWith kindContext hitsUsed visited givens ct
                     else solveCoercibleFromGivens className closure left right
             _ -> pure False
           if solved
-            then do
-              bindEvidence (ctEvVar ct) (EvCoercible className left right)
-              pure DictSolved
-            else pure (DictStuck ct)
+            then solvedWith (EvCoercible className left right)
+            else leaveStuck
         _ ->
           if builtin
             then solveNormal className args' givens'
@@ -435,10 +428,10 @@ solveNormalizedDictWith kindContext hitsUsed visited givens ct
           case (tyConName className, args') of
             (_, [_]) | typeableClass -> \_ normal _ -> case normal of
               [ty] -> tryTypeable className ty
-              _ -> pure (DictStuck ct)
+              _ -> leaveStuck
             (_, [_]) | Just matchesSort <- literalSort -> \_ normal _ -> case normal of
               [ty] -> tryTypeLit className matchesSort ty
-              _ -> pure (DictStuck ct)
+              _ -> leaveStuck
             ("HasField", _) | hasFieldClass -> \normalKind normal givens'' -> do
               solved <- solveHasField ct className normal
               if solved then pure DictSolved else solveFromInstances className normalKind normal givens''
@@ -501,11 +494,7 @@ solveNormalizedDictWith kindContext hitsUsed visited givens ct
         [targetMethod] <- pure (classFieldTypes targetInfo substitution)
         Just (EvCoercion proof) <- lift (solveSubPred visited (EqPred methodType targetMethod))
         pure (EvWithDict adapter [constraintType, methodType] adapterField targetClass targetArguments proof)
-      case evidence of
-        Just solved -> do
-          bindEvidence (ctEvVar ct) solved
-          pure DictSolved
-        Nothing -> pure (DictStuck ct)
+      maybe leaveStuck solvedWith evidence
 
     classArguments info arguments = Map.fromList (zip (map tvUnique (ciTyVars info)) arguments)
 
@@ -542,8 +531,8 @@ solveNormalizedDictWith kindContext hitsUsed visited givens ct
           maybe overflow (continue rules) normal
       where
         overflow = do
-          recordReductionOverflow =<< zonkPred (last (ctPred ct : visited))
-          pure (DictStuck ct)
+          recordOverflow
+          leaveStuck
 
     normalForms rules types = do
       normal <- mapM (normalForm kindContext rules <=< unfoldBreakers rules) types
@@ -570,14 +559,13 @@ solveNormalizedDictWith kindContext hitsUsed visited givens ct
         DictStuck _ -> do
           -- The report of an overflow finds the wanted as written.
           overflowAfter <- getsTables tcsReductionOverflow
-          when (overflowAfter /= overflowBefore) (recordReductionOverflow =<< zonkPred (last (ctPred ct : visited)))
+          when (overflowAfter /= overflowBefore) recordOverflow
           pure Nothing
       case evidence of
-        Just term -> do
+        Just term ->
           -- A cycle breaker is equal to its application by reflexivity.
-          bindEvidence (ctEvVar ct) (if isReflexive proof then term else EvCast term (mkSym proof))
-          pure DictSolved
-        Nothing -> pure (DictStuck ct)
+          solvedWith (if isReflexive proof then term else EvCast term (mkSym proof))
+        Nothing -> leaveStuck
 
     -- The evidence for a wanted in normal form from the givens in normal
     -- form, or from their superclasses in normal form. With the given @a ~
@@ -741,7 +729,7 @@ solveNormalizedDictWith kindContext hitsUsed visited givens ct
                     `orSearch` superclassEvidence rules classVisited solveVisited target evidence superClass
       found `orSearch` searchSuperClasses rules classVisited solveVisited sourceEvidence sourceOrigin sourcePredicate fieldTypes target (index + 1) rest
 
-    tryInstances _ _ _ _ _ [] = pure (DictStuck ct)
+    tryInstances _ _ _ _ _ [] = leaveStuck
     tryInstances normalKind visited' givens' className args (instanceInfo : rest) = do
       saved <- getTcState
       matched <- matchInstance normalKind args instanceInfo
@@ -993,25 +981,19 @@ solveNormalizedDictWith kindContext hitsUsed visited givens ct
         case normal of
           Just (rewrittenArgs, coercions) -> do
             proof <- normalFormProof kindContext rules className args' rewrittenArgs coercions
-            maybe (pure (DictStuck ct)) (solveRewritten givens' (ClassPred className rewrittenArgs)) proof
+            maybe leaveStuck (solveRewritten givens' (ClassPred className rewrittenArgs)) proof
           Nothing -> do
             fromGivens <- normalGivenEvidence (ctPred ct : visited) rules (ClassPred className args') givens'
             case fromGivens of
-              Just (Just evidence) -> do
-                bindEvidence (ctEvVar ct) evidence
-                pure DictSolved
-              Just Nothing -> pure (DictStuck ct)
+              Just (Just evidence) -> solvedWith evidence
+              Just Nothing -> leaveStuck
               Nothing -> do
                 result <- fromInstances (kindNormalForm kindContext rules) args' givens'
                 case result of
                   DictSolved -> pure DictSolved
                   DictStuck _ -> do
                     congruent <- flip (`congruentClassGiven` className) args' =<< withOuterGivens givens'
-                    case congruent of
-                      Just evidence -> do
-                        bindEvidence (ctEvVar ct) evidence
-                        pure DictSolved
-                      Nothing -> pure (DictStuck ct)
+                    maybe leaveStuck solvedWith congruent
 
     solveInGroup className args' givens' outside = do
       group <- groupInstance className args' givens'
@@ -1071,7 +1053,7 @@ solveNormalizedDictWith kindContext hitsUsed visited givens ct
 
     solveFromInstances className normalKind args' givens' = do
       waits <- waitsForGiven className args' givens'
-      if waits then pure (DictStuck ct) else useInstances className normalKind args' givens'
+      if waits then leaveStuck else useInstances className normalKind args' givens'
 
     -- As in GHC, a wanted with a meta variable does not use an instance if a
     -- given can match it after the variable gets a type. In @f x = to (unwrap
@@ -1108,7 +1090,7 @@ solveNormalizedDictWith kindContext hitsUsed visited givens ct
           -- 'refineKeptKindArguments').
           refined <- mapM refineKeptKindArguments args'
           if refined == args'
-            then pure (DictStuck ct)
+            then leaveStuck
             else do
               refinedInstances <- candidateInstances className refined
               tryInstances normalKind (ctPred ct : visited) givens' className refined (mostSpecificInstances isFamily refined refinedInstances)
@@ -1123,9 +1105,8 @@ solveNormalizedDictWith kindContext hitsUsed visited givens ct
         TcTyLit literal
           | matchesSort literal -> do
               classOrigin <- maybe Nothing ciOrigin <$> lookupClass className
-              bindEvidence (ctEvVar ct) (EvTypeLit classOrigin zonked literal)
-              pure DictSolved
-        _ -> pure (DictStuck ct)
+              solvedWith (EvTypeLit classOrigin zonked literal)
+        _ -> leaveStuck
 
     tryTypeable typeableTyCon ty = do
       kinds <- getKinds
@@ -1153,9 +1134,8 @@ solveNormalizedDictWith kindContext hitsUsed visited givens ct
               let helperOrigin = case helperPackages of
                     package : _ -> Just (TcModuleIdentity package "Type.Reflection.Literal")
                     [] -> Nothing
-              bindEvidence (ctEvVar ct) (EvTypeableLiteral origin ty helperOrigin helper singleton)
-              pure DictSolved
-            Nothing -> pure (DictStuck ct)
+              solvedWith (EvTypeableLiteral origin ty helperOrigin helper singleton)
+            Nothing -> leaveStuck
         [] -> tryStructuralTypeable typeableTyCon ty
 
     tryStructuralTypeable typeableTyCon ty =
@@ -1178,11 +1158,9 @@ solveNormalizedDictWith kindContext hitsUsed visited givens ct
               functionEvidence <- solveSubPred (ctPred ct : visited) (ClassPred typeableTyCon [function])
               argumentEvidence <- typeableArgumentEvidence typeableTyCon classOrigin kindedArgument
               case (functionEvidence, argumentEvidence) of
-                (Just functionTerm, Just argumentTerm) -> do
-                  bindEvidence (ctEvVar ct) (EvTypeableApp classOrigin function argument functionTerm argumentTerm)
-                  pure DictSolved
-                _ -> pure (DictStuck ct)
-        Nothing -> pure (DictStuck ct)
+                (Just functionTerm, Just argumentTerm) -> solvedWith (EvTypeableApp classOrigin function argument functionTerm argumentTerm)
+                _ -> leaveStuck
+        Nothing -> leaveStuck
         Just rawArguments -> do
           classOrigin <- maybe Nothing ciOrigin <$> lookupClass typeableTyCon
           arguments <- kindedTypeableArguments ty rawArguments
@@ -1192,11 +1170,9 @@ solveNormalizedDictWith kindContext hitsUsed visited givens ct
               (constructor, kindArguments) <- typeableConstructor ty
               kindEvidence <- mapM (solveSubPred (ctPred ct : visited) . ClassPred typeableTyCon . (: [])) kindArguments
               case sequence kindEvidence of
-                Just solvedKinds -> do
-                  bindEvidence (ctEvVar ct) (EvTypeable classOrigin ty constructor (zip kindArguments solvedKinds) evidence)
-                  pure DictSolved
-                Nothing -> pure (DictStuck ct)
-            Nothing -> pure (DictStuck ct)
+                Just solvedKinds -> solvedWith (EvTypeable classOrigin ty constructor (zip kindArguments solvedKinds) evidence)
+                Nothing -> leaveStuck
+            Nothing -> leaveStuck
 
     -- An argument with explicit kind arguments gets its evidence here. A
     -- new wanted would lose these kind arguments, because the zonker
@@ -1240,18 +1216,17 @@ solveNormalizedDictWith kindContext hitsUsed visited givens ct
           (ct {ctPred = instantiatedConsequent, ctEvVar = consequenceVariable})
       setRecursiveGroup outerGroup
       case result of
-        DictStuck _ -> pure (DictStuck ct)
+        DictStuck _ -> leaveStuck
         DictSolved -> do
           maybeBody <- lookupEvidence consequenceVariable
           case maybeBody of
-            Nothing -> pure (DictStuck ct)
+            Nothing -> leaveStuck
             Just body -> do
               antecedentTypes <- mapM predicateType instantiatedAntecedents
               let dictionaryBody = foldr (uncurry EvDictLam) body (zip instantiatedAntecedents antecedentTypes)
                   quantifiedBody = foldr EvTypeLam dictionaryBody freshVariables
-              bindEvidence (ctEvVar ct) quantifiedBody
-              pure DictSolved
-    solveQuantifiedWanted _ _ _ = pure (DictStuck ct)
+              solvedWith quantifiedBody
+    solveQuantifiedWanted _ _ _ = leaveStuck
 
     -- The rules rewrite the superclasses of the consequent, as in
     -- 'searchSuperClasses'. The result is also as there.
