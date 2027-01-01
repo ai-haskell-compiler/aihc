@@ -113,7 +113,7 @@ objectBackend platform =
           Emit.obTarget = 2,
           Emit.obStatement = applyStatement,
           Emit.obImage = const writeArm64MachO,
-          Emit.obError = Arm64LirObjectError . T.pack . show
+          Emit.obError = Arm64LirObjectError . T.show
         }
     LinuxPlatform ->
       Emit.ObjectBackend
@@ -122,7 +122,7 @@ objectBackend platform =
           Emit.obTarget = 3,
           Emit.obStatement = applyElfStatement,
           Emit.obImage = writeArm64ElfWith,
-          Emit.obError = Arm64LirObjectError . T.pack . show
+          Emit.obError = Arm64LirObjectError . T.show
         }
 
 compileLirStatements :: NativePlatform -> Module -> Either Arm64LirError [Arm64Statement]

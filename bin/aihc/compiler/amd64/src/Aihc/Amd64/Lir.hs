@@ -108,7 +108,7 @@ objectBackend level =
       Emit.obTarget = if level == Amd64Modern then 1 else 3,
       Emit.obStatement = applyStatement,
       Emit.obImage = writeAmd64ElfWith,
-      Emit.obError = Amd64LirObjectError . T.pack . show
+      Emit.obError = Amd64LirObjectError . T.show
     }
 
 compileLirStatements :: Amd64Level -> Module -> Either Amd64LirError [Amd64Statement]

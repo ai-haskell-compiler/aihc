@@ -76,7 +76,7 @@ internBitmap bytes
       case Map.lookup bytes known of
         Just symbol -> pure (Just symbol)
         Nothing -> do
-          let symbol = Symbol ("aihc_lir_bitmap_" <> T.pack (show (Map.size known)))
+          let symbol = Symbol ("aihc_lir_bitmap_" <> T.show (Map.size known))
           modifyUnit (\unit -> unit {unitBitmaps = Map.insert bytes symbol (unitBitmaps unit)})
           emitItem (ItemData (DataItem symbol Internal False 1 0 [DataBytes bytes]))
           pure (Just symbol)
@@ -391,7 +391,7 @@ costCentreSymbol name = do
   case Map.lookup name known of
     Just symbol -> pure symbol
     Nothing -> do
-      let symbol = Symbol ("aihc_cost_centre_" <> T.pack (show (Map.size known)))
+      let symbol = Symbol ("aihc_cost_centre_" <> T.show (Map.size known))
       modifyUnit (\unit -> unit {unitCostCentres = Map.insert name symbol known})
       pure symbol
 

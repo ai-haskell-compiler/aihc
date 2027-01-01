@@ -152,7 +152,7 @@ canonicalFunction shape function =
 -- | A name of 8 bytes, so the order of the names is the order of the
 -- numbers.
 canonicalName :: Text -> Int -> Text
-canonicalName prefix number = prefix <> T.justifyRight 7 '0' (T.pack (show number))
+canonicalName prefix number = prefix <> T.justifyRight 7 '0' (T.show number)
 
 -- The key. Each value starts with its size or its constructor, so the key
 -- has one reading only.

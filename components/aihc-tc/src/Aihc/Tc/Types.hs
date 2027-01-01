@@ -1,3 +1,4 @@
+{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE MagicHash #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE PatternSynonyms #-}
@@ -607,8 +608,12 @@ instance Eq TcType where
 
 -- | Whether two values are the same heap object. Two different objects
 -- can be equal, so a 'False' only means that the values are two objects.
+--
+-- The function evaluates the two values first. A thunk is always a new
+-- object, thus without the evaluation the kind of a variable, as in
+-- @sameObject kind (tvKind variable)@, is never the same object.
 sameObject :: a -> a -> Bool
-sameObject left right = isTrue# (reallyUnsafePtrEquality# left right)
+sameObject !left !right = isTrue# (reallyUnsafePtrEquality# left right)
 {-# INLINE sameObject #-}
 
 -- | The entries of a map that the previous state of the map does not have.

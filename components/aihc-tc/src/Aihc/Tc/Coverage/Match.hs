@@ -23,7 +23,6 @@ import Aihc.Tc.Syntax
 import Aihc.Tc.Syntax.Traverse (Walk (..), idWalk, walk)
 import Aihc.Tc.Types
 import Control.Applicative ((<|>))
-import Data.Char (isUpper)
 import Data.Functor.Identity (Identity (..))
 import Data.List qualified as List
 import Data.Maybe (mapMaybe)
@@ -422,9 +421,6 @@ scrutineeVar facts expr0 model =
        in case lookupExpr key model of
             Just var -> (var, model)
             Nothing -> let (var, model') = freshVar (exprType expr0) model in (var, nameExpr key var model')
-
-isConstructorName :: Name -> Bool
-isConstructorName name = T.any (\character -> isUpper character || character == ':') (T.take 1 (nameText name))
 
 -- | The function and the arguments of an application.
 applicationParts :: [Expr] -> Expr -> (Expr, [Expr])

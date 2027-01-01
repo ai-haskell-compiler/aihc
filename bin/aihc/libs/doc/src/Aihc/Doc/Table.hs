@@ -109,10 +109,10 @@ instanceHeadKeyWith rename head' = evalState (go head') Map.empty
         TFun _ argument result -> node "->" <$> mapM go [argument, result]
         TTuple _ _ fields -> node "(,)" <$> mapM go fields
         TList _ elements -> node "[]" <$> mapM go elements
-        TTypeLit literal -> pure (T.pack (show literal))
+        TTypeLit literal -> pure (T.show literal)
         TStar _ -> pure "Type"
         TWildcard -> pure "_"
-        TBuiltinCon builtin _ -> pure (T.pack (show builtin))
+        TBuiltinCon builtin _ -> pure (T.show builtin)
         _ -> pure "?"
     unwrap ty =
       case ty of
@@ -133,7 +133,7 @@ instanceHeadKeyWith rename head' = evalState (go head') Map.empty
         case Map.lookup name seen of
           Just index -> (label index, seen)
           Nothing -> (label (Map.size seen), Map.insert name (Map.size seen) seen)
-    label index = "#" <> T.pack (show index)
+    label index = "#" <> T.show index
 
 -- Comment claiming -------------------------------------------------------------
 

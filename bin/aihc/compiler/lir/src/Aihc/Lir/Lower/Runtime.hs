@@ -58,7 +58,7 @@ runtimeLirUnit target heapEras lirModule
 -- needs. The flag is 'moduleHeapEras'.
 runtimeShapeItems :: LowerTarget -> Bool -> Either LowerError [Item]
 runtimeShapeItems target heapEras = do
-  gcProgram <- either (Left . LowerCpsError . T.pack . show) Right entryGcProgram
+  gcProgram <- either (Left . LowerCpsError . T.show) Right entryGcProgram
   let options = libraryOptions target defaultModuleSettings {moduleHeapEras = heapEras}
   snd <$> runLower options gcProgram (\(LowerUnit env _) -> mapM_ (generateHelper env) (Set.toAscList runtimeShapeHelpers))
 
@@ -103,7 +103,7 @@ frameWordRuntimeUnit target (Module items) = Module $ case lowerFrameWord target
         | otherwise -> Just (ItemFunction function {functionInfo = Nothing})
       ItemData object -> Just (ItemData object {dataFields = [if field == DataCode (Just forwardEntry) then DataCode Nothing else field | field <- dataFields object]})
       _ -> Just item
-    forwarded = [(Var ("value_" <> T.pack (show index)), ty) | (index, ty) <- zip [1 :: Int ..] (lowerForwardedValues target)]
+    forwarded = [(Var ("value_" <> T.show index), ty) | (index, ty) <- zip [1 :: Int ..] (lowerForwardedValues target)]
     forward terminator = case terminator of
       TailCallIndirect code arguments signature ->
         TailCallIndirect code (arguments <> map (OperandVar . fst) forwarded) signature {signatureParameters = signatureParameters signature <> map snd forwarded}
@@ -462,7 +462,7 @@ generateHelper env helper =
         storeSlot StackRegion ty (if index == 0 then parent else OperandVar field) frame (toInteger (8 * (index + 1)))
       eval <- requireHelper helperEval
       terminate (TailCall eval (contextOperands pushed <> [OperandVar value, frame]))
-    overLabel taken = Label ("over_" <> T.pack (show taken))
+    overLabel taken = Label ("over_" <> T.show taken)
 
 -- | The slow path of an apply helper: the runtime applies the function to
 -- the values in the argument array, and the result goes to the continuation

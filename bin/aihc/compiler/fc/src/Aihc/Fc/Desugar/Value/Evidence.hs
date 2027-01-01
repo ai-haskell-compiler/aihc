@@ -302,9 +302,9 @@ leafNames prefix = go (0 :: Int)
             count == 1 ->
               [name] : go next rest
           | isIdentifierText name ->
-              [name <> T.pack (show index) | index <- [0 .. count - 1]] : go next rest
+              [name <> T.show index | index <- [0 .. count - 1]] : go next rest
         (_, count) : rest ->
-          [prefix <> T.pack (show index) | index <- [next .. next + count - 1]] : go (next + count) rest
+          [prefix <> T.show index | index <- [next .. next + count - 1]] : go (next + count) rest
 
 -- | Rebuild one source field from its representation leaves.
 -- An unpacked product uses the representation constructor, not the source wrapper.
@@ -668,7 +668,7 @@ desugarCallStackPush :: TcModuleIdentity -> Text -> Ev.CallSite -> Ev.EvTerm -> 
 desugarCallStackPush (TcModuleIdentity packageName moduleName') function site parent = do
   parent' <- desugarEvidence parent
   TcModuleIdentity currentPackage currentModule <- gets vsModuleOrigin
-  let number select = T.pack (show (select site))
+  let number select = T.show (select site)
   siteLiteral <- desugarUtf8AddrLiteral (T.intercalate "\n" [function, number Ev.callSiteStartLine, number Ev.callSiteStartColumn, number Ev.callSiteEndLine, number Ev.callSiteEndColumn])
   fileLiteral <- desugarUtf8AddrLiteral (T.intercalate "\n" [packageIdText currentPackage, currentModule, Ev.callSiteFile site])
   pure (foldl ExApp (ExVar (Name "pushCallSite#" SortValue (OriginTop packageName moduleName'))) [siteLiteral, fileLiteral, parent'])
@@ -1253,7 +1253,7 @@ freshDictionaryFields classTyCon fieldTypes = do
               Just name -> "$c" <> name
               Nothing
                 | isEvidenceType converted -> evidenceBinderText converted
-                | otherwise -> "$c" <> T.pack (show index)
+                | otherwise -> "$c" <> T.show index
       pure (Binder (Name text SortValue (OriginLocal unique)) converted)
     isEvidenceType converted = evidenceBinderText converted /= "$d" || isDictionaryHead converted
     isDictionaryHead converted = maybe False (T.isPrefixOf "$Dict$" . nameText) (TypeOf.typeHead converted)
@@ -1379,7 +1379,7 @@ shareDictionary evidence dictionaryType build
               converted <- convertCheckedType dictionaryType
               origin <- gets vsModuleOrigin
               count <- gets (Map.size . vsModuleDictionaries)
-              let name = topName origin (evidenceBinderText converted <> "$" <> T.pack (show (count + 1)))
+              let name = topName origin (evidenceBinderText converted <> "$" <> T.show (count + 1))
                   declaration = ValDecl Private name converted expression (InlineAlways AlwaysActive)
               modify' $ \state ->
                 state

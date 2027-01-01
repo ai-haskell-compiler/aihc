@@ -271,7 +271,7 @@ request definitions binding choices arguments = do
           modify' (\s -> s {report = (report s) {superLimits = superLimits (report s) + 1}})
           pure original
       | Just ty <- specializeType choices (binderType (bindBinder binding)) -> do
-          let topCopy number = derivedTopName (homeModule state) name ("$ss" <> nameText name <> T.pack (show number))
+          let topCopy number = derivedTopName (homeModule state) name ("$ss" <> nameText name <> T.show number)
               -- The name of a top-level copy holds its number. The pass can
               -- run two times, and the numbers of the second run can start
               -- below the numbers of the first run. Thus, a number whose
@@ -280,7 +280,7 @@ request definitions binding choices arguments = do
                 | regionLocal region = nextUnique state
                 | otherwise = until (\number -> Set.notMember (topCopy number) (topNames state)) (+ 1) (nextUnique state)
               copy
-                | regionLocal region = name {nameText = "$ss" <> nameText name <> T.pack (show unique), nameOrigin = OriginLocal (Unique unique)}
+                | regionLocal region = name {nameText = "$ss" <> nameText name <> T.show unique, nameOrigin = OriginLocal (Unique unique)}
                 | otherwise = topCopy unique
               body = specializeBody choices (bindRhs binding)
               (freshBody, supply) = freshenExprFrom (unique + 1) body

@@ -74,6 +74,11 @@ data Walk f = Walk
     -- With 'False', the walk does not go into a name without type checker
     -- information. Most names of a module are such names or have no hook.
     walkPlainNames :: !Bool,
+    -- | Whether the walk goes into the written types, the module head, and
+    -- the imports. The type checker puts information only in the head of a
+    -- type family, which is a written type. With 'False', the walk goes
+    -- into no other part of this syntax.
+    walkWrittenTypes :: !Bool,
     walkName :: (Name -> f Name) -> Name -> f Name,
     walkExpr :: (Expr -> f Expr) -> Expr -> f Expr,
     walkPattern :: (Pattern -> f Pattern) -> Pattern -> f Pattern,
@@ -140,6 +145,7 @@ idWalk =
       walkFacts = idFactWalk,
       walkSourceSpanField = id,
       walkPlainNames = True,
+      walkWrittenTypes = True,
       walkName = id,
       walkExpr = id,
       walkPattern = id,
@@ -339,9 +345,9 @@ instance Walkable Module where
       <$> walkSpanField w anns
       <*> pure source
       <*> pure identity
-      <*> walk w modHead
+      <*> (if walkWrittenTypes w then walk w modHead else pure modHead)
       <*> pure pragmas
-      <*> walk w imports
+      <*> (if walkWrittenTypes w then walk w imports else pure imports)
       <*> walk w decls
       <*> pure diagnostics
 
@@ -578,7 +584,14 @@ instance Walkable ArrowKind where
       ArrowExplicit ty -> ArrowExplicit <$> walk w ty
 
 instance Walkable Type where
-  walk w = walkType w $ \case
+  walk w ty
+    | walkWrittenTypes w = walkWrittenType w ty
+    | otherwise = pure ty
+
+-- | Walk a written type, whatever 'walkWrittenTypes' tells.
+walkWrittenType :: (Applicative f) => Walk f -> Type -> f Type
+walkWrittenType w =
+  walkType w $ \case
     TSourceSpan ann inner -> TSourceSpan <$> walkSourceSpan w ann <*> walk w inner
     TVar name -> TVar <$> walk w name
     TCon name promotion -> TCon <$> walk w name <*> pure promotion
@@ -634,7 +647,7 @@ instance Walkable TypeSynDecl where
 instance Walkable TypeFamilyDecl where
   walk w (TypeFamilyDecl headForm explicitKeyword familyHead params resultSig equations) =
     TypeFamilyDecl headForm explicitKeyword
-      <$> walk w familyHead
+      <$> walk w {walkWrittenTypes = True} familyHead
       <*> walk w params
       <*> walk w resultSig
       <*> walk w equations

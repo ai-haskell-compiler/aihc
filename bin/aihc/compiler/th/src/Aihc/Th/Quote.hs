@@ -865,7 +865,7 @@ quotedTypeIn outerScope fresh dynamic binders = go (Map.union outerScope (quoteT
       let -- Each new variable has a different text from the variables of
           -- the foralls around it, because the scope grows at each forall.
           variables
-            | fresh = [(R.tyVarBinderName tyVarBinder, "aihcQuoteTyVar" <> T.pack (show index)) | (index, tyVarBinder) <- zip [Map.size scope ..] tyVarBinders]
+            | fresh = [(R.tyVarBinderName tyVarBinder, "aihcQuoteTyVar" <> T.show index) | (index, tyVarBinder) <- zip [Map.size scope ..] tyVarBinders]
             | otherwise = []
           inner = Map.union (typeVariableScope variables) scope
       binders' <- mapM (invisibleBinder inner) tyVarBinders
@@ -1215,7 +1215,7 @@ newNameVariable :: LocalId -> Expr
 newNameVariable local = EVar (mkName Nothing NameVarId (newNameVariableText local))
 
 newNameVariableText :: LocalId -> Text
-newNameVariableText local = "aihcQuoteName" <> T.pack (show (localIdUnique local))
+newNameVariableText local = "aihcQuoteName" <> T.show (localIdUnique local)
 
 -- | Get a name from @newName@ for each variable of the list, and
 -- bind the names around the new expression of a quote:
@@ -1246,7 +1246,7 @@ quoted dynamic binders = go
         -- The value of a fractional literal is its source text, as a
         -- literal of the type @Rational@.
         R.EFloat _ value floatType source -> pure (literal (fractionalLiteralFunction floatType) (rationalExpression value source))
-        R.ECharHash _ char _ -> pure (literal "charPrimL" (EChar char (T.pack (show char))))
+        R.ECharHash _ char _ -> pure (literal "charPrimL" (EChar char (T.show char)))
         R.EStringHash _ string _ -> pure (literal "stringPrimL" (byteList string))
         R.EOverloadedLabel _ label _ -> pure (call "labelE" [stringLiteral label])
         -- Template Haskell keeps the name of an implicit parameter with no
@@ -1612,7 +1612,7 @@ quotedDeclarationList dynamic outerBinders decls =
   QuotedDeclarations (map snd signatureVariables) . concat <$> mapM inScope (joinEquations declarationValue R.DeclValue decls)
   where
     inScope decl = do
-      let variables = [(name, "aihcQuoteHeadVar" <> T.pack (show index)) | (index, name) <- zip [0 :: Int ..] (Set.toList (headTypeVariables decl))]
+      let variables = [(name, "aihcQuoteHeadVar" <> T.show index) | (index, name) <- zip [0 :: Int ..] (Set.toList (headTypeVariables decl))]
           scoped = [variable | (signature, variable) <- signatureVariables, not (Set.disjoint signature (signedNames decl))]
           declBinders = mempty {quoteScopedTypeVariables = declarationTypeVariables decls decl, quoteTypeVariableNames = typeVariableScope (scoped <> variables)}
       map (\expression -> foldr bindFreshName expression variables) <$> quotedDeclaration dynamic (declBinders <> binders) decl
@@ -1623,7 +1623,7 @@ quotedDeclarationList dynamic outerBinders decls =
         freeVariables
         [(names, name) | decl <- decls, Just (names, tyVars) <- [signatureForall decl], name <- tyVars]
     -- The names of the scopes around the group are different.
-    freeVariables = filter (`notElem` outerVariables) ["aihcQuoteSigVar" <> T.pack (show index) | index <- [0 :: Int ..]]
+    freeVariables = filter (`notElem` outerVariables) ["aihcQuoteSigVar" <> T.show index | index <- [0 :: Int ..]]
     outerVariables = [nameText name | EVar name <- Map.elems (quoteTypeVariableNames outerBinders)]
     signatureForall decl =
       case decl of
@@ -2199,7 +2199,7 @@ quotedDeclaration dynamic binders = declaration
     -- local @rev :: [a] -> [a] -> [a]@ in @singletons@ needs this: one type
     -- family gets the types of @l@ and of the arguments of @rev@.
     signatures names ty = do
-      let variables = [(name, "aihcQuoteTyVar" <> T.pack (show index)) | (index, name) <- zip [0 :: Int ..] (implicitTypeVariables binders ty)]
+      let variables = [(name, "aihcQuoteTyVar" <> T.show index) | (index, name) <- zip [0 :: Int ..] (implicitTypeVariables binders ty)]
       ty' <- quotedTypeIn (typeVariableScope variables) False dynamic binders ty
       pure [foldr bindFreshName (call "sigD" [binderName name, ty']) variables | name <- names]
     classItemValue item =
@@ -2280,7 +2280,7 @@ patternLiteral negative literal' =
       | negative -> Just (pattern' (fractionalLiteralFunction floatType) (ENegate (rationalExpression value source)))
       | otherwise -> Just (pattern' (fractionalLiteralFunction floatType) (rationalExpression value source))
     LitChar char source | not negative -> Just (pattern' "charL" (EChar char source))
-    LitCharHash char _ | not negative -> Just (pattern' "charPrimL" (EChar char (T.pack (show char))))
+    LitCharHash char _ | not negative -> Just (pattern' "charPrimL" (EChar char (T.show char)))
     LitString string _ | not negative -> Just (pattern' "stringL" (stringLiteral string))
     LitStringHash string _ | not negative -> Just (pattern' "stringPrimL" (byteList string))
     _ -> Nothing
@@ -2372,11 +2372,11 @@ literal constructor value = call "litE" [call constructor [value]]
 
 integer :: Integer -> Expr
 integer number
-  | number < 0 = ENegate (EInt (negate number) TInteger (T.pack (show (negate number))))
-  | otherwise = EInt number TInteger (T.pack (show number))
+  | number < 0 = ENegate (EInt (negate number) TInteger (T.show (negate number)))
+  | otherwise = EInt number TInteger (T.show number)
 
 stringLiteral :: Text -> Expr
-stringLiteral string = EString string (T.pack (show (T.unpack string)))
+stringLiteral string = EString string (T.show (T.unpack string))
 
 -- | The monad of the change of a quote body. The state has the parsed
 -- splice bodies of the quote. A construct outside the subset gives a

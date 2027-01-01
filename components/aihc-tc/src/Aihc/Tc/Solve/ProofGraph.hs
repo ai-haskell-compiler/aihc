@@ -19,13 +19,18 @@ module Aihc.Tc.Solve.ProofGraph
     numberOfType,
     rootOfNumber,
     numberProof,
+    attachVertex,
     connected,
     connectedProof,
+    VertexPart,
+    vertexPart,
+    VertexKey (..),
+    VertexKeys,
   )
 where
 
 import Aihc.Tc.Evidence (Coercion (..), mkSym, mkTrans)
-import Aihc.Tc.Types (KindedShape (..), TcType)
+import Aihc.Tc.Types (GlobalName, KindedShape (..), TcType)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
 import Data.IntSet qualified as IntSet
@@ -68,7 +73,7 @@ addProof left right proof graph =
   withRight
     { graphEdges =
         addEdge leftNumber (Edge rightNumber right proof) $
-          addEdge rightNumber (Edge leftNumber left (Sym proof)) (graphEdges withRight)
+          addEdge rightNumber (Edge leftNumber left (mkSym proof)) (graphEdges withRight)
     }
   where
     (withLeft, leftNumber) = numberType graph left
@@ -119,6 +124,25 @@ components graph =
               (found'', next) = List.foldl' step (found', []) (edgesOf graph current)
            in visit found'' (next <> queue)
 
+-- | Connect a vertex that has no edge to another vertex, with a proof of
+-- @other ~ vertex@. The result has the new edge and the components of the new graph. The components need no walk of
+-- the graph, because the new edge joins no two components.
+--
+-- Two vertices with no edge get a component of their own. Its root is a
+-- negative number, which is different from each position of 'components'.
+attachVertex :: TcType -> TcType -> Coercion -> (ProofGraph, Components) -> (ProofGraph, Components)
+attachVertex vertex other proof (graph, found) =
+  (graph', Components (graphNumbers graph') (IntMap.insert number (root, mkTrans (mkSym proof) toRoot) roots))
+  where
+    (withVertex, number) = numberType graph vertex
+    (withOther, otherNumber) = numberType withVertex other
+    graph' = addProof other vertex proof withOther
+    (root, toRoot, roots) = case IntMap.lookup otherNumber (componentRoots found) of
+      Just (known, knownProof) -> (known, knownProof, componentRoots found)
+      Nothing ->
+        let new = -1 - otherNumber
+         in (new, Refl other, IntMap.insert otherNumber (new, Refl other) (componentRoots found))
+
 -- | The root of the component of a vertex that has an edge.
 rootOfNumber :: Components -> Int -> Maybe Int
 rootOfNumber found number = fst <$> IntMap.lookup number (componentRoots found)
@@ -168,3 +192,29 @@ findProof graph source target =
           let edges = [(next, mkTrans proof edge) | Edge next _ edge <- edgesOf graph current, next `IntSet.notMember` visited]
               visited' = IntSet.union visited (IntSet.fromList (map fst edges))
            in go targetNumber visited' (rest <> edges)
+
+-- | What the closure knows about a part of a vertex: the root of its
+-- component, or its number when it has no edge. Two connected types have one
+-- value. 'attachVertex' does not change the value of an older vertex.
+data VertexPart = LonePart !Int | RootedPart !Int
+  deriving (Eq, Ord, Show)
+
+-- | The 'VertexPart' of a type that has a number in the graph.
+vertexPart :: ProofGraph -> Components -> TcType -> Maybe VertexPart
+vertexPart graph found ty = do
+  number <- Map.lookup (KindedShape ty) (graphNumbers graph)
+  pure $ case rootOfNumber found number of
+    Nothing -> LonePart number
+    Just root
+      | root < 0 -> LonePart (-1 - root)
+      | otherwise -> RootedPart root
+
+-- | The constructor and the arguments of a vertex, or its function and its
+-- argument. Two vertices can be congruent only when they have an equal key.
+-- 'Nothing' is the function arrow.
+data VertexKey
+  = ConstructorKey !(Maybe GlobalName) ![VertexPart]
+  | ApplicationKey !VertexPart !VertexPart
+  deriving (Eq, Ord, Show)
+
+type VertexKeys = Map VertexKey [TcType]

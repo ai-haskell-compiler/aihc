@@ -101,6 +101,6 @@ toGrin literal =
 fromGrin :: GrinLiteral -> Maybe PrimLiteral
 fromGrin literal =
   case literal of
-    GrinLitInt rep value -> Just (PrimInt (T.pack (show rep)) value)
+    GrinLitInt rep value -> Just (PrimInt (T.show rep) value)
     GrinLitChar _ value -> Just (PrimChar value)
     GrinLitAddr _ -> Nothing

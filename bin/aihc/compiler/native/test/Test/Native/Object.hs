@@ -273,7 +273,7 @@ manyAtoms =
         Amd64.amd64Section Amd64.DataSection
       ]
     middle = 16500 :: Int
-    atomName index = "atom" <> T.pack (show index)
+    atomName index = "atom" <> T.show index
     atom index =
       [ Amd64.amd64Label (atomName index),
         Amd64.amd64Bytes (if index == middle then "live atom" else "dead atom"),

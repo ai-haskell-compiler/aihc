@@ -87,7 +87,7 @@ lowerConstantDivision function
     separator = freshSeparator 0
     freshSeparator :: Int -> T.Text
     freshSeparator index =
-      let candidate = "$div" <> T.pack (show index) <> "_"
+      let candidate = "$div" <> T.show index <> "_"
        in if any (T.isInfixOf candidate . unVar) variables then freshSeparator (index + 1) else candidate
     variables = map fst (functionParameters function) <> concat [map fst (blockParameters block) <> concatMap instructionResults (blockInstructions block) | block <- functionBlocks function]
 
@@ -130,7 +130,7 @@ lowerWideDivision hardware function
     name = freshName 0
     freshName :: Int -> Symbol
     freshName index =
-      let candidate = Symbol ("$quotrem.wide.u." <> T.pack (show index))
+      let candidate = Symbol ("$quotrem.wide.u." <> T.show index)
        in if Set.member candidate used then freshName (index + 1) else candidate
     helper = divisionFunction hardware name
     rewritten = function {functionBlocks = map rewriteBlock (functionBlocks function)}

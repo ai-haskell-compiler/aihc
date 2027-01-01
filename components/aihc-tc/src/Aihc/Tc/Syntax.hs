@@ -58,6 +58,7 @@ module Aihc.Tc.Syntax
     mkUnqualifiedName,
     qualifyName,
     renderName,
+    isConstructorName,
     typeSpan,
     renderUnqualifiedName,
 
@@ -308,8 +309,10 @@ import Aihc.Tc.Error (TcDiagnostic)
 import Aihc.Tc.Evidence (EvVar)
 import Aihc.Tc.Types (TcModuleIdentity (..), TcType, TyCon, globalNameModuleIdentity)
 import Control.Applicative ((<|>))
+import Data.Char (isUpper)
 import Data.Map.Strict qualified as Map
 import Data.Text (Text)
+import Data.Text qualified as T
 
 -- | What the type checker found for a whole expression.
 data ExprTc
@@ -461,6 +464,14 @@ recordSelectorNames constructors =
         RecordCon _ _ _ _ fields -> [fields]
         GadtCon _ _ _ _ (GadtRecordBody fields _) -> [fields]
         _ -> []
+
+-- | Whether a name has the form of a constructor name: its first character
+-- is an upper-case letter or a colon.
+isConstructorName :: Name -> Bool
+isConstructorName name =
+  case T.uncons (nameText name) of
+    Just (first, _) -> isUpper first || first == ':'
+    Nothing -> False
 
 -- | The name as the source writes it, with its qualifier.
 renderName :: Name -> Text

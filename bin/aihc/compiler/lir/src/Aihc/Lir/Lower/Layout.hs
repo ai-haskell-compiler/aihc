@@ -141,7 +141,7 @@ globalSymbol = Symbol . renderLinkedGlobalSymbol
 -- its size, with no string and no intermediate text between.
 numberedName :: Text -> Int -> Text
 numberedName base@(TI.Text array offset len) number
-  | number < 0 = base <> "_" <> T.pack (show number)
+  | number < 0 = base <> "_" <> T.show number
   | otherwise = TI.Text (TA.run fill) 0 size
   where
     digits = decimalWidth number

@@ -110,7 +110,7 @@ testWrapper resultTypes =
         ]
     }
   where
-    results = [Var ("result" <> T.pack (show index)) | index <- [0 .. length resultTypes - 1]]
+    results = [Var ("result" <> T.show index) | index <- [0 .. length resultTypes - 1]]
 
 headerValues :: Text -> Text -> [Text]
 headerValues key source = mapMaybe (T.stripPrefix ("; " <> key <> ": ")) (T.lines source)

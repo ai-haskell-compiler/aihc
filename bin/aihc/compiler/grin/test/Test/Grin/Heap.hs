@@ -181,7 +181,7 @@ betweenStoresProgram primitive arity arguments =
     [ "constructor Box/1 [IntRep]",
       "constructor Link/1 [BoxedRep Lifted]",
       "",
-      "primitive " <> primitive <> " :: IntRep/" <> T.pack (show arity),
+      "primitive " <> primitive <> " :: IntRep/" <> T.show arity,
       "",
       "$entry -> BoxedRep Lifted =",
       "  (first%1 :: BoxedRep Lifted) <- store (CBox (1 :: IntRep))",

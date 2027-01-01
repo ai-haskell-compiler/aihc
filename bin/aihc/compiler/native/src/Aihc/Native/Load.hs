@@ -638,7 +638,7 @@ readMachORelocations bytes contents section offsets = go 0 Nothing Nothing []
                 4 -> pure (relocation RelocationArm64PageOffset12 addend)
                 5 -> pure (relocation RelocationArm64GotPage21 addend)
                 6 -> pure (relocation RelocationArm64GotPageOffset12 addend)
-                _ -> Left ("The Mach-O relocation type " <> T.pack (show kind) <> " is not supported.")
+                _ -> Left ("The Mach-O relocation type " <> T.show kind <> " is not supported.")
               go (index + 1) Nothing Nothing (loaded : found)
     signed24 :: Int64 -> Int64
     signed24 value = if value >= 0x800000 then value - 0x1000000 else value
@@ -775,4 +775,4 @@ readElfRelocations architecture bytes section =
       (LoadArm64, 283) -> relocation RelocationArm64Branch26
       (LoadArm64, 311) -> relocation RelocationArm64GotPage21
       (LoadArm64, 312) -> relocation RelocationArm64GotPageOffset12
-      (_, kind) -> Left ("The ELF relocation type " <> T.pack (show kind) <> " is not supported.")
+      (_, kind) -> Left ("The ELF relocation type " <> T.show kind <> " is not supported.")
