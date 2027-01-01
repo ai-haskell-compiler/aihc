@@ -32,7 +32,7 @@ import Aihc.Tc.FamilyOverlap
 import Aihc.Tc.FunDep (UnifyOpen (..), atPositions, freshenTypes, unifyOpen)
 import Aihc.Tc.Kind (expandTcTypeSynonyms)
 import Aihc.Tc.Match (matchTypes)
-import Aihc.Tc.Monad (TcM, emitError, getDataFamilyInstanceMap, getFamilyInstances, getImportedFamilyPairs, getKindLookup, getKinds, getOwnFamilyInstances, getTypeFamilyInstanceMap, getTypeFamilyInstances, getUndecidableInstances, lookupDataType, lookupTyConByIdentity, sameTypeFamilyEquation)
+import Aihc.Tc.Monad (TcM, emitError, getDataFamilyInstanceMap, getImportedFamilyInstances, getImportedFamilyPairs, getKindLookup, getKinds, getOwnFamilyInstances, getTypeFamilyInstanceMap, getTypeFamilyInstances, getUndecidableInstances, lookupDataType, lookupTyConByIdentity, sameTypeFamilyEquation)
 import Aihc.Tc.Roles (constructorAtParameter, isRepresentationPredicate, permitsPhantomRole)
 import Aihc.Tc.Solve.Coercible (solverRoleFacts)
 import Aihc.Tc.Solve.Family (isTypeFamilyTyCon, reduceTypeFamilies)
@@ -258,14 +258,14 @@ checkOwnFamilyInstances = do
   unless (Map.null places) $ do
     equations <- getTypeFamilyInstanceMap
     dataInstances <- getDataFamilyInstanceMap
-    visible <- getFamilyInstances
+    imported <- getImportedFamilyInstances
     own <- mapM settledFamilyInstance (openFamilyInstances (Map.intersection equations places) (Map.intersection dataInstances places))
     family <- isTypeFamilyTyCon
     let isOwn = (`Map.member` places) . familyInstanceKey
         place familyInstance = join (Map.lookup (familyInstanceKey familyInstance) places)
         -- The error is at the later one of two instances of the group.
         order familyInstance = (isOwn familyInstance, place familyInstance, familyInstanceText familyInstance)
-    conflicts <- familyConflicts (overlapCandidates family (filter (not . isOwn) . visible) own)
+    conflicts <- familyConflicts (overlapCandidates family imported own)
     forM_ (sortOn (\(earlier, later) -> (order later, order earlier)) (map (inOrderOf order) conflicts)) $ \(earlier, later) ->
       reportFamilyConflict (place later) earlier later
 

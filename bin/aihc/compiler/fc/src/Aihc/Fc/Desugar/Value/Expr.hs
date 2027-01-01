@@ -18,7 +18,7 @@ import Aihc.Fc.Desugar.Value.Evidence (constructorSubstitution, convertNewtypeAx
 import Aihc.Fc.Desugar.Value.Reference (desugarResolvedOccurrence, desugarTermReference, foreignConstructorField, seqTermArgumentTypes)
 import Aihc.Fc.Desugar.Value.Literal (desugarOverloadedInteger, desugarOverloadedString, desugarRationalLiteral, desugarString, negatableIntegerLiteral, negateFoldsIntoLiteral, primitiveFloatLiteral, stringLiteralCharacters, syntaxResolved)
 import Aihc.Fc.Desugar.Value.Constructor (barePatternBinder, freshPatternBinder, prepareRebuiltFields)
-import Aihc.Fc.Desugar.Value.Pattern (MatchColumn, MatchLocals (..), MatchWork, OverloadedLiteral (..), annotatePattern, binderEntry, castPatternScrutinee, constructorResultType, desugarNPlusKPattern, desugarOverloadedLiteralPatternTest, desugarPatSynCall, firstFamilyPattern, flattenChildren, matchBinderLocals, nameAnnotation, numericRepresentation, overloadedListView, overloadedPatternValue, patternAnnotation, patternBelowScrutineeCast, patternBinderAnnotations, patternBinderSchemes, patternBinderSpecs, patternChildren, patternConstructor, patternConstructorSourceName, patternDataCon, patternFieldTypes, patternGivenPredicates, patternInfoType, patternIsDefault, patternIsIrrefutable, patternKey, patternMatchBindings, patternScrutineeCast, patternType, patternTypeVariables, peelPattern, requiredPatternMethodResultType, requiredPatternType, specializeFlattened, typePattern)
+import Aihc.Fc.Desugar.Value.Pattern (MatchColumn, MatchLocals (..), MatchWork, OverloadedLiteral (..), annotatePattern, binderEntry, castPatternScrutinee, constructorResultType, desugarNPlusKPattern, desugarOverloadedLiteralPatternTest, desugarPatSynCall, firstFamilyPattern, flattenChildren, matchBinderLocals, nameAnnotation, numericRepresentation, overloadedListView, overloadedPatternValue, patternAnnotation, patternBelowScrutineeCast, patternBelowWrapper, patternBinderAnnotations, patternBinderSchemes, patternBinderSpecs, patternChildren, patternConstructor, patternConstructorSourceName, patternDataCon, patternFieldTypes, patternGivenPredicates, patternInfoType, patternIsDefault, patternIsIrrefutable, patternKey, patternMatchBindings, patternScrutineeCast, patternType, patternTypeVariables, peelPattern, requiredPatternMethodResultType, requiredPatternType, specializeFlattened, typePattern)
 import Aihc.Fc.Desugar.Value.Occurrence (applyWrapper, desugarCastMethod, desugarFieldSelection, desugarGetFieldProjection, desugarInfixOperator, desugarVariable, familyConstructorData, requiredSyntaxAnnotation, sectionArgumentType)
 import Aihc.Fc.Desugar.Value.Coverage (binaryTicks, expressionBox, patternBindingSpan, rhsSourceSpan, withExprMatchContext, withExprSpan, withFunctionMatchContext, withMatchContext, withTick)
 import Aihc.Fc.Desugar.Value.Match (allRowsFlatten, emptyMatch, extendMatchWork, hasFixedRuntimeRep, isAtom, mergeRows, scrutineeRefinement, shareExpr, shareFailure, specializeMatchWork, takeMatchFallback, withMatchLocals)
@@ -88,13 +88,7 @@ constructorPatternAnnotation :: Syn.Pattern -> Maybe TcAnnotation
 constructorPatternAnnotation pattern' =
   case pattern' of
     Syn.PTc info inner -> constructorPatternAnnotation inner <|> patternInfoType info
-    Syn.PSourceSpan _ inner -> constructorPatternAnnotation inner
-    Syn.PParen inner -> constructorPatternAnnotation inner
-    Syn.PStrict inner -> constructorPatternAnnotation inner
-    Syn.PIrrefutable inner -> constructorPatternAnnotation inner
-    Syn.PAs _ inner -> constructorPatternAnnotation inner
-    Syn.PTypeSig inner _ -> constructorPatternAnnotation inner
-    _ -> Nothing
+    _ -> constructorPatternAnnotation =<< patternBelowWrapper pattern'
 
 firstPatternPatSyn :: Syn.Match -> ValueM (Maybe (PatSynInfo, TcAnnotation))
 firstPatternPatSyn match =

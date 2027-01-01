@@ -18,11 +18,11 @@ def add : Nat -> Nat -> Nat :=
 def ap (erased A B : U 0) (f : A -> B) (erased x y : A) (p : x = y) : f x = f y :=
   \i. f (p i)
 
-def sym (A : U 0) (erased x y : A) (p : x = y) : y = x :=
-  \i. hcom 0 1 A [i=0 j. p j; i=1 j. p 0] (p 0)
+def sym (A : U 0) (x : A) (erased y : A) (p : x = y) : y = x :=
+  \i. hcom 0 1 A [i=0 j. p j; i=1 j. x] x
 
-def trans (A : U 0) (erased x y z : A) (p : x = y) (q : y = z) : x = z :=
-  \i. hcom 0 1 A [i=0 j. p 0; i=1 j. q j] (p i)
+def trans (A : U 0) (x : A) (erased y z : A) (p : x = y) (q : y = z) : x = z :=
+  \i. hcom 0 1 A [i=0 j. x; i=1 j. q j] (p i)
 
 -- Two functions are equal if their results are equal.
 def funext (erased A : U 0) (erased B : A -> U 0) (erased f g : (x : A) -> B x)
@@ -42,11 +42,11 @@ def substErased (erased A : U 0) (P : (erased x : A) -> U 0) (erased x y : A)
 
 def cast (erased A B : U 0) (p : A = B) (x : A) : B := coe 0 1 (i. p i) x
 
-def symU (erased A B : U 0) (p : A = B) : B = A :=
-  \i. hcom 0 1 (U 0) [i=0 j. p j; i=1 j. p 0] (p 0)
+def symU (A : U 0) (erased B : U 0) (p : A = B) : B = A :=
+  \i. hcom 0 1 (U 0) [i=0 j. p j; i=1 j. A] A
 
-def transU (erased A B C : U 0) (p : A = B) (q : B = C) : A = C :=
-  \i. hcom 0 1 (U 0) [i=0 j. p 0; i=1 j. q j] (p i)
+def transU (A : U 0) (erased B C : U 0) (p : A = B) (q : B = C) : A = C :=
+  \i. hcom 0 1 (U 0) [i=0 j. A; i=1 j. q j] (p i)
 
 -- Equivalences
 

@@ -31,7 +31,7 @@ import Aihc.Lir.Lower.Options (FrameWord (..), LowerError (..), LowerOptions (..
 import Aihc.Lir.Lower.Layout (closurePointerTag, constructorPointerTag, enterStubSymbol, globalSymbol, headerPointerTag, infoAlignment, infoByteFieldLimit, infoConstructorIndexField, infoConstructorIndexLimit, infoFieldCountLimit, infoHasNext, normalizedLiteralInteger, objectKindNeedsEval, programInfosSymbol, replayArgumentSlot, replaySrtMarker, runtimeObjectClosure, updateFrameInfo)
 import Aihc.Lir.Lower.Env (ConstructorStage (..), LowerEnv (..), RuntimeEnter (..), RuntimeInfo (..), RuntimeInfoKey (..))
 import Aihc.Lir.Lower.Program (constructorStage, inPositions)
-import Aihc.Lir.Lower.Monad (FunctionCtx (..), Helper (..), LowerM, Typed (..), UnitState (..), addrLiteralSymbol, beginBlock, coerce, contextOperands, contextTypes, emitItem, failWith, finishFunction, finishFunctionWith, fresh, freshContext, getsUnit, modifyUnit, pointerTagsM, referenceConstructorInfo, referenceGlobal, requireExternData, targetM, terminate, wordField)
+import Aihc.Lir.Lower.Monad (FunctionCtx (..), Helper (..), LowerM, Typed (..), UnitState (..), addrLiteralSymbol, beginBlock, coerce, contextFunction, contextOperands, contextTypes, emitItem, failWith, finishFunction, finishFunctionWith, fresh, freshContext, getsUnit, modifyUnit, pointerTagsM, referenceConstructorInfo, referenceGlobal, requireExternData, targetM, terminate, wordField)
 import Aihc.Lir.Lower.BuildEnv (frameCode, updateFrameEntry)
 import Aihc.Lir.Lower.Helper (helperShape, replayShapeName, requireHelper)
 import Aihc.Lir.Lower.Object (loadSlot)
@@ -151,14 +151,13 @@ enterFunction info enter = do
 -- frame of the runtime. See 'lowerForwardedValues'.
 lowerForwardStub :: Symbol -> LowerM Symbol
 lowerForwardStub info = do
-  target <- targetM
-  (context, contextParameters) <- freshContext
-  frame <- fresh "frame"
-  values <- forM (lowerForwardedValues target) $ \ty -> (`Typed` ty) . OperandVar <$> fresh "value"
-  beginBlock (Label "entry") []
-  parent <- loadSlot StackRegion "parent" Ptr (OperandVar frame) 8
-  enterParentFrame context (typedOperand parent) values
-  finishFunction stub Internal (contextParameters <> [(frame, Ptr)] <> [(var, ty) | Typed (OperandVar var) ty <- values]) [] AihcConvention
+  contextFunction stub Internal $ \context -> do
+    target <- targetM
+    frame <- fresh "frame"
+    values <- forM (lowerForwardedValues target) $ \ty -> (`Typed` ty) . OperandVar <$> fresh "value"
+    parent <- loadSlot StackRegion "parent" Ptr (OperandVar frame) 8
+    enterParentFrame context (typedOperand parent) values
+    pure ((frame, Ptr) : [(var, ty) | Typed (OperandVar var) ty <- values])
   pure stub
   where
     stub = enterStubSymbol info

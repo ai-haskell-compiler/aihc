@@ -32,6 +32,7 @@ module Aihc.Lir.Lower.Monad
     emitValue,
     terminate,
     finishFunction,
+    contextFunction,
     finishFunctionWith,
     targetM,
     wordType,
@@ -438,6 +439,15 @@ finishFunction :: Symbol -> Linkage -> [(Var, Type)] -> [Type] -> CallingConvent
 finishFunction symbol linkage parameters results convention = do
   simplify <- getsUnit (moduleSimplify . unitSettings)
   finishFunctionWith (if simplify then simplifyFunction else id) symbol linkage parameters results convention
+
+-- | Define a function of the calling convention of compiled code. The body
+-- starts in the entry block, and gives the parameters after the context.
+contextFunction :: Symbol -> Linkage -> (Context -> LowerM [(Var, Type)]) -> LowerM ()
+contextFunction symbol linkage body = do
+  (context, contextParameters) <- freshContext
+  beginBlock (Label "entry") []
+  parameters <- body context
+  finishFunction symbol linkage (contextParameters <> parameters) [] AihcConvention
 
 -- | 'finishFunction' with the given passes.
 finishFunctionWith :: (Function -> Function) -> Symbol -> Linkage -> [(Var, Type)] -> [Type] -> CallingConvention -> LowerM ()
