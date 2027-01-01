@@ -1013,7 +1013,7 @@ convertEmptyFamily env paramNames roles info = do
       names =
         if length paramNames == length argKinds
           then paramNames
-          else ["a" <> T.pack (show index) | index <- [1 .. length argKinds]]
+          else ["a" <> T.show index | index <- [1 .. length argKinds]]
       -- A visible dependent binder is the argument at its position. The
       -- later kinds name it.
       dependent = visibleDependentBinders (tciKindScheme info)

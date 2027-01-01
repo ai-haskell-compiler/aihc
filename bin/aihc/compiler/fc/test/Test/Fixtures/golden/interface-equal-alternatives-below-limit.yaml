@@ -1,0 +1,90 @@
+---
+extensions: []
+scope: module
+modules:
+- |
+  module Lib (Kind (..), pick) where
+
+  data Kind = A | B | C | D | E | F | G | H | I | J
+
+  pick :: a -> a -> a -> Kind -> (a -> a -> a -> a) -> a
+  pick x y z k f = case k of
+    A -> f x y z
+    B -> f z y x
+    C -> f z y x
+    D -> f z y x
+    E -> f z y x
+    F -> f z y x
+    G -> f z y x
+    H -> f z y x
+    I -> f z y x
+    J -> f z y x
+- |
+  module Test (use) where
+  import GHC.Types (Bool)
+  import Lib (Kind (..), pick)
+
+  use :: Bool -> Bool -> Bool -> (Bool -> Bool -> Bool -> Bool) -> Bool
+  use x y z f = pick x y z B f
+passes:
+- inline: shrink
+expected: |-
+  scope 1 = "" Lib
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.tKind :: sType {
+    pub 1.cA :: tKind;
+    pub 1.cB :: tKind;
+    pub 1.cC :: tKind;
+    pub 1.cD :: tKind;
+    pub 1.cE :: tKind;
+    pub 1.cF :: tKind;
+    pub 1.cG :: tKind;
+    pub 1.cH :: tKind;
+    pub 1.cI :: tKind;
+    pub 1.cJ :: tKind
+  }
+
+  pub val 1.vpick :: ∀(a : sType). a → a → a → tKind → (a → a → a → a) → a
+    = Λ(a : sType). λ(x : a) (y : a) (z : a) (x1 : tKind) (x2 : a → a → a → a).
+      case x1 of {
+        cA →
+          x2 x y z;
+        _ →
+          x2 z y x
+      }
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cFalse, 2.cTrue] 2.tBool :: sType;
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub val 1.vuse :: tBool → tBool → tBool → (tBool → tBool → tBool → tBool) → tBool
+    = λ(x : tBool) (y : tBool) (z : tBool) (x1 : tBool → tBool → tBool → tBool).
+      x1 z y x
+status: pass
+reason: The interface offers the body of a function after the merge of its equal alternatives. The function of Lib has ten alternatives and a source body above the limit of the interface, but nine of them are equal. Test gets a copy of the body and selects its alternative.

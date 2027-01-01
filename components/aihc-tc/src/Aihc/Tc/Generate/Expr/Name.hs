@@ -45,6 +45,7 @@ import Aihc.Tc.Syntax
     SourceSpan,
     addNameCast,
     addNameTc,
+    isConstructorName,
     knownSourceSpan,
     renderName,
   )
@@ -100,7 +101,9 @@ inferNameOccurrence ambient nameSyntax = do
       name = renderName nameSyntax
   target <- resolvedTermTarget nameSyntax
   mBinder <- lookupResolvedTerm name target
-  rejectUnidirectionalPatSyn sp name target
+  -- Only a constructor name can be a pattern synonym.
+  when (isConstructorName nameSyntax) $
+    rejectUnidirectionalPatSyn sp name target
   case mBinder of
     Just (TcIdBinder scheme _) -> do
       inst <- instantiateWithArgs scheme

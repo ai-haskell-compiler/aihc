@@ -116,7 +116,7 @@ lowerEnvironment options gcProgram =
       envEnterStubs = enterStubs,
       envStaticReferences = staticReferences,
       envSrtSymbols = srtSymbols,
-      envAddrLiterals = Map.fromList [(bytes, Symbol ("aihc_lir_addr_" <> T.pack (show index))) | (index, (bytes, _)) <- zip [0 :: Int ..] (buildAddrLiteralPool program)]
+      envAddrLiterals = Map.fromList [(bytes, Symbol ("aihc_lir_addr_" <> T.show index)) | (index, (bytes, _)) <- zip [0 :: Int ..] (buildAddrLiteralPool program)]
     }
   where
     program = gcGrinProgram gcProgram
@@ -190,7 +190,7 @@ lowerEnvironment options gcProgram =
     -- that replaces it. See 'staticReferenceShared'.
     ownSrtSymbols =
       Map.fromList
-        [ (name, Symbol ("aihc_lir_srt_" <> T.pack (show index)))
+        [ (name, Symbol ("aihc_lir_srt_" <> T.show index))
         | (index, name) <- zip [0 :: Int ..] (Map.keys (staticReferenceTables staticReferences))
         ]
     srtSymbols =
@@ -284,7 +284,7 @@ lowerEnvironment options gcProgram =
     -- The tables of the frame entries and of the thunk entries.
     shapes = Map.fromListWith (<>) [(name, [key]) | key <- infoKeys, Just name <- [runtimeInfoFunctionName key]]
     called = calledFunctions program
-    infoSymbols = Map.fromList [(key, Symbol ("aihc_lir_info_" <> T.pack (show index))) | (index, key) <- zip [0 :: Int ..] infoKeys]
+    infoSymbols = Map.fromList [(key, Symbol ("aihc_lir_info_" <> T.show index)) | (index, key) <- zip [0 :: Int ..] infoKeys]
     functionEntries =
       [ ( key,
           RuntimeInfo

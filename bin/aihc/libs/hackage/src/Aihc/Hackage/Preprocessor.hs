@@ -25,6 +25,8 @@ module Aihc.Hackage.Preprocessor
     moduleIgnoreAsserts,
     unboxStrictFieldsOption,
     moduleUnboxStrictFields,
+    unoptimizedOption,
+    moduleUnoptimized,
     moduleWarningOptions,
     usesCompilerPlugin,
   )
@@ -196,6 +198,23 @@ unboxStrictFieldsOption = lastChoice "-funbox-strict-fields" "-fno-unbox-strict-
 moduleUnboxStrictFields :: Maybe Bool -> Text -> Bool
 moduleUnboxStrictFields componentChoice source =
   moduleChoice unboxStrictFieldsOption componentChoice source == Just True
+
+-- | The choice of the options about the optimization of a module. @-O0@
+-- turns it off, and each other level turns it on. The last option decides,
+-- as in GHC. 'Nothing' means that the options do not choose.
+unoptimizedOption :: [String] -> Maybe Bool
+unoptimizedOption = lastChoice "-O0" "-O" . map levelChoice
+  where
+    levelChoice option
+      | option `elem` ["-O1", "-O2"] = "-O"
+      | otherwise = option
+
+-- | Whether a module asks for no optimization, with @-O0@. A choice of the
+-- pragmas of the module replaces the choice of the component, as in
+-- 'moduleIgnoreAsserts'.
+moduleUnoptimized :: Maybe Bool -> Text -> Bool
+moduleUnoptimized componentChoice source =
+  moduleChoice unoptimizedOption componentChoice source == Just True
 
 -- | The last choice between an option and its opposite.
 lastChoice :: String -> String -> [String] -> Maybe Bool

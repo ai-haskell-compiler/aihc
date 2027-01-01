@@ -171,7 +171,7 @@ renderLinkedFunctionSymbol (Text source offset size)
           TA.unsafeWrite target position underscore
           TA.unsafeWrite target (position + 1) underscore
           -- A count of one stays implicit so that every name has one spelling.
-          next <- if count == 1 then pure (position + 2) else writeText target (position + 2) (T.pack (show count))
+          next <- if count == 1 then pure (position + 2) else writeText target (position + 2) (T.show count)
           next' <- writeCode target next byte
           render target next' after
       where
@@ -245,7 +245,7 @@ renderLinkedGlobalSymbol = renderLinkedFunctionSymbol
 -- | Render the object symbol for the saturated form of one constructor.
 renderLinkedConstructorInfoSymbol :: Text -> Int -> Text
 renderLinkedConstructorInfoSymbol name remaining =
-  "aihc_c_" <> renderLinkedFunctionSymbol name <> "_" <> T.pack (show remaining)
+  "aihc_c_" <> renderLinkedFunctionSymbol name <> "_" <> T.show remaining
 
 -- | Render the object symbol for the unsaturated form of one constructor.
 -- Every stage between the bare constructor and the saturated one shares this
@@ -642,7 +642,7 @@ backendSymbolReader = do
 -- | Deduplicate address literals and assign short, unit-local assembly labels.
 buildAddrLiteralPool :: GrinProgram -> [(ByteString, Text)]
 buildAddrLiteralPool program =
-  [ (value, ".Laihc_addr_" <> T.pack (show index))
+  [ (value, ".Laihc_addr_" <> T.show index)
   | (index, value) <- zip [0 :: Int ..] values
   ]
   where

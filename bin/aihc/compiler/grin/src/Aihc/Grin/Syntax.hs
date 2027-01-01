@@ -590,7 +590,7 @@ claimFunctionName base names
               }
           )
       where
-        candidate = FunctionName (base <> "_" <> T.pack (show (index :: Int)))
+        candidate = FunctionName (base <> "_" <> T.show (index :: Int))
 
 -- | Every scope that the top-level names of one program come from, in a
 -- stable order. The printer gives each of them a number, and it prints a name

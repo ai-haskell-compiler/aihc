@@ -122,7 +122,7 @@ import Aihc.Hackage.Package
     versionFromList,
   )
 import Aihc.Hackage.PathsModule (generatePathsModule, pathsModuleName)
-import Aihc.Hackage.Preprocessor (Preprocessor (..), SourceFilter, ignoreAssertsOption, literateFilter, preprocessorForExtension, unboxStrictFieldsOption)
+import Aihc.Hackage.Preprocessor (Preprocessor (..), SourceFilter, ignoreAssertsOption, literateFilter, preprocessorForExtension, unboxStrictFieldsOption, unoptimizedOption)
 import Aihc.Hackage.Release (GhcRelease (..), emulatedGhc)
 import Aihc.Hackage.Unlit (LayoutChecks (..), layoutChecksOption)
 import Aihc.Hackage.Util (existingPaths, moduleFilesForBuildInfo, moduleNameFilePath, replaceFile, sourceDirs)
@@ -191,6 +191,10 @@ data FileInfo = FileInfo
     -- fields: 'Just' 'True' for @-funbox-strict-fields@ and 'Just' 'False'
     -- for @-fno-unbox-strict-fields@.
     fileInfoUnboxStrictFields :: Maybe Bool,
+    -- | The choice of the @ghc-options@ of the component about the
+    -- optimization: 'Just' 'True' for @-O0@ and 'Just' 'False' for each
+    -- other level.
+    fileInfoUnoptimized :: Maybe Bool,
     -- | The @mixins@ field of the component. A generated file has 'Nothing',
     -- because the Cabal file does not describe it.
     fileInfoMixins :: Maybe [Mixin]
@@ -766,6 +770,7 @@ sourceFileInfos packageRoot build paths = [settings {fileInfoPath = path, fileIn
           fileInfoLayoutChecks = layoutChecksOption (map T.unpack (ghcOptions build)),
           fileInfoIgnoreAsserts = ignoreAssertsOption (map T.unpack (ghcOptions build)),
           fileInfoUnboxStrictFields = unboxStrictFieldsOption (map T.unpack (ghcOptions build)),
+          fileInfoUnoptimized = unoptimizedOption (map T.unpack (ghcOptions build)),
           fileInfoMixins = Just (mixins build)
         }
 
@@ -840,6 +845,7 @@ plainFileInfo path name =
       fileInfoLayoutChecks = CheckLayout,
       fileInfoIgnoreAsserts = Nothing,
       fileInfoUnboxStrictFields = Nothing,
+      fileInfoUnoptimized = Nothing,
       fileInfoMixins = Nothing
     }
 

@@ -645,9 +645,9 @@ typeFromTree tree =
         _ -> (applied, arguments)
     typeLiteral value =
       case value of
-        TreeNode "NumTyLit" [TreeInteger number] -> Right (TypeLitInteger number (T.pack (show number)))
-        TreeNode "StrTyLit" [TreeString string] -> Right (TypeLitSymbol string (T.pack (show (T.unpack string))))
-        TreeNode "CharTyLit" [TreeChar char] -> Right (TypeLitChar char (T.pack (show char)))
+        TreeNode "NumTyLit" [TreeInteger number] -> Right (TypeLitInteger number (T.show number))
+        TreeNode "StrTyLit" [TreeString string] -> Right (TypeLitSymbol string (T.show (T.unpack string)))
+        TreeNode "CharTyLit" [TreeChar char] -> Right (TypeLitChar char (T.show char))
         _ -> unsupported "type literal" value
 
 expression :: Tree -> Either Text Expr
@@ -726,7 +726,7 @@ expression tree =
       case T.uncons label of
         Just (first, rest)
           | (isAlpha first || first == '_') && T.all (\char -> isAlpha char || isDigit char || char `elem` ("_'" :: String)) rest -> "#" <> label
-        _ -> "#" <> T.pack (show (T.unpack label))
+        _ -> "#" <> T.show (T.unpack label)
     -- The operands and the operators of a chain of @UInfixE@, in sequence.
     -- An operand that is not @UInfixE@ is not part of the chain.
     unresolvedChain chainTree =
@@ -807,25 +807,25 @@ literal tree =
     TreeNode "IntegerL" [TreeInteger number]
       | number < 0 -> Right (EParen (ENegate (integerLiteral (negate number))))
       | otherwise -> Right (integerLiteral number)
-    TreeNode "CharL" [TreeChar char] -> Right (EChar char (T.pack (show char)))
+    TreeNode "CharL" [TreeChar char] -> Right (EChar char (T.show char))
     TreeNode "RationalL" [ratio] -> do
       value <- rationalFromTree ratio
       if value < 0
         then Right (EParen (ENegate (fractionalLiteral (negate value))))
         else Right (fractionalLiteral value)
-    TreeNode "StringL" [TreeString string] -> Right (EString string (T.pack (show (T.unpack string))))
+    TreeNode "StringL" [TreeString string] -> Right (EString string (T.show (T.unpack string)))
     -- A primitive literal has its sign in the literal, as @-1#@ has.
-    TreeNode "IntPrimL" [TreeInteger number] -> Right (EInt number TIntHash (T.pack (show number) <> "#"))
+    TreeNode "IntPrimL" [TreeInteger number] -> Right (EInt number TIntHash (T.show number <> "#"))
     -- The string of a bytes literal has one character for each byte, as
     -- the string of a primitive string literal has.
-    TreeNode "BytesPrimL" [TreeNode "Bytes" [TreeString bytes]] -> Right (EStringHash bytes (T.pack (show (T.unpack bytes)) <> "#"))
+    TreeNode "BytesPrimL" [TreeNode "Bytes" [TreeString bytes]] -> Right (EStringHash bytes (T.show (T.unpack bytes) <> "#"))
     TreeNode "StringPrimL" [elements] -> do
       codes <- list elements >>= mapM byteCode
       let bytes = T.pack (map toEnum codes)
-      Right (EStringHash bytes (T.pack (show (T.unpack bytes)) <> "#"))
+      Right (EStringHash bytes (T.show (T.unpack bytes) <> "#"))
     TreeNode "WordPrimL" [TreeInteger number]
-      | number >= 0 -> Right (EInt number TWordHash (T.pack (show number) <> "##"))
-    TreeNode "CharPrimL" [TreeChar char] -> Right (ECharHash char (T.pack (show char) <> "#"))
+      | number >= 0 -> Right (EInt number TWordHash (T.show number <> "##"))
+    TreeNode "CharPrimL" [TreeChar char] -> Right (ECharHash char (T.show char <> "#"))
     TreeNode "FloatPrimL" [ratio] -> primitiveFractional TFloatHash "#" <$> rationalFromTree ratio
     TreeNode "DoublePrimL" [ratio] -> primitiveFractional TDoubleHash "##" <$> rationalFromTree ratio
     _ -> unsupported "literal" tree
@@ -834,7 +834,7 @@ literal tree =
     -- @-1.5##@ has.
     primitiveFractional floatType suffix value =
       EFloat (exactFloatValue value) floatType ((if value < 0 then "-" else "") <> rationalText (abs value) <> suffix)
-    integerLiteral number = EInt number TInteger (T.pack (show number))
+    integerLiteral number = EInt number TInteger (T.show number)
     fractionalLiteral value = EFloat (exactFloatValue value) TFractional (rationalText value)
 
 -- | The value of a @Rational@ tree. The tree of a ratio has the
@@ -862,11 +862,11 @@ rationalText :: Rational -> Text
 rationalText value =
   case scaledDecimal value of
     Just (scaled, places) ->
-      let digits = T.pack (show scaled)
+      let digits = T.show scaled
           padded = T.replicate (places + 1 - T.length digits) "0" <> digits
           (whole, fraction) = T.splitAt (T.length padded - places) padded
        in whole <> "." <> (if T.null fraction then "0" else fraction)
-    Nothing -> T.pack (show (fromRational value :: Double))
+    Nothing -> T.show (fromRational value :: Double)
 
 -- | A number as an integer and the number of its decimal places, if its
 -- decimal expansion is finite.
@@ -909,29 +909,29 @@ patternFromTree tree =
     TreeNode "ViewP" [view, inner] -> PView <$> expression view <*> patternFromTree inner
     TreeNode "RecP" [name, fields] -> (\name' fields' -> PRecord name' fields' False) <$> nameFromTree name <*> (list fields >>= mapM field)
     TreeNode "LitP" [TreeNode "IntegerL" [TreeInteger number]]
-      | number >= 0 -> Right (PLit (LitInt number TInteger (T.pack (show number))))
+      | number >= 0 -> Right (PLit (LitInt number TInteger (T.show number)))
       -- GHC accepts a negative literal in a pattern of a splice result as
       -- the negative literal pattern, as @-1@.
-      | otherwise -> Right (PNegLit (LitInt (negate number) TInteger (T.pack (show (negate number)))))
-    TreeNode "LitP" [TreeNode "CharL" [TreeChar char]] -> Right (PLit (LitChar char (T.pack (show char))))
+      | otherwise -> Right (PNegLit (LitInt (negate number) TInteger (T.show (negate number))))
+    TreeNode "LitP" [TreeNode "CharL" [TreeChar char]] -> Right (PLit (LitChar char (T.show char)))
     TreeNode "LitP" [TreeNode "RationalL" [ratio]]
       | Right value <- rationalFromTree ratio ->
           Right $
             if value >= 0
               then PLit (LitFloat (exactFloatValue value) TFractional (rationalText value))
               else PNegLit (LitFloat (exactFloatValue (negate value)) TFractional (rationalText (negate value)))
-    TreeNode "LitP" [TreeNode "IntPrimL" [TreeInteger number]] -> Right (PLit (LitInt number TIntHash (T.pack (show number) <> "#")))
+    TreeNode "LitP" [TreeNode "IntPrimL" [TreeInteger number]] -> Right (PLit (LitInt number TIntHash (T.show number <> "#")))
     TreeNode "LitP" [TreeNode "WordPrimL" [TreeInteger number]]
-      | number >= 0 -> Right (PLit (LitInt number TWordHash (T.pack (show number) <> "##")))
-    TreeNode "LitP" [TreeNode "CharPrimL" [TreeChar char]] -> Right (PLit (LitCharHash char (T.pack (show char) <> "#")))
-    TreeNode "LitP" [TreeNode "StringL" [TreeString string]] -> Right (PLit (LitString string (T.pack (show (T.unpack string)))))
+      | number >= 0 -> Right (PLit (LitInt number TWordHash (T.show number <> "##")))
+    TreeNode "LitP" [TreeNode "CharPrimL" [TreeChar char]] -> Right (PLit (LitCharHash char (T.show char <> "#")))
+    TreeNode "LitP" [TreeNode "StringL" [TreeString string]] -> Right (PLit (LitString string (T.show (T.unpack string))))
     TreeNode "LitP" [TreeNode "FloatPrimL" [ratio]] -> (\value -> PLit (LitFloat (exactFloatValue value) TFloatHash (primitiveRationalText value "#"))) <$> rationalFromTree ratio
     TreeNode "LitP" [TreeNode "DoublePrimL" [ratio]] -> (\value -> PLit (LitFloat (exactFloatValue value) TDoubleHash (primitiveRationalText value "##"))) <$> rationalFromTree ratio
     TreeNode "LitP" [TreeNode "StringPrimL" [elements]] -> do
       codes <- list elements >>= mapM byteCode
       let bytes = T.pack (map toEnum codes)
-      Right (PLit (LitStringHash bytes (T.pack (show (T.unpack bytes)) <> "#")))
-    TreeNode "LitP" [TreeNode "BytesPrimL" [TreeNode "Bytes" [TreeString bytes]]] -> Right (PLit (LitStringHash bytes (T.pack (show (T.unpack bytes)) <> "#")))
+      Right (PLit (LitStringHash bytes (T.show (T.unpack bytes) <> "#")))
+    TreeNode "LitP" [TreeNode "BytesPrimL" [TreeNode "Bytes" [TreeString bytes]]] -> Right (PLit (LitStringHash bytes (T.show (T.unpack bytes) <> "#")))
     TreeNode "UnboxedTupP" [fields] -> PTuple Unboxed <$> (list fields >>= mapM patternFromTree)
     -- The alternative of an unboxed sum starts at 1 in Template Haskell
     -- and at 0 in the surface syntax.
@@ -1032,11 +1032,11 @@ nameFromTree tree =
             -- The number of a unique name is part of its text. The text
             -- has a character that a source name cannot have at that
             -- position, so the name is different from each source name.
-            TreeNode "NameU" [TreeInteger unique] -> Right (mkName Nothing (occurrenceType occurrence) (occurrence <> "#u" <> T.pack (show unique)))
+            TreeNode "NameU" [TreeInteger unique] -> Right (mkName Nothing (occurrenceType occurrence) (occurrence <> "#u" <> T.show unique))
             -- A local name of the compiler, as GHC gives it, is unique in
             -- the same way. Its text has a different mark, so it is
             -- different from each unique name.
-            TreeNode "NameL" [TreeInteger unique] -> Right (mkName Nothing (occurrenceType occurrence) (occurrence <> "#l" <> T.pack (show unique)))
+            TreeNode "NameL" [TreeInteger unique] -> Right (mkName Nothing (occurrenceType occurrence) (occurrence <> "#l" <> T.show unique))
             -- A field name, as from @mkNameG_fld@, has the name of its
             -- parent. A field selector is a term of its module, so the
             -- parent is not necessary.

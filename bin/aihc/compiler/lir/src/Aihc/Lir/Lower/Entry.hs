@@ -179,7 +179,7 @@ indirectEntryItems = do
 -- | 'indirectEntryItems' as a unit, for a program that has no entry unit.
 indirectEntryUnit :: LowerTarget -> Either LowerError Module
 indirectEntryUnit target = do
-  gcProgram <- either (Left . LowerCpsError . T.pack . show) Right entryGcProgram
+  gcProgram <- either (Left . LowerCpsError . T.show) Right entryGcProgram
   Module . snd <$> runLower (libraryOptions target defaultModuleSettings) gcProgram (const indirectEntryItems)
 
 runtimeEntry :: Symbol -> ApplyShape -> (Context -> Operand -> Operand -> [Operand] -> LowerM ()) -> LowerM ()

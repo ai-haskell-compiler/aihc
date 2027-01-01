@@ -407,7 +407,7 @@ fieldTails env constructor var expression0 = fst <$> go (envKnown env) (0 :: Int
   where
     go known next expression
       | doesNotReturn (envDiverging env) expression =
-          let diverged = GrinVar (grinVarName var <> "_diverged" <> Text.pack (show next)) (grinVarUnique var + envUniqueOffset env) liftedGrinRep
+          let diverged = GrinVar (grinVarName var <> "_diverged" <> Text.show next) (grinVarUnique var + envUniqueOffset env) liftedGrinRep
            in Just (GrinBind [diverged] expression (GrinFetch (GrinConstructor constructor 0) (GrinVarValue diverged)), next + 1)
       | otherwise =
           case expression of
@@ -491,7 +491,7 @@ boxWorkers program =
     -- then a number or nothing. Thus two workers do not get the same name.
     workerName function =
       let base = unFunctionName (grinFunctionName function) <> "_unboxed"
-          candidate i = FunctionName (if i == 1 then base else base <> Text.pack (show i))
+          candidate i = FunctionName (if i == 1 then base else base <> Text.show i)
        in candidate (until (\i -> Set.notMember (candidate i) names) (+ 1) (1 :: Int))
     layouts = Map.fromList [(grinConstructorName c, grinConstructorLayouts c) | c <- grinConstructors program]
     diverging = divergingFunctions program

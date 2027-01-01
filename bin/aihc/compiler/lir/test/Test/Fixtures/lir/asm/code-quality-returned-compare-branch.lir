@@ -1,0 +1,61 @@
+; Inline functions that give a compare on one path and a constant on the
+; other path, as the tests of an object header in the runtime do. The
+; splice joins the paths in a block that branches on the result, or that
+; first compares the result. Each compare must set the flags for its
+; branch, with no Boolean in a register. A path with a constant must go
+; straight to its destination, and not to a block that only jumps.
+extern func @done(ptr, ptr, ptr, ptr, ptr)
+extern func @again(ptr, ptr, ptr, ptr, ptr)
+
+inline func @is_unclaimed(%header: i64) -> i1 {
+entry:
+  %form = and i64 %header, 55
+  %is_thunk = eq i64 %form, 36
+  br %is_thunk, thunk, address
+
+thunk:
+  return 1
+
+address:
+  %table = ptr.from_int %header
+  %byte = load.invariant i8 [%table + 36] align 1
+  %unclaimed = eq i8 %byte, 1
+  return %unclaimed
+}
+
+inline func @needs_eval(%header: i64) -> i64 {
+entry:
+  %kind = and i64 %header, 4
+  %is_tag_word = ne i64 %kind, 0
+  br %is_tag_word, tag_word, address
+
+tag_word:
+  %state = and i64 %header, 3
+  return %state
+
+address:
+  %table = ptr.from_int %header
+  %byte = load.invariant i8 [%table + 36] align 1
+  %wide = zext i8 %byte to i64
+  return %wide
+}
+
+func @update(%hp: ptr, %hp_limit: ptr, %sp: ptr, %sp_limit: ptr, %object: ptr) {
+entry:
+  %header = load i64 [%object] align 8
+  %unclaimed = call @is_unclaimed(%header)
+  br %unclaimed, ready_check, shared
+
+ready_check:
+  %result = load ptr [%object + 8] align 8
+  %result_header = load i64 [%result] align 8
+  %needs_eval = call @needs_eval(%result_header)
+  %ready = eq i64 %needs_eval, 0
+  br %ready, finished, shared
+
+finished:
+  tailcall @done(%hp, %hp_limit, %sp, %sp_limit, %object)
+
+shared:
+  tailcall @again(%hp, %hp_limit, %sp, %sp_limit, %object)
+}

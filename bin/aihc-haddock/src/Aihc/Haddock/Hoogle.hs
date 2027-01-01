@@ -118,7 +118,7 @@ renderDecl parent decl =
 
 renderFixity :: Fixity -> Text
 renderFixity fixity =
-  direction <> " " <> T.pack (show (fixityPrecedence fixity))
+  direction <> " " <> T.show (fixityPrecedence fixity)
   where
     direction =
       case fixityDirection fixity of
@@ -174,7 +174,7 @@ blockToLines doc =
       ["<pre>"] <> concat [("&gt;&gt;&gt; " <> escape (exampleExpression e)) : map escape (exampleResult e) | e <- examples] <> ["</pre>"]
     DocProperty prop -> ["<pre>", escape prop, "</pre>"]
     DocHeader level title ->
-      let tag = "h" <> T.pack (show level)
+      let tag = "h" <> T.show level
        in ["<" <> tag <> ">" <> inlineText title <> "</" <> tag <> ">"]
     DocUnorderedList items -> ["<ul>"] <> map (\item -> "<li>" <> itemText item <> "</li>") items <> ["</ul>"]
     DocOrderedList items -> ["<ol>"] <> map (\(_, item) -> "<li>" <> itemText item <> "</li>") items <> ["</ol>"]

@@ -8,12 +8,16 @@
 
 -- | Derived 'Eq', 'Ord', and 'Show' instances as data.
 --
--- At @-O0@, a derived instance is a table that describes the constructors
--- of the datatype. The functions of this module read the table. Without the
+-- A derived instance can be a table that describes the constructors of the
+-- datatype. The functions of this module read the table. Without the
 -- table, each instance has its own code for each field of each constructor,
--- and that code was more than half of the machine code of a large program.
--- An optimized build does not use this module, because code for one datatype
--- is faster than a walk of a table.
+-- and that code was more than half of the machine code of a large program
+-- at @-O0@.
+--
+-- The plan of the optimization level selects the instances that are
+-- tables. At @-O0@, each instance is a table if its datatype permits it. At
+-- @-O1@, only the instance of a datatype with many fields is a table,
+-- because the code for a small datatype is faster than a walk of a table.
 --
 -- The results, the order of the evaluations, and the laziness are the ones
 -- of the code that the type checker writes without a table.

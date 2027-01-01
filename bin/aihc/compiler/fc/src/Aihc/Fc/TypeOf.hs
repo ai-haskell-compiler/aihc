@@ -1209,7 +1209,7 @@ builtinFamily env ty =
             TypeLitSymbol symbol -> pure (TyLit kindName (TyLitSymbol symbol))
             TypeLitChar char -> pure (TyLit kindName (TyLitChar char))
             TypeLitNatural natural -> pure (TyLit kindName (TyLitNat natural))
-            TypeLitOrdering ordering -> pure (TyCon (Name (T.pack (show ordering)) SortDataConstructor (nameOrigin kindName)))
+            TypeLitOrdering ordering -> pure (TyCon (Name (T.show ordering) SortDataConstructor (nameOrigin kindName)))
     _ -> Nothing
   where
     buildLiteral kindName value = TyLit kindName $ case value of

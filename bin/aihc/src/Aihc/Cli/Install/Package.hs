@@ -216,7 +216,7 @@ applyPkgConfigDepends report target cabalFile cInfo
     warn problem = do
       report (cabalFile <> ": warning: pkg-config gave no flags for " <> unwords packages <> ": " <> problem)
       pure (id, cInfo, [pkgConfigKey Nothing])
-    pkgConfigKey result = T.pack (show (packages, result :: Maybe ([String], [String])))
+    pkgConfigKey result = T.show (packages, result :: Maybe ([String], [String]))
 
 -- | Prepare an immutable package for the store, unless the store has it.
 prepareStorePackage :: InstallShared -> ModuleCompileConfig -> Prefetched -> Bool -> Bool -> PrepareInputs -> IO (InstalledPackage, Maybe PackageBuild)
@@ -735,7 +735,7 @@ storePackageIdentityFrom config dependencyIdentities inputs = do
               TE.encodeUtf8
               ( packageArtifactFormatVersion
                   : T.pack (packageOptionsKey config)
-                  : T.pack (show cSysrootArguments)
+                  : T.show cSysrootArguments
                   : packageNameText
                   : packageVersionText
                   : packageFlagsKey inputs
@@ -769,7 +769,7 @@ packageFlagsKey inputs =
 -- package without such a sub-library adds nothing to its key.
 packageSubLibrariesKey :: PackageInputs -> [Text]
 packageSubLibrariesKey inputs =
-  [ T.pack (show ("sub-libraries" :: String, Set.toAscList libraries))
+  [ T.show ("sub-libraries" :: String, Set.toAscList libraries)
   | let libraries = HackageCabal.contextSubLibraries (inputContext inputs),
     not (Set.null libraries)
   ]
@@ -800,7 +800,7 @@ archiveInputsHash config root dependencies inputs headerHash = do
             TE.encodeUtf8
             ( T.pack (backendOptionsKey config)
                 : T.pack sourceHash
-                : T.pack (show cSysrootArguments)
+                : T.show cSysrootArguments
                 : T.pack configureHash
                 : T.pack headerHash
                 : sortOn id (map installedIdentity dependencies)

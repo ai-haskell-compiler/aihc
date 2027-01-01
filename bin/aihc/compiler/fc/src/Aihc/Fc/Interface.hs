@@ -70,9 +70,10 @@ import Aihc.Fc.Demand (Signature (..), isStrict, topLevelSignatures)
 import Aihc.Fc.Imports (declReferencesWithEquality, declTopReferences, emptyImports, exprReferences, equationsByName, mergeImports, pruneImports, reachedNames, restrictImports, restrictInterfaceWith, restrictProgram, restrictProgramWith)
 import Aihc.Fc.Merge (mergePrograms)
 import Aihc.Fc.Name
-import Aihc.Fc.Offers (Offers, isDictionaryApplication, unitOffers)
+import Aihc.Fc.Offers (Offers, isDictionaryApplication, isDictionaryFunction, unitOffers)
 import Aihc.Fc.Rules (ruleHeadName)
 import Aihc.Fc.Simplify (isDictionaryType, isDictionaryValueBody, isInlinable, isTrivial)
+import Aihc.Fc.Simplify.Alternatives (mergeProgramAlternatives)
 import Aihc.Fc.Size (exprSize)
 import Aihc.Fc.Syntax
 import Aihc.Fc.TypeOf (TypeEnv (..), exprType, typeEnvFromProgram, typeEnvFromPrograms)
@@ -100,7 +101,11 @@ data InterfacePolicy = InterfacePolicy
     -- smallest bodies go first, so that a module of many small values
     -- offers them all. The limit bounds both the size of the artifact and
     -- the work of each module that reads it.
-    policyTotalLimit :: !Int
+    policyTotalLimit :: !Int,
+    -- | The largest method of a public dictionary that each consumer
+    -- copies. A larger method becomes public, and a consumer calls it. See
+    -- 'exposeInterfaceHelpers'.
+    policyMethodLimit :: !Int
   }
   deriving (Eq, Show)
 
@@ -108,7 +113,7 @@ data InterfacePolicy = InterfacePolicy
 -- shrinking inliner: a larger body is one that no site of a consumer
 -- takes without a pragma.
 defaultInterfacePolicy :: InterfacePolicy
-defaultInterfacePolicy = InterfacePolicy {policyBodyLimit = 80, policyTotalLimit = 20000}
+defaultInterfacePolicy = InterfacePolicy {policyBodyLimit = 80, policyTotalLimit = 20000, policyMethodLimit = 20}
 
 -- | The interface of one module, from the program that the desugarer
 -- gives for it.
@@ -280,13 +285,33 @@ requestsCopy declaration =
 -- The module keeps one definition of each such value, and a consumer
 -- calls it. A value that the interface copies stays private.
 --
+-- A method of a public dictionary becomes public too when it is larger
+-- than 'policyMethodLimit'. The dictionary keeps each method, so the
+-- module has the code of the method in each case. Without this rule, a
+-- consumer gets a private copy of the method. When the consumer selects
+-- the method from the dictionary one time, this copy has one use, and the
+-- inliner takes such a copy whatever its size. The derived methods of a
+-- tree of types then went into the method of each type above them.
+--
+-- A smaller method stays private. A copy of it costs as much as a call,
+-- and a dictionary of a newtype that derives the method then has the
+-- function as its field. An alias of a public method is a static thunk.
+--
+-- The step first merges the equal alternatives of each case. A function
+-- that names each constructor of a type often gives the same result for
+-- most of them. Its body is small, but the program of the desugarer has
+-- one alternative for each constructor, and the body limit would refuse
+-- it. The passes do the same merge, so they have less work.
+--
 -- Run this step on the program of the desugarer, before 'moduleInterface'
 -- and before the passes of the module. The passes then keep each such
 -- value as a root, and the object of the module defines its symbol.
 exposeInterfaceHelpers :: PackageId -> InterfacePolicy -> Program -> Program
-exposeInterfaceHelpers primPackage policy program =
+exposeInterfaceHelpers primPackage policy source =
   program {programDecls = concatMap expose (programDecls program)}
   where
+    -- The merge can remove the last use of an import.
+    program = pruneImports (mergeProgramAlternatives primPackage source)
     env = typeEnvFromProgram primPackage split
     -- Each value takes its messages out of its body. Only a value that a
     -- consumer copies keeps this form. See 'nameMessages'.
@@ -334,7 +359,20 @@ exposeInterfaceHelpers primPackage policy program =
           Set.disjoint privateConstructors (exprReferences (ruleLhs rule) <> exprReferences (ruleRhs rule)),
           let names = Set.filter (`Map.member` values) (exprValueNames (ruleLhs rule) <> exprValueNames (ruleRhs rule))
         ]
-    (visited, exposed) = walk Set.empty ruleValues roots
+    -- The private values that a public dictionary or a public dictionary
+    -- function names.
+    dictionaryValues =
+      Set.fromList
+        [ name
+        | declaration <- Map.elems values,
+          valVis declaration == Pub,
+          isDictionaryValue declaration || isDictionaryFunction (valType declaration) (valBody declaration),
+          name <- reaches declaration,
+          Just value <- [Map.lookup name values],
+          valVis value /= Pub,
+          bodySize value > policyMethodLimit policy
+        ]
+    (visited, exposed) = walk Set.empty (ruleValues <> dictionaryValues) roots
     -- A copied value and an exposed value that is offered bring the
     -- private values that their bodies reach. The walk also gives the
     -- private values that it visited.
@@ -450,7 +488,7 @@ nameMessages env declaration =
     goAlternative found alternative = (\rhs -> alternative {altRhs = rhs}) <$> go found (altRhs alternative)
     messageName number =
       let name = valName declaration
-       in name {nameText = nameText name <> "$fail" <> T.pack (show number)}
+       in name {nameText = nameText name <> "$fail" <> T.show number}
 
 -- | Whether a value is a dictionary constructor application.
 --

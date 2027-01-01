@@ -53,8 +53,8 @@ renderObservedMetadata unsupportedRep functionLabel constructorLabel cSymbol pro
            "#endif",
            "  aihc_snapshot_dump(count, values, " <> pointerOrNull renderedResultReps "result_reps" <> ",",
            "                     aihc_heap_allocated_bytes(capability),",
-           "                     " <> tshow (length constructors) <> ", " <> pointerOrNull constructors "constructors" <> ",",
-           "                     " <> tshow (length functions) <> ", " <> pointerOrNull functions "functions" <> ");",
+           "                     " <> T.show (length constructors) <> ", " <> pointerOrNull constructors "constructors" <> ",",
+           "                     " <> T.show (length functions) <> ", " <> pointerOrNull functions "functions" <> ");",
            "}"
          ]
   where
@@ -82,7 +82,7 @@ renderObservedMetadata unsupportedRep functionLabel constructorLabel cSymbol pro
       "extern void " <> cSymbol label <> "(void);"
 
     renderConstructorRepDeclaration (identifier, _, reps) =
-      renderRepDeclaration ("constructor_reps_" <> tshow identifier) reps
+      renderRepDeclaration ("constructor_reps_" <> T.show identifier) reps
 
     renderFunctionRepDeclaration (_, label, reps) =
       renderRepDeclaration ("function_reps_" <> cSymbol label) reps
@@ -97,9 +97,9 @@ renderObservedMetadata unsupportedRep functionLabel constructorLabel cSymbol pro
                <> ", "
                <> cString (maybe name snd (grinNameScope name))
                <> ", "
-               <> tshow (length reps)
+               <> T.show (length reps)
                <> ", "
-               <> pointerOrNull reps ("constructor_reps_" <> tshow identifier)
+               <> pointerOrNull reps ("constructor_reps_" <> T.show identifier)
                <> "},"
            | (identifier, name, reps) <- constructors
            ]
@@ -113,7 +113,7 @@ renderObservedMetadata unsupportedRep functionLabel constructorLabel cSymbol pro
                <> ", "
                <> cString (let text = unFunctionName name in maybe text snd (grinNameScope text))
                <> ", "
-               <> tshow (length reps)
+               <> T.show (length reps)
                <> ", "
                <> pointerOrNull reps ("function_reps_" <> cSymbol label)
                <> "},"
@@ -163,9 +163,6 @@ cString value = "\"" <> T.concatMap escape value <> "\""
     escape '\r' = "\\r"
     escape '\t' = "\\t"
     escape character = T.singleton character
-
-tshow :: (Show value) => value -> Text
-tshow = T.pack . show
 
 snapshotSourcePath :: IO FilePath
 snapshotSourcePath = do

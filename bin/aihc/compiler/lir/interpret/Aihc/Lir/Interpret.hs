@@ -289,10 +289,10 @@ renderValue :: Type -> Value -> Text
 renderValue ty value =
   case value of
     VInt bits
-      | ty == I1 -> T.pack (show bits)
-      | otherwise -> T.pack (show (signed ty bits))
-    VF32 float -> T.pack (show float)
-    VF64 double -> T.pack (show double)
+      | ty == I1 -> T.show bits
+      | otherwise -> T.show (signed ty bits)
+    VF32 float -> T.show float
+    VF64 double -> T.show double
     VPtr address -> T.pack ("0x" <> showHex address "")
     VCode address -> T.pack ("0x" <> showHex address "")
 
@@ -307,7 +307,7 @@ callFunction program = loop
     loop symbol arguments = do
       function <- lookupFunction program symbol
       when (length (functionParameters function) /= length arguments) $
-        failure ("call of " <> renderSymbol symbol <> " with " <> T.pack (show (length arguments)) <> " arguments")
+        failure ("call of " <> renderSymbol symbol <> " with " <> T.show (length arguments) <> " arguments")
       stackMark <- gets machineStack
       let locals = Map.fromList (zip (map fst (functionParameters function)) arguments)
       outcome <- case functionBlocks function of

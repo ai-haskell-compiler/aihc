@@ -76,7 +76,7 @@ import Aihc.Cli.ResolveArtifact (ResolveArtifact (..), encodeResolveArtifactPart
 import Aihc.Cli.Warning (Warning (..), WarningAction (..))
 import Aihc.Cli.TypeArtifact (TypeArtifact (..), encodeTypeArtifactParts)
 import Aihc.Hackage.Cabal qualified as HackageCabal
-import Aihc.Hackage.Preprocessor (moduleIgnoreAsserts, moduleUnboxStrictFields, moduleWarningOptions)
+import Aihc.Hackage.Preprocessor (moduleIgnoreAsserts, moduleUnboxStrictFields, moduleUnoptimized, moduleWarningOptions)
 import Aihc.PackagePlan (DependencyVersions)
 import Aihc.PackagePlan.Diagnostic (Diagnostic, DiagnosticSourceMap, isCppWarning, renderHumanDiagnostic)
 import Aihc.PackagePlan.Source (ParsedInterfaceFile (..), bootFileInfo, moduleDepsDigest, interfaceParserConfig, parseInterfaceBytes, ParsedDeclarations (..), parseInterfaceDeclarations)
@@ -393,6 +393,7 @@ parseSource warn headerDir root versions fileInfo = do
         | otherwise = TE.decodeUtf8With lenientDecode bytes
   ignoreAsserts <- evaluate (force (moduleIgnoreAsserts (HackageCabal.fileInfoIgnoreAsserts fileInfo) pragmaText))
   unboxStrictFields <- evaluate (moduleUnboxStrictFields (HackageCabal.fileInfoUnboxStrictFields fileInfo) pragmaText)
+  unoptimized <- evaluate (moduleUnoptimized (HackageCabal.fileInfoUnoptimized fileInfo) pragmaText)
   warningOptions <- evaluate (force (moduleWarningOptions pragmaText))
   let fileName = HackageCabal.fileInfoName fileInfo
       -- The errors and the warnings share the suspended parse with the tree.
@@ -440,6 +441,7 @@ parseSource warn headerDir root versions fileInfo = do
           sourceModuleExtensions = extensions,
           sourceModuleIgnoreAsserts = ignoreAsserts,
           sourceModuleUnboxStrictFields = unboxStrictFields,
+          sourceModuleUnoptimized = unoptimized,
           sourceModuleWarningOptions = warningOptions,
           sourceModuleDocs = moduleDocs (HackageCabal.fileInfoName fileInfo) extensions sourceText . spanLocation,
           sourceModuleSpliceRequest = Nothing

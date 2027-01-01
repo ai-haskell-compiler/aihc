@@ -27,7 +27,7 @@ where
 import Aihc.Lir.Lint (LintError, lintModuleFor)
 import Aihc.Lir.RegAlloc (readCounts)
 import Aihc.Lir.Resolve (resolveConstants)
-import Aihc.Lir.Simplify (eliminateCommonSubexpressions, eliminateRedundantBlockParameters, foldConstantMasks, simplifyBooleanBranches, simplifyMultiplications, simplifyRotations, simplifyWidths, sinkLoads, threadConstantBranches)
+import Aihc.Lir.Simplify (eliminateCommonSubexpressions, eliminateRedundantBlockParameters, foldConstantMasks, simplifyBooleanBranches, simplifyMultiplications, simplifyRotations, simplifyWidths, sinkLoads, threadBranches)
 import Aihc.Lir.Syntax
 import Aihc.Util.Occurrences qualified as Occurrences
 import Control.Monad.Trans.State.Strict (State, runState, state)
@@ -58,7 +58,7 @@ prepareModule wordBytes = simplify . inlineModule . resolveConstants wordBytes
           branched = simplifyBooleanBranches counts shared
           rotated = simplifyRotations branched
           counts' = if sameObject rotated branched then counts else readCounts rotated
-       in ItemFunction (sinkLoads (threadConstantBranches (simplifyWidths counts' rotated)))
+       in ItemFunction (sinkLoads (threadBranches (simplifyWidths counts' rotated)))
     simplifyItem item = item
 
 -- | 'prepareModule', with the module linted as it was written and again as
@@ -310,7 +310,7 @@ mergeTailCallees root members
 data Copy = Copy !Text !Int !Function
 
 copyPrefix :: Copy -> Text
-copyPrefix (Copy prefix index _) = prefix <> T.pack (show index) <> "$"
+copyPrefix (Copy prefix index _) = prefix <> T.show index <> "$"
 
 copyResults :: Copy -> [Type]
 copyResults (Copy _ _ callee) = functionResults callee

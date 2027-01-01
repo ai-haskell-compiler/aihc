@@ -166,7 +166,6 @@ import Aihc.Cli.TypeArtifact (TypeArtifact (..), encodeTypeArtifactParts)
 import Aihc.Cli.Warning (StoredSourceImport (..), Warning (..), WarningFile (..))
 import Aihc.Fc (DesugarConfig (..))
 import Aihc.Fc qualified as Fc
-import Aihc.Native (OptimizationLevel (O0))
 import Aihc.Parser (ParserWarning (..))
 import Aihc.Parser.Syntax (moduleName)
 import Aihc.Resolve
@@ -757,7 +756,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                   checked =
                     either
                       (const ([], emptyTcInterface))
-                      (typecheckModuleSccWithFacts tcConfig {tcConfigCoverage = taskWarnings context, tcConfigDerivingTables = compileOptimization config == O0} (factEnvWithBoots bootFacts factsBelow))
+                      (typecheckModuleSccWithFacts tcConfig {tcConfigCoverage = taskWarnings context, tcConfigDerivingTables = compileDerivingTables config} (factEnvWithBoots bootFacts factsBelow))
                       resolved
                   -- An error in an imported boot file stops the unit. The unit of
                   -- the real module is above this unit, thus no other unit
@@ -969,6 +968,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                               desugarFacts
                               (moduleOutputPaths storePath (compileTarget config))
                               (\name -> maybe (T.unpack name) sourceModuleFileName (find ((== name) . sourceName) sources))
+                              (\name -> any (\source -> sourceName source == name && sourceModuleUnoptimized source) sources)
                               (unitDesugarConfigs config primIdentity resolvePackage availableExports (resolveUnitExports resolvedOutput) sources checkedInterface checkedModules)
                               checkedModules
                           )

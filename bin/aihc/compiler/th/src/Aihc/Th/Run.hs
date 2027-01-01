@@ -261,7 +261,7 @@ builtinNames tree =
       | Just commas <- T.stripSuffix "#)" =<< T.stripPrefix "(#" occurrence,
         not (T.null commas),
         T.all (== ',') commas ->
-          TreeNode "Name" [TreeNode "OccName" [TreeString ("Tuple" <> T.pack (show (T.length commas + 1)) <> "#")], flavour]
+          TreeNode "Name" [TreeNode "OccName" [TreeString ("Tuple" <> T.show (T.length commas + 1) <> "#")], flavour]
     TreeNode "ConT" [name] | name == primName "TcClsName" "GHC.Types" "->" -> TreeNode "ArrowT" []
     TreeNode "StarT" [] -> TreeNode "ConT" [primName "TcClsName" "GHC.Types" "Type"]
     TreeNode "ConstraintT" [] -> TreeNode "ConT" [primName "TcClsName" "GHC.Types" "Constraint"]

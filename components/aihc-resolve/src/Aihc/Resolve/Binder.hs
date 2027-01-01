@@ -155,7 +155,7 @@ bindPatternVariable sp name = do
   let key = unqualifiedNameOccurrence name
   warnShadowing (knownSourceSpan (unqualifiedNameSourceSpan name) <|> sp) key
   name' <- resolveUnqualifiedNameTo sp ResolutionNamespaceTerm (Found entity) name
-  pure (termBinder key entity, name')
+  pairOf (termBinder key entity) name'
 
 -- | A record wildcard in a pattern binds each remaining field to a variable
 -- with the field name. The pattern lists these fields as puns, so a later

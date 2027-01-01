@@ -3,7 +3,7 @@
 module Aihc.Lir.Simplify
   ( foldConstantMasks,
     simplifyBooleanBranches,
-    threadConstantBranches,
+    threadBranches,
     simplifyRotations,
     simplifyWidths,
     simplifyMultiplications,
@@ -678,7 +678,7 @@ branchOnOrders uses function
           | Set.member candidate labels = search (n + 1)
           | otherwise = candidate
           where
-            candidate = Label (base <> "$order" <> T.pack (show n))
+            candidate = Label (base <> "$order" <> T.show n)
 
 -- | A zero extension from i1 can only produce zero or one.
 -- Keep the extension if another instruction or an edge argument reads it.
@@ -710,42 +710,106 @@ simplifyBooleanBranches uses function
     literalCase (SwitchCase value target) = Just (value, target)
     literalCase (SwitchCaseConstant _ _) = Nothing
 
--- | Send a jump that gives a constant to a block that only branches on that
--- constant straight to the destination of the branch. An inline function
--- that returns a constant on one path gives this shape: its returns jump to
--- the block after the call, which branches on the result. The block keeps
--- its other predecessors.
-threadConstantBranches :: Function -> Function
-threadConstantBranches function
-  | Map.null deciders = function
-  | otherwise = function {functionBlocks = map threadBlock (functionBlocks function)}
+-- | Send a jump past a block that only tests what the jump gives to it. An
+-- inline function that returns a Boolean gives this shape: its returns jump
+-- to the block after the call, which branches on the result.
+--
+-- * A jump that gives a constant goes straight to the destination of the
+--   branch.
+-- * Any other jump becomes a copy of the branch. The compare that makes the
+--   Boolean is then next to its branch, and a target uses the flags of the
+--   compare. With the jump, the target stores the Boolean in a register and
+--   tests it again.
+-- * A jump or a branch to a block that only jumps goes to the destination of
+--   that block.
+--
+-- The block can also have one compare of its parameters. Nothing after the
+-- block reads its parameters or the result of the compare, thus a path past
+-- the block leaves no read without a definition. The block keeps its other
+-- predecessors, and goes when it has none.
+threadBranches :: Function -> Function
+threadBranches function
+  | Map.null deciders && Map.null forwarders = function
+  | otherwise = dropUnreachedBlocks function {functionBlocks = map threadBlock blocks}
   where
-    deciders =
+    blocks = functionBlocks function
+    uses = readCounts function
+    deciders = Map.fromList [(blockLabel block, decider) | block <- drop 1 blocks, Just decider <- [asDecider block]]
+    asDecider block =
+      case blockTerminator block of
+        Branch (OperandVar condition) whenTrue whenFalse
+          | instructions <- blockInstructions block,
+            all (isCompare . instructionOperation) instructions,
+            length instructions <= 1,
+            condition `elem` map fst (blockParameters block) <> concatMap instructionResults instructions,
+            isLocal block ->
+              Just (map fst (blockParameters block), instructions, condition, whenTrue, whenFalse)
+        _ -> Nothing
+    forwarders =
       Map.fromList
-        [ (blockLabel block, (index, map fst (blockParameters block), whenTrue, whenFalse))
-        | block <- drop 1 (functionBlocks function),
+        [ (blockLabel block, (map fst (blockParameters block), target))
+        | block <- drop 1 blocks,
           null (blockInstructions block),
-          Branch (OperandVar condition) whenTrue whenFalse <- [blockTerminator block],
-          Just index <- [lookup condition (zip (map fst (blockParameters block)) [0 :: Int ..])]
+          not (blockCold block),
+          Jump target <- [blockTerminator block],
+          isLocal block
         ]
-    threadBlock block = block {blockTerminator = threadTerminator (blockTerminator block)}
+    isCompare operation = case operation of
+      Compare {} -> True
+      _ -> False
+    -- Whether only the block itself reads the values that it defines.
+    isLocal block = all local (map fst (blockParameters block) <> concatMap instructionResults (blockInstructions block))
       where
-        threadTerminator terminator = case terminator of
-          Jump target -> Jump (thread target)
-          Branch condition whenTrue whenFalse -> Branch condition (thread whenTrue) (thread whenFalse)
-          Switch ty scrutinee cases fallback -> Switch ty scrutinee [switchCase {switchCaseTarget = thread (switchCaseTarget switchCase)} | switchCase <- cases] (fmap thread fallback)
-          other -> other
-    thread target = case Map.lookup (targetLabel target) deciders of
-      Just (index, parameters, whenTrue, whenFalse)
-        | length (targetArguments target) == length parameters,
-          OperandLiteral (LitInt value) <- targetArguments target !! index ->
-            let chosen = if value /= 0 then whenTrue else whenFalse
-                substitution = Map.fromList (zip parameters (targetArguments target))
-                substitute operand = case operand of
-                  OperandVar var -> Map.findWithDefault operand var substitution
-                  _ -> operand
-             in chosen {targetArguments = map substitute (targetArguments chosen)}
-      _ -> target
+        local var = MonoidMap.get var uses == MonoidMap.get var inside
+        inside = readCounts function {functionBlocks = [block]}
+    threadBlock block =
+      case blockTerminator block of
+        Jump target
+          | Just (parameters, instructions, condition, whenTrue, whenFalse) <- Map.lookup (targetLabel threaded) deciders,
+            targetLabel threaded /= blockLabel block,
+            length (targetArguments threaded) == length parameters ->
+              let results = concatMap instructionResults instructions
+                  renamed = Map.fromList [(var, OperandVar (freshVar (blockLabel block) var)) | var <- results]
+                  substitution = renamed <> Map.fromList (zip parameters (targetArguments threaded))
+                  copied instruction =
+                    Instruction
+                      { instructionResults = map (freshVar (blockLabel block)) (instructionResults instruction),
+                        instructionOperation = mapOperation (substitute substitution) (instructionOperation instruction)
+                      }
+               in block
+                    { blockInstructions = blockInstructions block <> map copied instructions,
+                      blockTerminator = Branch (substitute substitution (OperandVar condition)) (thread (redirect substitution whenTrue)) (thread (redirect substitution whenFalse))
+                    }
+          | otherwise -> block {blockTerminator = Jump threaded}
+          where
+            threaded = thread target
+        Branch condition whenTrue whenFalse -> block {blockTerminator = Branch condition (thread whenTrue) (thread whenFalse)}
+        Switch ty scrutinee cases fallback ->
+          block {blockTerminator = Switch ty scrutinee [switchCase {switchCaseTarget = thread (switchCaseTarget switchCase)} | switchCase <- cases] (fmap thread fallback)}
+        _ -> block
+    thread = follow (4 :: Int)
+    -- The blocks that only jump can make a cycle, so the walk has a limit.
+    follow fuel target
+      | fuel <= 0 = target
+      | Just (parameters, next) <- Map.lookup (targetLabel target) forwarders,
+        length (targetArguments target) == length parameters =
+          follow (fuel - 1) (redirect (Map.fromList (zip parameters (targetArguments target))) next)
+      | Just (parameters, [], condition, whenTrue, whenFalse) <- Map.lookup (targetLabel target) deciders,
+        length (targetArguments target) == length parameters,
+        substitution <- Map.fromList (zip parameters (targetArguments target)),
+        Just (OperandLiteral (LitInt value)) <- Map.lookup condition substitution =
+          follow (fuel - 1) (redirect substitution (if value /= 0 then whenTrue else whenFalse))
+      | otherwise = target
+    redirect substitution target = target {targetArguments = map (substitute substitution) (targetArguments target)}
+    substitute substitution operand = case operand of
+      OperandVar var -> Map.findWithDefault operand var substitution
+      OperandLiteral _ -> operand
+    -- The copy in a block has the label of that block in its name.
+    freshVar label var = unused (Var (unVar var <> "$" <> unLabel label))
+    unused var
+      | Set.member var occupied = unused (Var (unVar var <> "_"))
+      | otherwise = var
+    occupied = Set.fromList (map fst (functionParameters function) <> concat [map fst (blockParameters block) <> concatMap instructionResults (blockInstructions block) | block <- blocks])
 
 -- | Replace complementary constant shifts with a rotate before register allocation.
 -- A wide expression can use a narrow rotate only when its source has zero high bits.

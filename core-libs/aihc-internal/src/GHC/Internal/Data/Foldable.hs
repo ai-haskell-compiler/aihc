@@ -1,3 +1,4 @@
+{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE KindSignatures #-}
 
 -- | This module has code from "Prelude" and "Data.Foldable". It has the module name of
@@ -29,12 +30,14 @@ where
 
 import GHC.Internal.Base (Alternative (..), MonadPlus (..), flip, Monad (..), id, (++))
 import GHC.Internal.Base (Applicative (..), Maybe (..), Monad (..))
-import GHC.Internal.Base (Applicative (..), Maybe (..), Monad (..), (.))
+import GHC.Internal.Base (Applicative (..), Maybe (..), Monad (..), String, (.))
 import GHC.Internal.Base qualified as GHC.Base
 import GHC.Internal.Classes (Eq (..))
 import GHC.Internal.Classes (Ordering (..))
 import GHC.Internal.Data.Bool (Bool (..))
-import GHC.Internal.Data.Bool (Bool (..), not, (&&), (||))
+import GHC.Internal.Data.Bool (Bool (..), not)
+import GHC.Internal.Data.Semigroup.Internal (All (..), Any (..), Monoid (..), Semigroup (..))
+import GHC.Internal.Err (errorWithoutStackTrace)
 import GHC.Internal.Foldable (Foldable (..))
 
 -- | Join a structure of lists into one list.
@@ -58,23 +61,28 @@ concatMap function = foldr (\value rest -> function value ++ rest) []
 "concatMap/build" [1] forall f xs. GHC.Base.build (\c n -> GHC.Base.foldr (\x b -> GHC.Base.foldr c b (f x)) n xs) = concatMap f xs
   #-}
 
+-- A search uses 'foldMap', as in GHC, and not 'foldr'. The rest of the
+-- structure is a thunk for the step of 'foldr', one for each element. The
+-- 'foldMap' of a tree combines the results of its subtrees with an operator
+-- that is known to be lazy, such as '||', so a search makes no thunk.
+
 -- | Return 'True' if all elements are 'True'.
 -- Return 'True' for an empty structure.
 -- It stops at the first 'False' element.
 and :: (Foldable t) => t Bool -> Bool
-and = foldr (&&) True
+and = all id
 
 -- | Return 'True' if the predicate holds for all elements.
 -- Return 'True' for an empty structure.
 -- It stops at the first element that fails.
 all :: (Foldable t) => (a -> Bool) -> t a -> Bool
-all predicate = foldr (\value result -> predicate value && result) True
+all predicate structure = getAll (foldMap (\value -> All (predicate value)) structure)
 
 -- | Return 'True' if the predicate holds for at least one element.
 -- Return 'False' for an empty structure.
 -- It stops at the first element that passes.
 any :: (Foldable t) => (a -> Bool) -> t a -> Bool
-any predicate = foldr (\value result -> predicate value || result) False
+any predicate structure = getAny (foldMap (\value -> Any (predicate value)) structure)
 
 -- | Run an action for each element, in order, and ignore the results.
 mapM_ :: (Foldable t, Monad m) => (a -> m b) -> t a -> m ()
@@ -140,9 +148,9 @@ sequenceA_ = foldr thenApplicative (pure ())
 
 -- | Find the greatest element with a comparison function.
 -- If two elements are equal, return the last one.
--- For an empty structure, the result is the same as for 'foldr1'.
+-- For an empty structure, the result is an error.
 maximumBy :: (Foldable t) => (a -> a -> Ordering) -> t a -> a
-maximumBy compareValues = foldr1 choose
+maximumBy compareValues structure = bestBy "maximumBy: empty structure" choose structure
   where
     choose left right =
       case compareValues left right of
@@ -151,25 +159,52 @@ maximumBy compareValues = foldr1 choose
 
 -- | Find the least element with a comparison function.
 -- If two elements are equal, return the first one.
--- For an empty structure, the result is the same as for 'foldr1'.
+-- For an empty structure, the result is an error.
 minimumBy :: (Foldable t) => (a -> a -> Ordering) -> t a -> a
-minimumBy compareValues = foldr1 choose
+minimumBy compareValues structure = bestBy "minimumBy: empty structure" choose structure
   where
     choose left right =
       case compareValues left right of
         GT -> right
         _ -> left
 
+-- | Reduce a structure from the left and keep the better one of two
+-- elements. The fold is strict, as in GHC, so it makes no thunk for each
+-- element and uses no stack. An empty structure gives an error with the
+-- message.
+bestBy :: (Foldable t) => String -> (a -> a -> a) -> t a -> a
+bestBy message choose structure =
+  case foldl' step Nothing structure of
+    Just best -> best
+    Nothing -> errorWithoutStackTrace message
+  where
+    step Nothing value = Just value
+    step (Just best) value = case choose best value of !next -> Just next
+
 -- | Find the first element that satisfies the predicate.
 -- Return 'Nothing' if there is none.
 -- This works on an infinite list if an element satisfies the predicate.
 find :: (Foldable t) => (a -> Bool) -> t a -> Maybe a
-find predicate = foldr choose Nothing
+find predicate structure = getFound (foldMap choose structure)
   where
-    choose value rest =
+    choose value =
       case predicate value of
-        True -> Just value
-        False -> rest
+        True -> Found (Just value)
+        False -> Found Nothing
+
+-- | The first result of a search. This is the monoid @First@ of
+-- "Data.Monoid". That module imports this one.
+newtype Found a = Found (Maybe a)
+
+getFound :: Found a -> Maybe a
+getFound (Found result) = result
+
+instance Semigroup (Found a) where
+  Found Nothing <> right = right
+  left <> _ = left
+
+instance Monoid (Found a) where
+  mempty = Found Nothing
 
 thenApplicative :: (Applicative f) => f a -> f b -> f b
 thenApplicative = (*>)

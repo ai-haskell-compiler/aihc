@@ -324,8 +324,8 @@ convertRep env runtimeRep =
     VecRep count element ->
       Right
         ( TyApp
-            (TyApp (repCon env "VecRep") (repCon env (T.pack (show count))))
-            (repCon env (T.pack (show element)))
+            (TyApp (repCon env "VecRep") (repCon env (T.show count)))
+            (repCon env (T.show element))
         )
     TcTyVar tyVar ->
       let unique@(Unique uniqueValue) = tvUnique tyVar

@@ -11,7 +11,6 @@
 	.type	.Lupdate,@function
 .Lupdate:
 	.functype	.Lupdate (i32, i32, i32, i32, i32) -> ()
-	.local	i32
 	block
 # entry
 	local.get	4
@@ -30,9 +29,6 @@
 # inl0$other
 	local.get	4
 	call	slow
-	local.set	5
-# inl0$return
-	local.get	5
 	if
 	br	1
 	end_if

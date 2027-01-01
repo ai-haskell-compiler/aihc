@@ -392,7 +392,7 @@ instance FromJSON Table where
 instance ToJSON MetaDoc where
   toJSON (MetaDoc since doc) =
     object
-      [ "meta" .= object ["version" .= fmap (T.pack . show) since],
+      [ "meta" .= object ["version" .= fmap T.show since],
         "document" .= doc
       ]
 

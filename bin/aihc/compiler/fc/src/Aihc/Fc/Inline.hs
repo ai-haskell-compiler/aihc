@@ -1540,8 +1540,8 @@ pragmaText spec =
     activationText activation =
       case activation of
         AlwaysActive -> ""
-        ActiveAfter n -> " [" <> T.pack (show n) <> "]"
-        ActiveBefore n -> " [~" <> T.pack (show n) <> "]"
+        ActiveAfter n -> " [" <> T.show n <> "]"
+        ActiveBefore n -> " [~" <> T.show n <> "]"
         NeverActive -> " [~]"
 
 -- | How often each top-level value that is not a constructor occurs in

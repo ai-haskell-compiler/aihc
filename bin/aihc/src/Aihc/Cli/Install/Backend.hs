@@ -19,6 +19,7 @@ where
 import Aihc.Cli.Backend (compileGrinToFor)
 import Aihc.Cli.CapiStub (CapiStubOptions (..))
 import Aihc.Cli.LiveHeap (measureLiveHeap, renderLiveHeap)
+import Aihc.Cli.OptimizationPlan (unoptimizedPasses)
 import Aihc.Cli.StageReport (stageClockNSec)
 import Aihc.Cli.TaskGraph (renderDuration)
 import Aihc.Fc (DesugarConfig (..), FcDesugarResult (..))
@@ -118,8 +119,8 @@ configMergeCheck config
 -- With @--coverage@, it also writes the @.mix@ file of each module. The
 -- file names the source of the module, relative to the root of its
 -- package.
-desugarCheckedModules :: ModuleCompileConfig -> (String -> IO ()) -> PackageId -> Fc.DesugarFacts -> (Text -> ModuleOutputPaths) -> (Text -> FilePath) -> Map.Map Text DesugarConfig -> [TcSyntax.Module] -> IO [FcModule]
-desugarCheckedModules config verbose primIdentity interface outputPaths sourceFile desugarConfigs checkedModules = do
+desugarCheckedModules :: ModuleCompileConfig -> (String -> IO ()) -> PackageId -> Fc.DesugarFacts -> (Text -> ModuleOutputPaths) -> (Text -> FilePath) -> (Text -> Bool) -> Map.Map Text DesugarConfig -> [TcSyntax.Module] -> IO [FcModule]
+desugarCheckedModules config verbose primIdentity interface outputPaths sourceFile unoptimized desugarConfigs checkedModules = do
   let moduleNames = map (fromMaybe "Main" . TcSyntax.moduleName) checkedModules
   do
     let kinds = primKinds primIdentity
@@ -150,7 +151,7 @@ desugarCheckedModules config verbose primIdentity interface outputPaths sourceFi
         -- A module that publishes an interface makes public the private
         -- values that the interface names and cannot copy.
         expose = if interfaces then Fc.exposeInterfaceHelpers primIdentity Fc.defaultInterfacePolicy else id
-        fcModules = zipWith3 FcModule moduleNames homes (map (expose . Fc.shareProgram . dsProgram) desugarResults)
+        fcModules = zipWith3 (\name home program -> FcModule name home (unoptimized name) program) moduleNames homes (map (expose . Fc.shareProgram . dsProgram) desugarResults)
     fcErrors <-
       fmap concat $
         forM fcModules $ \fcModule -> do
@@ -296,7 +297,17 @@ optimizeUnitFcModules :: PackageId -> ModuleCompileConfig -> LiveProbe -> (Strin
 optimizeUnitFcModules primPackage config probe verbose outputPaths interfaces fcModules =
   fmap unzip . forM fcModules $ \fcModule -> do
     let name = fcModuleName fcModule
-        grafted = Fc.graftIndexed index (fcProgram fcModule)
+        -- A module that asks for no optimization gets the passes of
+        -- @-O0@, which read no interfaces. A build without passes
+        -- stays a build without passes.
+        unoptimized = fcModuleUnoptimized fcModule
+        moduleConfig
+          | unoptimized, not (null (compilePasses config)) = config {compilePasses = unoptimizedPasses}
+          | otherwise = config
+        moduleIndex
+          | unoptimized = Fc.interfaceIndex primPackage []
+          | otherwise = index
+        grafted = Fc.graftIndexed moduleIndex (fcProgram fcModule)
         env = Fc.PassEnv {Fc.envPrimPackage = primPackage, Fc.envHome = fcModuleHome fcModule, Fc.envRoots = Nothing, Fc.envImported = Fc.graftedExported grafted, Fc.envRemarks = compileRemarks config}
     unless (null interfaces) $
       verbose ("Graft FC interfaces: " <> T.unpack name <> ", " <> show (Set.size (Fc.graftedExported grafted) + Set.size (Fc.graftedPrivate grafted)) <> " values")
@@ -312,7 +323,7 @@ optimizeUnitFcModules primPackage config probe verbose outputPaths interfaces fc
     -- The passes keep the names of the graft, and not its program,
     -- so that no pass keeps the first program in the heap.
     let graftedNames = grafted {Fc.graftedProgram = (Fc.graftedProgram grafted) {Fc.programDecls = []}}
-    (program, finalGraft, passes) <- optimizeFcProgram env config probe verbose name (outputRemarksPath (outputPaths name)) (Just (index, graftedNames)) (Fc.graftedProgram grafted)
+    (program, finalGraft, passes) <- optimizeFcProgram env moduleConfig probe verbose name (outputRemarksPath (outputPaths name)) (Just (moduleIndex, graftedNames)) (Fc.graftedProgram grafted)
     let allGrafted = fromMaybe graftedNames finalGraft
     unless (null interfaces) $
       verbose ("Graft FC interfaces in all passes: " <> T.unpack name <> ", " <> show (Set.size (Fc.graftedExported allGrafted) + Set.size (Fc.graftedPrivate allGrafted)) <> " values")

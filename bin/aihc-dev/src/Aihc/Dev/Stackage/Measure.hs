@@ -83,7 +83,7 @@ import Aihc.Parser.Instances.NFData ()
 import Aihc.Parser.Syntax (Extension (ImplicitPrelude), ImportDecl (..), Module (..), SourceSpan)
 import Aihc.Prim.Wiring (primTcConfig)
 import Aihc.Resolve (Located (..), ModuleExports, Package (..), PackageId (..), ResolveError (..), ResolveFailure (failureErrors), ResolvedModule (..), ResolvedUnit, SourceLocation (..), mkModuleSource, preparedOwnExports, resolvedBoots, resolvedModules)
-import Aihc.Tc (MergeCheck (..), TcDiagnostic (..), TcInterface, TcModuleIdentity (..), TcSeverity (..), addInstanceFacts, comparedInstanceFacts, emptyTcInterface, factEnvWithBoots, mergeTcInterfaces, partitionTcInterfaceByModule, renderTcErrorKind, tcInterfaceInstanceFacts, tcModuleLocatedDiagnostics, typecheckImportedBoots, typecheckModuleSccWithFacts)
+import Aihc.Tc (MergeCheck (..), TcConfig (tcConfigDerivingTables), TcDiagnostic (..), TcInterface, TcModuleIdentity (..), TcSeverity (..), addInstanceFacts, comparedInstanceFacts, emptyTcInterface, factEnvWithBoots, mergeTcInterfaces, partitionTcInterfaceByModule, renderTcErrorKind, tcInterfaceInstanceFacts, tcModuleLocatedDiagnostics, typecheckImportedBoots, typecheckModuleSccWithFacts)
 import Aihc.Tc.Share (PublishedInterface (..), publishTcInterface)
 import Aihc.Tc.Syntax qualified as TcSyntax
 import Aihc.Th.Prepare (resolveUnitQuotes)
@@ -543,6 +543,7 @@ loadModule clock context modu = do
               sourceModuleExtensions = corpusModuleExtensions modu,
               sourceModuleIgnoreAsserts = Nothing,
               sourceModuleUnboxStrictFields = False,
+              sourceModuleUnoptimized = False,
               sourceModuleWarningOptions = [],
               sourceModuleDocs = \_ _ -> emptyModuleDocs,
               sourceModuleSpliceRequest = Nothing
@@ -756,7 +757,9 @@ typecheckStep context clock done below unit exports resolved = charge clock type
     package = contextPackage context
     provider = contextProvider context
     primitive = contextPrimitive context
-    config = primTcConfig primitive
+    -- The optimization level selects the form of the derived code. Thus the
+    -- phases after the type checker get the code of an install.
+    config = maybe id (\backend checks -> checks {tcConfigDerivingTables = compileDerivingTables (backendConfig backend)}) (contextBackend context) (primTcConfig primitive)
     sources = sourceUnitSources unit
     unitNames = map sourceModuleName sources
     ownOrigins = map (,packageId package) unitNames
@@ -783,6 +786,8 @@ backendSteps context (Backend config parts) moduleUnits clock enter unit availab
         (checkedUnitFacts checked)
         outputPaths
         T.unpack
+        -- The run measures each module at the same optimization level.
+        (const False)
         (unitDesugarConfigs config primitive package available exports (sourceUnitSources unit) (checkedUnitInterface checked) (checkedUnitModules checked))
         (checkedUnitModules checked)
   when (contextPhase context >= PhaseOptimize) $ do

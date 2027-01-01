@@ -54,7 +54,7 @@ module Aihc.Resolve.Scope
     lookupExportScope,
     ImportMatch (..),
     importMatches,
-    lookupImport,
+    moduleImportMatches,
     isSourceImport,
     filterImportSpec,
     lookupImportedModule,
@@ -154,10 +154,10 @@ import Aihc.Resolve.Scope.ModuleExports
     exportsTables,
     filterModuleExports,
     importMatches,
+    importMatchesScope,
     isSourceImport,
     lookupBootScope,
     lookupExportScope,
-    lookupImport,
     lookupImportedModule,
     lookupModuleExport,
     matchingBootEntries,
@@ -1194,6 +1194,10 @@ data ModuleScopes = ModuleScopes
 -- | The scopes of one import declaration.
 data ImportScope = ImportScope
   { importScopeDecl :: !ImportDecl,
+    -- | The modules that the import can name. The search for them is a large
+    -- part of the cost of a small module, thus the resolution of the import
+    -- uses them again.
+    importScopeMatches :: [ImportMatch],
     -- | All the exports of the module that the import names.
     importScopeFull :: Scope,
     -- | The names that the import list admits.
@@ -1253,9 +1257,10 @@ moduleScopes package exports extensions modu =
       | Set.null bundledImports = Map.empty
       | otherwise = Map.fromListWith (flip (<>)) [(name, [source]) | (source, types) <- sources, name <- Map.keys types]
     imports =
-      [ ImportScope importDecl full (filterImportSpec (importDeclSpec importDecl) full)
+      [ ImportScope importDecl matches full (filterImportSpec (importDeclSpec importDecl) full)
       | importDecl <- moduleImports modu,
-        let full = lookupImport package exports importDecl
+        let matches = importMatches package exports importDecl
+            full = importMatchesScope matches
       ]
     imported = importedScope imports `combineScope` implicitPrelude
     ownScope = topLevelScope imported package extensions modu
@@ -1266,6 +1271,11 @@ moduleScopes package exports extensions modu =
       | moduleImportsImplicitPrelude extensions modu =
           preludeScope {scopeQualifiedModules = Map.singleton "Prelude" preludeScope}
       | otherwise = emptyScope
+
+-- | Each import of a module with the modules that it can name.
+moduleImportMatches :: ModuleScopes -> [(ImportDecl, [ImportMatch])]
+moduleImportMatches scopes =
+  [(importScopeDecl importScope, importScopeMatches importScope) | importScope <- scopesImports scopes]
 
 importedScope :: [ImportScope] -> Scope
 importedScope imports =

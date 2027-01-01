@@ -57,7 +57,7 @@ capiWrapperSymbol key =
   case key of
     EntityGlobal (GlobalName name (PackageId package) owner _) ->
       T.intercalate "_" ("aihc_capi" : map escapeSymbolPart [package, owner, name])
-    EntityLocal (LocalId unique) -> "aihc_capi_local_" <> T.pack (show unique)
+    EntityLocal (LocalId unique) -> "aihc_capi_local_" <> T.show unique
     EntitySyntax -> "aihc_capi_syntax"
 
 -- | Escape one part of a C identifier built from Haskell names.
@@ -182,7 +182,7 @@ renderCapiStub moduleName wrappers =
             <> "("
             <> T.intercalate ", " [argumentName index | index <- [1 .. length (capiWrapperArguments wrapper)]]
             <> ")"
-    argumentName index = "a" <> T.pack (show index)
+    argumentName index = "a" <> T.show index
 
 -- | The C spelling of a wrapper value.
 --
