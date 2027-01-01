@@ -52,6 +52,9 @@ Compile time and program speed:
 - Decrease the time of name resolution and of the type checker.
 - Read fewer files at the start of the build of a package.
 - Evaluate `&&` and `||` without a heap object for the second operand at `-O0`.
+- Decrease the time of a build at `-O1`, and make its programs faster.
+- Compile a module that has `{-# OPTIONS_GHC -O0 #-}` with only the passes of `-O0`, as GHC does.
+- Search a `Foldable` structure without a heap object for each element, for example with `any`, `elem`, and `maximum`.
 - Decrease the time that the threads of a program with more than one capability wait for the runtime.
 
 Libraries:

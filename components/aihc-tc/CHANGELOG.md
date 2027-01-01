@@ -7,6 +7,7 @@
   This change breaks the interface.
 - Remove functions that had no user, for example `familyEquationRightKind` and `runtimeRepOfTypeInEnv`.
   This change breaks the interface.
+- Add `DerivingTables`. It selects the derived instances that are tables.
 - Add `comparedInstanceFacts`, `renderTcErrorKind`, and functions that go through the parts of a type.
 - Give an error for instances of an open type family that conflict.
 - Do not use an instance for a constraint when a given constraint can match it later.
