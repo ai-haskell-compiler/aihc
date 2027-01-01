@@ -168,7 +168,9 @@ data LowerState = LowerState
     lowerFunctionValuesRev :: ![(FunctionName, FunctionSource)],
     -- | The functions that apply a value to arguments with these layouts.
     -- See 'sharedApplier'.
-    lowerSharedAppliers :: !(Map [GrinRep] FunctionName)
+    lowerSharedAppliers :: !(Map [GrinRep] FunctionName),
+    -- | The global of each node without a local value. See 'constantNode'.
+    lowerConstantNodes :: !(Map GrinNode Text)
   }
 
 -- | The place in the source of a function that lowering made.
@@ -222,7 +224,7 @@ lowerProgramWith compact primPackage program = do
           ]
       baseEnv = typeEnv {lowerPublicEntries = publicEntries}
       declaredConstructors = Set.fromList [Fc.conName con | Fc.DeclType declaration <- Fc.programDecls program, con <- Fc.typeCons declaration]
-      initialState = LowerState (-1000000000) Nothing (functionNamesFrom Set.empty) [] Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Set.empty [] Map.empty [] Map.empty
+      initialState = LowerState (-1000000000) Nothing (functionNamesFrom Set.empty) [] Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Set.empty [] Map.empty [] Map.empty Map.empty
   (parts, finalState) <- flip runStateT initialState $ do
     -- The public entries take their names first: another unit spells the
     -- same names, so no other function of the module can have one.
@@ -1134,7 +1136,7 @@ lowerExpr env expression =
     Fc.ExTyApp function _ -> lowerExpr env function
     Fc.ExLam {} -> do
       (environments, node) <- makeClosure env Nothing expression
-      pure (storeEnvironments environments (GrinStore node))
+      storeEnvironments environments <$> nodeValue env node
     Fc.ExTyLam binder body -> lowerExpr (extendTypeBinder env binder) body
     Fc.ExLet binding body -> lowerLet env binding body
     Fc.ExRec bindings body -> lowerRec env bindings body
@@ -1232,6 +1234,51 @@ valueGlobalName env name = do
     Just node -> modify' (\state -> state {lowerValueGlobals = Map.insert globalName node (lowerValueGlobals state)})
     Nothing -> pure ()
   pure globalName
+
+-- | The global that stands for a node in weak-head normal form, when the
+-- node has no local value. Examples are the box of a literal and a lambda
+-- without captures.
+--
+-- The code then names a static object, and it allocates nothing. Equal nodes
+-- of a module have one object. The global of an evaluated node keeps no more
+-- memory alive than its fields do, so this cannot make a space leak. Thus a
+-- thunk gets no global. A constructor without fields already has one object.
+--
+-- A build with optimization lifts these constants in System FC. See
+-- "Aihc.Fc.ConstantLift". Here it costs no pass: the module has less code, so
+-- a build without optimization becomes faster.
+constantNode :: LowerEnv -> GrinNode -> LowerM (Maybe GrinValue)
+constantNode env node
+  | lowerCompact env,
+    isConstantTag (grinNodeTag node),
+    all isConstant (grinNodeFields node) = do
+      known <- gets (Map.lookup node . lowerConstantNodes)
+      Just . GrinGlobalValue <$> maybe addConstant pure known
+  | otherwise = pure Nothing
+  where
+    addConstant = do
+      name <- unFunctionName <$> freshFunction "constant"
+      modify' $ \state ->
+        state
+          { lowerConstantNodes = Map.insert node name (lowerConstantNodes state),
+            lowerValueGlobals = Map.insert name node (lowerValueGlobals state)
+          }
+      pure name
+    isConstantTag nodeTag =
+      case nodeTag of
+        GrinThunk {} -> False
+        GrinConstructor {} -> not (null (grinNodeFields node))
+        GrinClosure {} -> True
+    isConstant value =
+      case value of
+        GrinVarValue {} -> False
+        GrinGlobalValue {} -> True
+        GrinLitValue {} -> True
+
+-- | The expression that gives a node: its global, or a new object. See
+-- 'constantNode'.
+nodeValue :: LowerEnv -> GrinNode -> LowerM GrinExpr
+nodeValue env node = maybe (GrinStore node) (GrinConstant . pure) <$> constantNode env node
 
 lowerApplication :: LowerEnv -> Fc.Expr -> Fc.Expr -> LowerM GrinExpr
 lowerApplication env function argument = do
@@ -1408,7 +1455,7 @@ lowerConstructorApplication :: LowerEnv -> Fc.Name -> Int -> [Fc.Expr] -> LowerM
 lowerConstructorApplication env name remaining arguments =
   lowerCallArguments env "strict_field" (strictOperands env name arguments) $ \groups -> do
     tag <- constructorNodeTag env name (length arguments + remaining) (length arguments)
-    pure (GrinStore (GrinNode tag (concat groups)))
+    nodeValue env (GrinNode tag (concat groups))
 
 -- | Lower the arguments of a constructor or of a local function. Each
 -- argument has a flag. With the flag, the argument must point to a value
@@ -1520,7 +1567,7 @@ lowerLocalFunctionApplication env resultRep name function arguments
       throwLower ("GRIN cannot apply a local function with value parameters to too few arguments: " <> show name)
   | length arguments < arity =
       lowerArguments env arguments $ \argumentValues ->
-        pure (GrinStore (GrinNode (GrinClosure entry (drop (length arguments) (localFunctionLayouts function))) (captures <> argumentValues)))
+        nodeValue env (GrinNode (GrinClosure entry (drop (length arguments) (localFunctionLayouts function))) (captures <> argumentValues))
   | directCall =
       lowerCallArguments env "argument" (zip valueFlags saturatedArguments) $ \(concat -> argumentValues) ->
         case remainingArguments of
@@ -1881,9 +1928,10 @@ lowerArgument env expression continuation = do
   representation <- expressionRuntimeRep env expression
   -- An empty representation still requires evaluation. A state argument can
   -- perform writes before it returns its zero-width token.
-  if isLiftedRuntimeRep representation
-    then lowerLazy env "argument" expression (continuation . (: []))
-    else bindExpression env "argument" expression continuation
+  case stripValueWrappers expression of
+    _ | isLiftedRuntimeRep representation -> lowerLazy env "argument" expression (continuation . (: []))
+    Fc.ExLit literal _ -> lowerLiteral env literal >>= continuation . pure . GrinLitValue
+    _ -> bindExpression env "argument" expression continuation
 
 -- | Name the value of a lifted expression without evaluating it.
 --
@@ -1948,10 +1996,13 @@ lowerLazy env0 hint expression0 continuation = do
         (bindingEnv, Fc.ExLet binding body) -> lowerLetWith bindingEnv binding body (`floatBindings` body)
         (bindingEnv, Fc.ExRec bindings body) -> lowerRecBindings bindingEnv bindings (`floatBindings` body)
         (bindingEnv, body) -> lowerLazy bindingEnv hint body continuation
-    storeNode node = do
-      pointer <- freshVar hint liftedGrinRep
-      rest <- continuation (GrinVarValue pointer)
-      pure (GrinBind [pointer] (GrinStore node) rest)
+    storeNode node =
+      constantNode env node >>= \case
+        Just constant -> continuation constant
+        Nothing -> do
+          pointer <- freshVar hint liftedGrinRep
+          rest <- continuation (GrinVarValue pointer)
+          pure (GrinBind [pointer] (GrinStore node) rest)
 
 -- | Whether 'lowerLazy' suspends an expression with 'makeThunk'. A let
 -- counts as suspended when its body is suspended or when it binds an

@@ -291,7 +291,7 @@ See "Whole-program compilation" below.
 
 ### The System FC passes
 
-`-O0` runs no pass.
+`-O0` runs one short inliner pass.
 `-Os` eta expands the program, runs the inliner under the shrinking policy, eta expands again, and simplifies once.
 `-O1` and `-O2` run the inliner under the growing policy after the shrinking one, so `-Os` is a prefix of `-O2`.
 `-O1` runs the passes on each module alone, so the inliner sees only the values of that module.
@@ -320,7 +320,7 @@ The level is part of the identity of an installed package.
 Each package has its own level in its store key, so a store package at level 1 is the same entry in a build at `-O0` and in a build at `-O1`.
 The option accepts two different levels only if each module compiles alone.
 A Hackage release can be above a local package.
-If the local package is at `-O0`, it writes no optimizer interfaces, and then the release does not read them also at `-O1`.
+A package at `-O0` writes no optimizer interfaces, and it removes the interfaces of an earlier build. Then the packages above it do not copy an old body, also at `-O1`.
 
 ## Whole-program compilation
 

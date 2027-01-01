@@ -494,13 +494,13 @@ data GrinValue
   = GrinVarValue !GrinVar
   | GrinGlobalValue !Text
   | GrinLitValue !GrinLiteral
-  deriving (Eq, Show, Read)
+  deriving (Eq, Ord, Show, Read)
 
 data GrinNode = GrinNode
   { grinNodeTag :: !GrinNodeTag,
     grinNodeFields :: ![GrinValue]
   }
-  deriving (Eq, Show, Read)
+  deriving (Eq, Ord, Show, Read)
 
 data GrinNodeTag
   = -- | A constructor with its remaining logical field count.
@@ -554,7 +554,7 @@ data GrinLiteral
   = GrinLitInt !GrinRep !Integer
   | GrinLitChar !GrinRep !Char
   | GrinLitAddr !ByteString
-  deriving (Eq, Show, Read)
+  deriving (Eq, Ord, Show, Read)
 
 -- | The function names that are in use, and for each base name the first
 -- number that 'claimFunctionName' has not tried yet.

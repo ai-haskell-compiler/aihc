@@ -1,0 +1,36 @@
+reason: gives one static object to each node that has only literals and globals, so the code allocates nothing for it
+level: "0"
+extensions:
+- MagicHash
+source: |
+  module Target (left, both) where
+  import GHC.Prim
+  data Box = Box Int#
+  data Pair = Pair Box Box
+  left :: Box -> Pair
+  left x = Pair x (Box 3#)
+  both :: Box -> Pair
+  both _ = Pair (Box 3#) (Box 4#)
+expected: |-
+  scope 1 = "" Target
+
+  pub constructor 1.Box [IntRep]
+
+  pub constructor 1.Pair [BoxedRep Lifted, BoxedRep Lifted]
+
+  pub global 1.left = (P1.$left$p$p/1)
+
+  pub global 1.both = (P1.$both$p$p/1)
+
+  global 1.$both_constant = (C1.Box (4 :: IntRep))
+
+  global 1.$both_constant_2 = (C1.Pair global-ref 1.$left_constant global-ref 1.$both_constant)
+
+  global 1.$left_constant = (C1.Box (3 :: IntRep))
+
+  pub 1.$left$p$p (x :: BoxedRep Lifted) -> BoxedRep Lifted =
+    store (C1.Pair (x :: BoxedRep Lifted) global-ref 1.$left_constant)
+
+  pub 1.$both$p$p (x :: BoxedRep Lifted) -> BoxedRep Lifted =
+    constant global-ref 1.$both_constant_2
+status: pass
