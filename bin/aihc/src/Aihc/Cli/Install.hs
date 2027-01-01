@@ -1237,30 +1237,20 @@ installGraph config locations plans components = do
 --
 -- With @--coverage@, each local package gets tick boxes, also when only a
 -- program of the user needs it. A Hackage release or a core library gets no
--- tick boxes.
---
--- A Hackage release or a core library has the level of the dependencies. It
--- can be above a local package. If the local package writes no optimizer
--- interfaces, as with @--coverage@ or at @-O0@, then the release also must
--- not read them: these files are from an earlier build with other options,
--- and their code can be old.
+-- tick boxes, and it has the level of the dependencies.
 slotConfig :: InstallShared -> PackageSlot -> ModuleCompileConfig
 slotConfig shared slot =
   selectCanRunSplices slot . selectQuotePackageId (planName plan) . selectNativeSplices (planName plan) (Just (Cabal.packageVersion (planDescription plan))) $
     localFuzz . localInfoTableMap $
       if
         | slotRoot slot -> config
-        | not (isLocal slot) -> releaseConfig
+        | not (isLocal slot) -> dependencyLevelConfig localConfig
         | compileCoverage config -> coverageCompileConfig localConfig
         | otherwise -> localConfig
   where
     plan = slotPlan slot
     config = sharedConfig shared
     localConfig = dependencyCompileConfig config
-    localWritesInterfaces = compileModuleInterfaces localConfig && not (compileCoverage config)
-    releaseConfig
-      | localWritesInterfaces || not (any isLocal (slotClosure slot)) = dependencyLevelConfig localConfig
-      | otherwise = (dependencyLevelConfig localConfig) {compileModuleInterfaces = False}
     isLocal package = planOrigin (slotPlan package) == PlanLocal
     localInfoTableMap selected = selected {compileInfoTableMap = compileInfoTableMap selected || (compileInfoTableMap config && isLocal slot)}
     localFuzz selected = selected {compileFuzz = compileFuzz selected && isLocal slot}

@@ -4230,8 +4230,10 @@ test_buildReusesAfterStorePackage getStore = do
 -- The package @middle@ takes the part of a Hackage release above the local
 -- package @lower@. At @-O1@, it copies the body of @difference@ from the
 -- optimizer interface of @lower@. The second build has @lower@ at @-O0@,
--- which writes no interface. Without a check, @middle@ read the interface of
--- the first build, and the program printed the old result @7@.
+-- which writes no interface. If the interface of the first build stays,
+-- @middle@ reads it, and the program prints the old result @7@. The third
+-- build has the levels the other way round. If the interface of @middle@
+-- stays, @upper@ reads it, and the program prints the old result @13@.
 test_buildDependencyLevel :: IO SeedStore -> Assertion
 test_buildDependencyLevel getStore =
   withBuildPackageSandbox getStore "aihc-build-dependency-level" $ \sandbox buildRoot options -> do
@@ -4246,6 +4248,7 @@ test_buildDependencyLevel getStore =
         header name = ["cabal-version: 3.0", "name: " <> name, "version: 1.0.0", "build-type: Simple"]
         library moduleName dependencies = ["library", "  exposed-modules: " <> moduleName, "  build-depends: base" <> dependencies, "  default-language: Haskell2010"]
         writeLower operator = write (directoryOf "lower" </> "Lower.hs") ["module Lower (difference) where", "difference :: Int -> Int -> Int", "difference x y = x " <> operator <> " y"]
+        writeMiddle number = write (directoryOf "middle" </> "Middle.hs") ["module Middle (middle) where", "import Lower (difference)", "middle :: Int -> Int", "middle x = difference x " <> number]
         asHackage plan
           | planName plan == middle = plan {planOrigin = PlanHackage, planDependencyPlans = map asHackage (planDependencyPlans plan)}
           | otherwise = plan {planDependencyPlans = map asHackage (planDependencyPlans plan)}
@@ -4271,7 +4274,7 @@ test_buildDependencyLevel getStore =
           pure (output, flags)
     write (directoryOf "lower" </> "lower.cabal") (header "lower" <> library "Lower" "")
     write (directoryOf "middle" </> "middle.cabal") (header "middle" <> library "Middle" ", lower")
-    write (directoryOf "middle" </> "Middle.hs") ["module Middle (middle) where", "import Lower (difference)", "middle :: Int -> Int", "middle x = difference x 3"]
+    writeMiddle "3"
     write (directoryOf "upper" </> "upper.cabal") (header "upper" <> library "Upper" ", middle" <> ["executable upper", "  main-is: Main.hs", "  hs-source-dirs: app", "  build-depends: base, upper", "  default-language: Haskell2010"])
     write (directoryOf "upper" </> "Upper.hs") ["module Upper (upper) where", "import Middle (middle)", "upper :: Int", "upper = middle 10"]
     write (directoryOf "upper" </> "app" </> "Main.hs") ["module Main (main) where", "import Upper (upper)", "main :: IO ()", "main = print upper"]
@@ -4284,6 +4287,9 @@ test_buildDependencyLevel getStore =
     assertEqual "output and flags at -O0 with dependencies at -O1" ("13\n", [[], ["O1"], []]) second
     after <- sort <$> listDirectory (store </> targetDirectory)
     assertEqual "the builds use the store packages at -O1" entries after
+    writeMiddle "5"
+    third <- run O1 (Just O0)
+    assertEqual "output and flags at -O1 with dependencies at -O0" ("15\n", [["O1"], [], ["O1"]]) third
     merged <- try (build options {buildOptimization = O2, buildDependencyOptimization = Just O1})
     case merged of
       Left err -> assertBool ("the error names the option: " <> show err) ("--dependency-optimization" `isInfixOf` show (err :: IOException))
