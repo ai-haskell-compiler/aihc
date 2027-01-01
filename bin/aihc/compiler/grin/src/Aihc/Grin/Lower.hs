@@ -586,12 +586,11 @@ lowerForeignCallApplication env applicationResultRep call types arguments = do
       instantiatedType = TypeOf.substTypes substitution monotype
       foreignEnv = defaultRuntimeReps (foldl extendTypeBinder env remaining) remaining
       declaredEnv = defaultRuntimeReps (foldl extendTypeBinder env typeBinders) typeBinders
-  axioms <- foreignAxiomDeclarations foreignEnv (Fc.foreignCallDependencies call)
-  let constructors = foreignConstructorNames (Fc.foreignCallDependencies call)
+  dependencies <- foreignDependencies env call
   -- The declared type gives the arity. A type argument can be a function
   -- type, and the call does not take the arguments of that function.
-  (declaredArguments, _) <- splitOperationalFunctionType declaredEnv axioms monotype
-  (argumentTypes, resultType) <- splitOperationalArrows foreignEnv axioms (length declaredArguments) instantiatedType
+  (declaredArguments, _) <- splitOperationalFunctionType declaredEnv dependencies monotype
+  (argumentTypes, resultType) <- splitOperationalArrows foreignEnv dependencies (length declaredArguments) instantiatedType
   case compare (length arguments) (length argumentTypes) of
     -- The result of the call is a function of the remaining arguments, for
     -- example when @unsafeCoerce#@ gives a state transformer.
@@ -611,10 +610,10 @@ lowerForeignCallApplication env applicationResultRep call types arguments = do
       | otherwise -> do
           resultRep <- liftEither (runtimeRep foreignEnv resultType)
           lowerArgumentGroups env arguments $ \valueGroups ->
-            lowerForeignCallBody foreignEnv call axioms constructors argumentTypes valueGroups resultType resultRep
+            lowerForeignCallBody foreignEnv call dependencies argumentTypes valueGroups resultType resultRep
     LT -> do
       resultRep <- liftEither (runtimeRep foreignEnv resultType)
-      functionName <- foreignFunction foreignEnv call axioms constructors argumentTypes resultType resultRep
+      functionName <- foreignFunction foreignEnv call dependencies argumentTypes resultType resultRep
       layouts <- mapM (liftEither . runtimeComponents foreignEnv) argumentTypes
       lowerArguments env arguments $ \values ->
         pure (GrinStore (GrinNode (GrinClosure functionName (drop (length arguments) layouts)) values))
@@ -629,26 +628,26 @@ lowerArgumentGroups env = go []
       lowerArgument env argument (\values -> go (values : groups) arguments continuation)
 
 -- | The body of a foreign call with the values of every argument.
-lowerForeignCallBody :: LowerEnv -> Fc.ForeignCall -> [Fc.AxiomDecl] -> [Fc.Name] -> [Fc.Type] -> [[GrinValue]] -> Fc.Type -> GrinRep -> LowerM GrinExpr
-lowerForeignCallBody env call axioms constructors argumentTypes valueGroups resultType resultRep = do
+lowerForeignCallBody :: LowerEnv -> Fc.ForeignCall -> ForeignDependencies -> [Fc.Type] -> [[GrinValue]] -> Fc.Type -> GrinRep -> LowerM GrinExpr
+lowerForeignCallBody env call dependencies argumentTypes valueGroups resultType resultRep = do
   let name = Fc.foreignCallName call
       arity = length argumentTypes
   case Fc.foreignCallConvention call of
     Fc.Prim -> do
       unless (Fc.nameText name `elem` compilerPrimitives) $
-        declarePrimitive (GrinVar (Fc.nameText name) (-2000000000 + arity) resultRep, arity)
+        declarePrimitive (Fc.nameText name) arity resultRep
       lowerPrimitiveBody resultRep (Fc.nameText name) valueGroups
     Fc.CCall specification
       | Fc.CCallWrapper <- Fc.ccallTarget specification ->
-          lowerForeignWrapper env call specification axioms constructors argumentTypes valueGroups resultType
+          lowerForeignWrapper env call specification dependencies argumentTypes valueGroups resultType
     Fc.CCall specification -> do
       let foreignCall = lowerForeignCall name specification
       declareForeignCall foreignCall
-      lowerForeignBody env axioms constructors foreignCall argumentTypes valueGroups resultType
+      lowerForeignBody env dependencies foreignCall argumentTypes valueGroups resultType
 
 -- | Reverse the checked foreign adapters for a callback.
-lowerForeignWrapper :: LowerEnv -> Fc.ForeignCall -> Fc.CCallSpec -> [Fc.AxiomDecl] -> [Fc.Name] -> [Fc.Type] -> [[GrinValue]] -> Fc.Type -> LowerM GrinExpr
-lowerForeignWrapper env call specification axioms constructors argumentTypes valueGroups resultType = do
+lowerForeignWrapper :: LowerEnv -> Fc.ForeignCall -> Fc.CCallSpec -> ForeignDependencies -> [Fc.Type] -> [[GrinValue]] -> Fc.Type -> LowerM GrinExpr
+lowerForeignWrapper env call specification dependencies argumentTypes valueGroups resultType = do
   callbackType <- case argumentTypes of
     first : _ -> pure first
     _ -> throwLower "a wrapper needs a callback"
@@ -657,14 +656,14 @@ lowerForeignWrapper env call specification axioms constructors argumentTypes val
       rawReps = grinForeignOperandReps callbackSignature
       wrapper = descriptor {grinForeignCallSignature = GrinForeignSignature [GrinForeignClosure] GrinForeignAddr GrinForeignRealWorld}
   declareForeignCall wrapper
-  adapter <- foreignCallbackAdapter env axioms constructors callbackType callbackSignature
+  adapter <- foreignCallbackAdapter env dependencies callbackType callbackSignature
   closure <- freshVar "callback_adapter" liftedGrinRep
   callback <- case concat valueGroups of
     [one] -> pure one
     _ -> throwLower "a wrapper needs one runtime callback value"
   outputTypes <- sourceValueTypes env resultType
   output <- case outputTypes of
-    [(source, representation)] -> adaptForeignResult env axioms constructors source representation AddrRep (GrinForeignCallExpr wrapper [GrinVarValue closure])
+    [(source, representation)] -> adaptForeignResult env dependencies source representation AddrRep (GrinForeignCallExpr wrapper [GrinVarValue closure])
     _ -> throwLower "a wrapper must produce a function pointer"
   pure (GrinBind [closure] (GrinStore (GrinNode (GrinClosure adapter [rawReps]) [callback])) output)
 
@@ -672,9 +671,9 @@ lowerForeignWrapper env call specification axioms constructors argumentTypes val
 -- function and the raw C arguments, boxes the arguments, applies the
 -- function, and gives the raw C result. A @wrapper@ import and a foreign
 -- export both use it.
-foreignCallbackAdapter :: LowerEnv -> [Fc.AxiomDecl] -> [Fc.Name] -> Fc.Type -> GrinForeignSignature -> LowerM FunctionName
-foreignCallbackAdapter env axioms constructors callbackType callbackSignature = do
-  (sourceArguments, sourceResult) <- splitOperationalFunctionType env axioms callbackType
+foreignCallbackAdapter :: LowerEnv -> ForeignDependencies -> Fc.Type -> GrinForeignSignature -> LowerM FunctionName
+foreignCallbackAdapter env dependencies callbackType callbackSignature = do
+  (sourceArguments, sourceResult) <- splitOperationalFunctionType env dependencies callbackType
   let rawReps = grinForeignOperandReps callbackSignature
       resultRep = foreignTypeRuntimeRep (grinForeignResultType callbackSignature)
   adapter <- freshFunction "foreign_callback"
@@ -692,7 +691,7 @@ foreignCallbackAdapter env axioms constructors callbackType callbackSignature = 
       then do
         forced <- freshVar "callback_unit" resultSourceRep
         pure (GrinBind [forced] (GrinEval EvalUpdate resultSourceRep (GrinVarValue result)) (GrinConstant []))
-      else adaptForeignOperands env axioms constructors [((resultSource, GrinVarValue result), resultRep)] (pure . GrinConstant)
+      else adaptForeignOperands env dependencies [((resultSource, GrinVarValue result), resultRep)] (pure . GrinConstant)
   body <- applyCallback (GrinVarValue captured) sourceValues' result resultSourceRep finish
   boxedBody <- boxArguments (zip sourceArguments sourceGroups) raw body
   emitFunction (GrinFunction adapter (captured : raw) (ResultRep resultRep) boxedBody)
@@ -702,7 +701,7 @@ foreignCallbackAdapter env axioms constructors callbackType callbackSignature = 
     boxArguments ((_, []) : rest) raw body = boxArguments rest raw body
     boxArguments ((source, [boxed]) : rest) (raw : remaining) body = do
       inner <- boxArguments rest remaining body
-      expression <- adaptForeignResult env axioms constructors source (grinVarRuntimeRep boxed) (grinVarRuntimeRep raw) (GrinConstant [GrinVarValue raw])
+      expression <- adaptForeignResult env dependencies source (grinVarRuntimeRep boxed) (grinVarRuntimeRep raw) (GrinConstant [GrinVarValue raw])
       pure (GrinBind [boxed] expression inner)
     boxArguments _ _ _ = throwLower "callback argument layouts do not match the C ABI"
     applyCallback function [] result representation finish = pure (GrinBind [result] (GrinEval EvalUpdate representation function) finish)
@@ -725,13 +724,12 @@ lowerForeignExport env call specification arguments = do
   exportedType <- case Fc.foreignCallType call of
     Fc.TyFun _ _ argumentType _ -> pure argumentType
     _ -> throwLower "a foreign export call must have a function type"
-  axioms <- foreignAxiomDeclarations env (Fc.foreignCallDependencies call)
-  let constructors = foreignConstructorNames (Fc.foreignCallDependencies call)
-      descriptor = lowerForeignCall name specification
+  dependencies <- foreignDependencies env call
+  let descriptor = lowerForeignCall name specification
       signature = grinForeignCallSignature descriptor
       globalName = "$fexport$" <> Fc.ccallSymbol specification
   exported <- valueGlobalName env name
-  adapter <- foreignCallbackAdapter env axioms constructors exportedType signature
+  adapter <- foreignCallbackAdapter env dependencies exportedType signature
   let node = GrinNode (GrinClosure adapter [grinForeignOperandReps signature]) [GrinGlobalValue exported]
   modify' (\state -> state {lowerExportGlobals = Map.insert globalName node (lowerExportGlobals state)})
   declareForeignCall descriptor {grinForeignCallName = globalName}
@@ -748,8 +746,8 @@ lowerForeignExport env call specification arguments = do
 -- | The function of a foreign import that takes every argument of the
 -- import. The module has one such function for each import that it applies
 -- to too few arguments.
-foreignFunction :: LowerEnv -> Fc.ForeignCall -> [Fc.AxiomDecl] -> [Fc.Name] -> [Fc.Type] -> Fc.Type -> GrinRep -> LowerM FunctionName
-foreignFunction env call axioms constructors argumentTypes resultType resultRep = do
+foreignFunction :: LowerEnv -> Fc.ForeignCall -> ForeignDependencies -> [Fc.Type] -> Fc.Type -> GrinRep -> LowerM FunctionName
+foreignFunction env call dependencies argumentTypes resultType resultRep = do
   let name = Fc.foreignCallName call
       key = stableGlobalName name
   known <- gets (Map.lookup key . lowerForeignFunctions)
@@ -762,7 +760,7 @@ foreignFunction env call axioms constructors argumentTypes resultType resultRep 
         mapM
           (\(index, argumentType) -> freshVarsForType env ("foreign_argument_" <> T.pack (show index), argumentType))
           (zip [0 :: Int ..] argumentTypes)
-      body <- lowerForeignCallBody env call axioms constructors argumentTypes (map (map GrinVarValue) argumentGroups) resultType resultRep
+      body <- lowerForeignCallBody env call dependencies argumentTypes (map (map GrinVarValue) argumentGroups) resultType resultRep
       emitFunction
         GrinFunction
           { grinFunctionName = functionName,
@@ -772,9 +770,11 @@ foreignFunction env call axioms constructors argumentTypes resultType resultRep 
           }
       pure functionName
 
-declarePrimitive :: (GrinVar, Int) -> LowerM ()
-declarePrimitive primitive@(var, _) =
-  modify' (\state -> state {lowerPrimitives = Map.insert (grinVarName var) primitive (lowerPrimitives state)})
+-- | Declare a primitive that the module calls: its name, the number of its
+-- arguments, and the representation of its result.
+declarePrimitive :: Text -> Int -> GrinRep -> LowerM ()
+declarePrimitive name arity resultRep =
+  modify' (\state -> state {lowerPrimitives = Map.insert name (GrinVar name (-2000000000 + arity) resultRep, arity) (lowerPrimitives state)})
 
 declareForeignCall :: GrinForeignCall -> LowerM ()
 declareForeignCall foreignCall = do
@@ -785,18 +785,23 @@ declareForeignCall foreignCall = do
           throwLower ("GRIN module calls two different C functions under one name: " <> T.unpack (grinForeignCallName foreignCall))
     _ -> modify' (\state -> state {lowerForeignCalls = Map.insert (grinForeignCallName foreignCall) foreignCall (lowerForeignCalls state)})
 
-foreignAxiomDeclarations :: LowerEnv -> [Fc.ForeignImportDependency] -> LowerM [Fc.AxiomDecl]
-foreignAxiomDeclarations env dependencies =
-  mapM lookupAxiom [name | Fc.ForeignAxiom name <- dependencies]
+-- | The declarations that a foreign import names, which lowering uses to
+-- look through newtypes and to box and unbox the values of the import.
+data ForeignDependencies = ForeignDependencies
+  { foreignAxioms :: ![Fc.AxiomDecl],
+    foreignConstructors :: ![Fc.Name]
+  }
+
+foreignDependencies :: LowerEnv -> Fc.ForeignCall -> LowerM ForeignDependencies
+foreignDependencies env call = do
+  axioms <- mapM lookupAxiom [name | Fc.ForeignAxiom name <- dependencies]
+  pure (ForeignDependencies axioms [name | Fc.ForeignConstructor name <- dependencies])
   where
+    dependencies = Fc.foreignCallDependencies call
     lookupAxiom name =
       case Map.lookup name (TypeOf.teAxioms (lowerTypes env)) of
         Just axiom -> pure axiom
         Nothing -> throwLower ("GRIN cannot find an explicit foreign axiom: " <> show name)
-
-foreignConstructorNames :: [Fc.ForeignImportDependency] -> [Fc.Name]
-foreignConstructorNames dependencies =
-  [name | Fc.ForeignConstructor name <- dependencies]
 
 compilerPrimitives :: [Text]
 compilerPrimitives = ["aihcExit#", "unsafeCoerce#", "raise#", "raiseIO#", "catch#", "runRW#", "keepAlive#", "seq#"]
@@ -824,8 +829,8 @@ lowerRunRW resultRep action = do
 
 -- | Lower a foreign call body. Each adapter declares the primitive it
 -- emits, so the module carries a declaration for every one of them.
-lowerForeignBody :: LowerEnv -> [Fc.AxiomDecl] -> [Fc.Name] -> GrinForeignCall -> [Fc.Type] -> [[GrinValue]] -> Fc.Type -> LowerM GrinExpr
-lowerForeignBody env axioms constructors foreignCall argumentTypes valueGroups resultType = do
+lowerForeignBody :: LowerEnv -> ForeignDependencies -> GrinForeignCall -> [Fc.Type] -> [[GrinValue]] -> Fc.Type -> LowerM GrinExpr
+lowerForeignBody env dependencies foreignCall argumentTypes valueGroups resultType = do
   operands <- concat <$> zipWithM (sourceValues env) argumentTypes valueGroups
   resultValues <- sourceValueTypes env resultType
   let signature = grinForeignCallSignature foreignCall
@@ -835,14 +840,14 @@ lowerForeignBody env axioms constructors foreignCall argumentTypes valueGroups r
     then throwLower ("GRIN foreign source arguments do not match the C ABI: " <> T.unpack (grinForeignCallName foreignCall))
     else case (resultValues, resultReps) of
       ([(resultValueType, resultValueRep)], [foreignResultRep]) ->
-        adaptForeignOperands env axioms constructors (zip operands expectedOperands) $ \values ->
-          adaptForeignResult env axioms constructors resultValueType resultValueRep foreignResultRep (GrinForeignCallExpr foreignCall values)
+        adaptForeignOperands env dependencies (zip operands expectedOperands) $ \values ->
+          adaptForeignResult env dependencies resultValueType resultValueRep foreignResultRep (GrinForeignCallExpr foreignCall values)
       -- A C procedure gives no value; the Haskell result is the nullary
       -- constructor of its type, which is the unit type in practice.
       ([(resultValueType, resultValueRep)], [])
         | isLiftedRuntimeRep resultValueRep -> do
-            tag <- findNullaryConstructor env axioms constructors resultValueType
-            adaptForeignOperands env axioms constructors (zip operands expectedOperands) $ \values ->
+            tag <- findNullaryConstructor env dependencies resultValueType
+            adaptForeignOperands env dependencies (zip operands expectedOperands) $ \values ->
               pure (GrinBind [] (GrinForeignCallExpr foreignCall values) (GrinStore (GrinNode (GrinConstructor tag 0) [])))
       _ -> throwLower ("GRIN foreign result does not match the C ABI: " <> T.unpack (grinForeignCallName foreignCall))
 
@@ -885,7 +890,7 @@ adaptForeignWidth valueRep targetRep value continuation
   where
     convert current [] = continuation current
     convert current ((primitive, stepRep) : rest) = do
-      declarePrimitive (GrinVar primitive (-2000000000 + 1) stepRep, 1)
+      declarePrimitive primitive 1 stepRep
       converted <- freshVar "foreign_width" stepRep
       body <- convert (GrinVarValue converted) rest
       pure (GrinBind [converted] (GrinPrimitiveCall stepRep primitive [current]) body)
@@ -920,8 +925,8 @@ sourceValueTypes env sourceType = do
         [component] -> pure [(fieldType, component)]
         _ -> throwLower ("GRIN does not support a nested tuple foreign value: " <> show fieldType)
 
-adaptForeignOperands :: LowerEnv -> [Fc.AxiomDecl] -> [Fc.Name] -> [((Fc.Type, GrinValue), GrinRep)] -> ([GrinValue] -> LowerM GrinExpr) -> LowerM GrinExpr
-adaptForeignOperands env axioms constructors operands continuation = go [] operands
+adaptForeignOperands :: LowerEnv -> ForeignDependencies -> [((Fc.Type, GrinValue), GrinRep)] -> ([GrinValue] -> LowerM GrinExpr) -> LowerM GrinExpr
+adaptForeignOperands env dependencies operands continuation = go [] operands
   where
     go values [] = extract [] (reverse values)
     go values (((sourceType, value), expectedRep) : rest)
@@ -935,7 +940,7 @@ adaptForeignOperands env axioms constructors operands continuation = go [] opera
       -- A Bool argument is the index of its constructor: False is 0 and
       -- True is 1.
       | isLiftedRuntimeRep (grinValueRuntimeRep value),
-        Just (falseName, trueName) <- findBoolConstructors env axioms constructors sourceType = do
+        Just (falseName, trueName) <- findBoolConstructors env dependencies sourceType = do
           falseAlt <- dataAlt env falseName
           trueAlt <- dataAlt env trueName
           evaluated <- freshVar "foreign_box" liftedGrinRep
@@ -958,7 +963,7 @@ adaptForeignOperands env axioms constructors operands continuation = go [] opera
                 )
             )
       | isLiftedRuntimeRep (grinValueRuntimeRep value) = do
-          (constructor, fieldRep) <- findUnaryConstructor env axioms constructors sourceType expectedRep
+          (constructor, fieldRep) <- findUnaryConstructor env dependencies sourceType expectedRep
           alternative <- dataAlt env constructor
           evaluated <- freshVar "foreign_box" liftedGrinRep
           caseBinder <- freshVar "foreign_box_case" liftedGrinRep
@@ -981,14 +986,14 @@ adaptForeignOperands env axioms constructors operands continuation = go [] opera
     -- object, such as a ThreadId#, is already the value that C takes.
     extract addresses ((value, payload) : rest)
       | payload = do
-          declarePrimitive (GrinVar byteArrayContentsPrimitive (-2000000000 + 1) AddrRep, 1)
+          declarePrimitive byteArrayContentsPrimitive 1 AddrRep
           contents <- freshVar "foreign_contents" AddrRep
           body <- extract (GrinVarValue contents : addresses) rest
           pure (GrinBind [contents] (GrinPrimitiveCall AddrRep byteArrayContentsPrimitive [value]) body)
       | otherwise = extract (value : addresses) rest
 
-adaptForeignResult :: LowerEnv -> [Fc.AxiomDecl] -> [Fc.Name] -> Fc.Type -> GrinRep -> GrinRep -> GrinExpr -> LowerM GrinExpr
-adaptForeignResult env axioms constructors sourceType sourceRep foreignRep foreignExpression
+adaptForeignResult :: LowerEnv -> ForeignDependencies -> Fc.Type -> GrinRep -> GrinRep -> GrinExpr -> LowerM GrinExpr
+adaptForeignResult env dependencies sourceType sourceRep foreignRep foreignExpression
   | sourceRep == foreignRep = pure foreignExpression
   -- An unboxed result that C gives at another width, such as a Char#.
   | isJust (widthAdapter foreignRep sourceRep) = do
@@ -998,7 +1003,7 @@ adaptForeignResult env axioms constructors sourceType sourceRep foreignRep forei
   -- A Bool result is False for 0 and True for every other value, as GHC
   -- reads an HsBool.
   | isLiftedRuntimeRep sourceRep,
-    Just (falseTag, trueTag) <- findBoolConstructors env axioms constructors sourceType = do
+    Just (falseTag, trueTag) <- findBoolConstructors env dependencies sourceType = do
       result <- freshVar "foreign_result" foreignRep
       caseBinder <- freshVar "foreign_result_case" foreignRep
       let store name = GrinStore (GrinNode (GrinConstructor (constructorTag name) 0) [])
@@ -1013,71 +1018,58 @@ adaptForeignResult env axioms constructors sourceType sourceRep foreignRep forei
             )
         )
   | isLiftedRuntimeRep sourceRep = do
-      (tag, fieldRep) <- findUnaryConstructor env axioms constructors sourceType foreignRep
+      (tag, fieldRep) <- findUnaryConstructor env dependencies sourceType foreignRep
       result <- freshVar "foreign_result" foreignRep
       body <- adaptForeignWidth foreignRep fieldRep (GrinVarValue result) $ \converted ->
         pure (GrinStore (GrinNode (GrinConstructor (constructorTag tag) 0) [converted]))
       pure (GrinBind [result] foreignExpression body)
   | otherwise = throwLower ("GRIN cannot adapt a foreign result representation: " <> show sourceType)
 
-findUnaryConstructor :: LowerEnv -> [Fc.AxiomDecl] -> [Fc.Name] -> Fc.Type -> GrinRep -> LowerM (Fc.Name, GrinRep)
-findUnaryConstructor env axioms constructors resultType expectedRep =
-  case listToMaybe (mapMaybe matchConstructor (foreignConstructorEntries env constructors)) of
-    Just result -> pure result
-    Nothing -> throwLower ("GRIN cannot find a unary constructor adapter for type: " <> show resultType <> " among the constructors " <> show constructors)
+findUnaryConstructor :: LowerEnv -> ForeignDependencies -> Fc.Type -> GrinRep -> LowerM (Fc.Name, GrinRep)
+findUnaryConstructor env dependencies resultType expectedRep =
+  case candidates of
+    result : _ -> pure result
+    [] -> throwLower ("GRIN cannot find a unary constructor adapter for type: " <> show resultType <> " among the constructors " <> show (foreignConstructors dependencies))
   where
-    matchConstructor (name, constructorType)
-      | Fc.nameSort name /= Fc.SortDataConstructor = Nothing
-      | otherwise = do
-          fieldTypes <- instantiateConstructorFields env axioms constructorType resultType
-          case fieldTypes of
-            [fieldType] ->
-              case runtimeRep env fieldType of
-                Right fieldRep
-                  | adaptableReps fieldRep expectedRep -> Just (name, fieldRep)
-                _ -> Nothing
-            _ -> Nothing
+    candidates =
+      [ (name, fieldRep)
+      | (name, [fieldType]) <- foreignConstructorFields env dependencies resultType,
+        Right fieldRep <- [runtimeRep env fieldType],
+        adaptableReps fieldRep expectedRep
+      ]
 
 -- | The two nullary constructors of a @Bool@ value, in declaration order,
 -- when the foreign dependencies name them for the type.
-findBoolConstructors :: LowerEnv -> [Fc.AxiomDecl] -> [Fc.Name] -> Fc.Type -> Maybe (Fc.Name, Fc.Name)
-findBoolConstructors env axioms constructors sourceType =
-  case mapMaybe matchConstructor (foreignConstructorEntries env constructors) of
+findBoolConstructors :: LowerEnv -> ForeignDependencies -> Fc.Type -> Maybe (Fc.Name, Fc.Name)
+findBoolConstructors env dependencies sourceType =
+  case nullaryConstructors env dependencies sourceType of
     [falseName, trueName] -> Just (falseName, trueName)
     _ -> Nothing
-  where
-    matchConstructor (name, constructorType)
-      | Fc.nameSort name /= Fc.SortDataConstructor = Nothing
-      | otherwise = do
-          fieldTypes <- instantiateConstructorFields env axioms constructorType sourceType
-          case fieldTypes of
-            [] -> Just name
-            _ -> Nothing
 
 -- | The constructor of a type with no fields, such as the unit constructor.
-findNullaryConstructor :: LowerEnv -> [Fc.AxiomDecl] -> [Fc.Name] -> Fc.Type -> LowerM Text
-findNullaryConstructor env axioms constructors resultType =
-  case listToMaybe (mapMaybe matchConstructor (foreignConstructorEntries env constructors)) of
-    Just tag -> pure tag
-    Nothing -> throwLower ("GRIN cannot find a nullary constructor adapter for type: " <> show resultType)
-  where
-    matchConstructor (name, constructorType)
-      | Fc.nameSort name /= Fc.SortDataConstructor = Nothing
-      | otherwise = do
-          fieldTypes <- instantiateConstructorFields env axioms constructorType resultType
-          case fieldTypes of
-            [] -> Just (constructorTag name)
-            _ -> Nothing
+findNullaryConstructor :: LowerEnv -> ForeignDependencies -> Fc.Type -> LowerM Text
+findNullaryConstructor env dependencies resultType =
+  case nullaryConstructors env dependencies resultType of
+    name : _ -> pure (constructorTag name)
+    [] -> throwLower ("GRIN cannot find a nullary constructor adapter for type: " <> show resultType)
 
-foreignConstructorEntries :: LowerEnv -> [Fc.Name] -> [(Fc.Name, Fc.Type)]
-foreignConstructorEntries env constructors =
-  [ (name, constructorType)
-  | name <- constructors,
-    Just constructorType <- [Map.lookup name (TypeOf.teHeaders (lowerTypes env))]
+nullaryConstructors :: LowerEnv -> ForeignDependencies -> Fc.Type -> [Fc.Name]
+nullaryConstructors env dependencies sourceType =
+  [name | (name, []) <- foreignConstructorFields env dependencies sourceType]
+
+-- | The data constructors of a type that the foreign dependencies name, each
+-- with the types of its fields.
+foreignConstructorFields :: LowerEnv -> ForeignDependencies -> Fc.Type -> [(Fc.Name, [Fc.Type])]
+foreignConstructorFields env dependencies targetType =
+  [ (name, fieldTypes)
+  | name <- foreignConstructors dependencies,
+    Fc.nameSort name == Fc.SortDataConstructor,
+    Just constructorType <- [Map.lookup name (TypeOf.teHeaders (lowerTypes env))],
+    Just fieldTypes <- [instantiateConstructorFields env dependencies constructorType targetType]
   ]
 
-instantiateConstructorFields :: LowerEnv -> [Fc.AxiomDecl] -> Fc.Type -> Fc.Type -> Maybe [Fc.Type]
-instantiateConstructorFields env axioms constructorType targetType = do
+instantiateConstructorFields :: LowerEnv -> ForeignDependencies -> Fc.Type -> Fc.Type -> Maybe [Fc.Type]
+instantiateConstructorFields env dependencies constructorType targetType = do
   let (binders, monotype) = splitForAlls constructorType
   (fieldTypes, constructorResult) <- either (const Nothing) Just (splitFunctionType monotype)
   -- The constructor binders are local to the constructor type. A type
@@ -1085,7 +1077,7 @@ instantiateConstructorFields env axioms constructorType targetType = do
   -- names from the substitution before the match.
   let binderNames = map Fc.binderName binders
       matchEnv = env {lowerTypeSubstitution = foldr Map.delete (lowerTypeSubstitution env) binderNames}
-  substitution <- matchTypeBinders matchEnv (Map.fromList [(name, Nothing) | name <- binderNames]) constructorResult (applySubstitution env (applyForeignAxioms env axioms targetType))
+  substitution <- matchTypeBinders matchEnv (Map.fromList [(name, Nothing) | name <- binderNames]) constructorResult (applySubstitution env (applyForeignAxioms env dependencies targetType))
   resolved <- sequenceA substitution
   pure (map (TypeOf.substTypes resolved) fieldTypes)
 
@@ -1374,7 +1366,7 @@ convertSumValue target value continuation
     source = grinValueRuntimeRep value
     convert current [] = continuation current
     convert current ((primitive, representation) : rest) = do
-      declarePrimitive (GrinVar primitive (-1999999999) representation, 1)
+      declarePrimitive primitive 1 representation
       binder <- freshVar "sum_slot" representation
       body <- convert (GrinVarValue binder) rest
       pure (GrinBind [binder] (GrinPrimitiveCall representation primitive [current]) body)
@@ -1749,7 +1741,7 @@ unliftedToLifted = ("aihcUnliftedToLifted#", liftedGrinRep)
 -- | The calls of the primitives of 'wordConversion'.
 convertWord :: NonEmpty (Text, GrinRep) -> GrinValue -> LowerM GrinExpr
 convertWord ((primitive, rep) :| later) value = do
-  declarePrimitive (GrinVar primitive (-2000000000 + 1) rep, 1)
+  declarePrimitive primitive 1 rep
   let call = GrinPrimitiveCall rep primitive [value]
   case NE.nonEmpty later of
     Nothing -> pure call
@@ -1813,7 +1805,7 @@ lowerSpecialApplication env resultRep name arguments =
           lowerArgument env state $ const $ do
             let pointers = filter (isPointerRuntimeRep . grinValueRuntimeRep) owners
                 touch owner = GrinBind [] (GrinPrimitiveCall (TupleRep []) "touch#" [owner])
-            declarePrimitive (GrinVar "touch#" (-1999999999) (TupleRep []), 1)
+            declarePrimitive "touch#" 1 (TupleRep [])
             resultVars <- mapM (freshVar "keep_alive_result") (fromMaybe [] (resultRepComponents resultRep))
             applied <- lowerRunRW resultRep continuationValue
             let result = case resultRep of
@@ -3177,42 +3169,42 @@ splitFunctionType sourceType =
       pure (argument : arguments, finalResult)
     _ -> pure ([], sourceType)
 
-splitOperationalFunctionType :: LowerEnv -> [Fc.AxiomDecl] -> Fc.Type -> LowerM ([Fc.Type], Fc.Type)
-splitOperationalFunctionType env axioms sourceType =
+splitOperationalFunctionType :: LowerEnv -> ForeignDependencies -> Fc.Type -> LowerM ([Fc.Type], Fc.Type)
+splitOperationalFunctionType env dependencies sourceType =
   case reduce env sourceType of
-    Fc.TyForAll binder body -> splitOperationalFunctionType (extendTypeBinder env binder) axioms body
+    Fc.TyForAll binder body -> splitOperationalFunctionType (extendTypeBinder env binder) dependencies body
     Fc.TyFun _ _ argument result -> do
-      (arguments, finalResult) <- splitOperationalFunctionType env axioms result
+      (arguments, finalResult) <- splitOperationalFunctionType env dependencies result
       pure (argument : arguments, finalResult)
     other ->
-      let unwrapped = applyForeignAxioms env axioms other
+      let unwrapped = applyForeignAxioms env dependencies other
        in if TypeOf.typesEqual (lowerTypes env) other unwrapped
             then pure ([], other)
-            else splitOperationalFunctionType env axioms unwrapped
+            else splitOperationalFunctionType env dependencies unwrapped
 
 -- | Split a fixed number of arrows off an instantiated type. A newtype
 -- around a function, such as @IO@, unwraps through its axiom.
-splitOperationalArrows :: LowerEnv -> [Fc.AxiomDecl] -> Int -> Fc.Type -> LowerM ([Fc.Type], Fc.Type)
-splitOperationalArrows env axioms count sourceType
+splitOperationalArrows :: LowerEnv -> ForeignDependencies -> Int -> Fc.Type -> LowerM ([Fc.Type], Fc.Type)
+splitOperationalArrows env dependencies count sourceType
   | count <= 0 = pure ([], sourceType)
   | otherwise =
       case reduce env sourceType of
         Fc.TyFun _ _ argument result -> do
-          (arguments, finalResult) <- splitOperationalArrows env axioms (count - 1) result
+          (arguments, finalResult) <- splitOperationalArrows env dependencies (count - 1) result
           pure (argument : arguments, finalResult)
         other ->
-          let unwrapped = applyForeignAxioms env axioms other
+          let unwrapped = applyForeignAxioms env dependencies other
            in if TypeOf.typesEqual (lowerTypes env) other unwrapped
                 then throwLower ("GRIN foreign call type has too few arrows: " <> show sourceType)
-                else splitOperationalArrows env axioms count unwrapped
+                else splitOperationalArrows env dependencies count unwrapped
 
-applyForeignAxioms :: LowerEnv -> [Fc.AxiomDecl] -> Fc.Type -> Fc.Type
-applyForeignAxioms env axioms = go Set.empty
+applyForeignAxioms :: LowerEnv -> ForeignDependencies -> Fc.Type -> Fc.Type
+applyForeignAxioms env dependencies = go Set.empty
   where
     go visited sourceType
       | sourceType `Set.member` visited = sourceType
       | otherwise =
-          case listToMaybe (mapMaybe (\axiom -> TypeOf.applyRepresentationalAxiom (lowerTypes env) axiom sourceType) axioms) of
+          case listToMaybe (mapMaybe (\axiom -> TypeOf.applyRepresentationalAxiom (lowerTypes env) axiom sourceType) (foreignAxioms dependencies)) of
             Just target -> go (Set.insert sourceType visited) target
             Nothing -> sourceType
 
