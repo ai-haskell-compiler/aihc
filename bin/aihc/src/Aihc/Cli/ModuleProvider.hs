@@ -11,6 +11,7 @@ module Aihc.Cli.ModuleProvider
     storePackage,
     ModuleProvider,
     ProviderCache,
+    typeImportsPath,
     writeTypeImports,
     makeModuleFacts,
     importedFactEnv,
@@ -35,6 +36,7 @@ module Aihc.Cli.ModuleProvider
     providerInterfacePaths,
     providerOriginInterfacePath,
     providerPackageRoots,
+    providerForeignCode,
     providerResolved,
     providerResolvedOf,
     providerWiredModules,
@@ -60,6 +62,7 @@ import Aihc.Fc qualified as Fc
 import Aihc.Resolve (Builtins, Exports, ModuleExports, ModuleKey (..), Package (..), PackageId (..), moduleExportsFromList, moduleExportsWithOrigins, packageIdText)
 import Aihc.Tc (CompleteSet (..), DataFamilyInstanceInfo (..), FactEnv, InstanceFacts, InstanceInfo (..), MergeCheck (..), ModuleOrigin, TcInterface (..), TypeFamilyInstanceInfo (..), factEnvFromInstanceFacts, instanceFactsFromInterface, mergeTcInterfaces, tcInterfaceDataFamilyInstances, tcInterfaceInstances, tcInterfaceTypeFamilyInstances)
 import Aihc.Tc.Types (TcModuleIdentity (..), tyConModuleIdentity)
+import Aihc.Util.Parallel (parallelMapIO)
 import Control.Exception (evaluate)
 import Control.Monad (forM, unless)
 import Data.ByteString qualified as BS
@@ -94,6 +97,9 @@ data PackageSource
       { -- | Where the units of the package write the artifacts of their
         -- modules, as a store directory holds them.
         graphOutputRoot :: FilePath,
+        -- | The digest of the code of the package that its modules do not
+        -- have, such as its C sources.
+        graphForeignCode :: Text,
         graphResolved :: Text -> IO ResolvedModuleFacts,
         graphTyped :: Text -> IO TypedModuleFacts,
         -- | The digests of 'graphTyped', without the facts.
@@ -260,6 +266,9 @@ data ModuleProvider = ModuleProvider
     providerTypedDigests :: ModuleKey -> IO TypedModuleDigests,
     -- | Where each dependency package keeps the artifacts of its modules.
     providerRoots :: Map PackageId FilePath,
+    -- | The digest of the foreign code of each package that compiles in the
+    -- graph.
+    providerForeignCode :: Map PackageId Text,
     providerReexports :: Map ModuleKey (PackageId, Text),
     -- | The instance facts of the given providers, merged as a unit merges
     -- the facts of the units below it. The provider keeps the result for
@@ -418,6 +427,10 @@ newModuleProvider indexOf cache locator dependencies = do
         case source of
           StorePackage directory _ -> Just directory
           GraphPackage {graphOutputRoot} -> Just graphOutputRoot
+      foreignCode source =
+        case source of
+          StorePackage _ _ -> Nothing
+          GraphPackage {graphForeignCode} -> Just graphForeignCode
       locate packageId' =
         maybe
           (ioError (userError ("The package unit is not available: " <> T.unpack (packageIdText packageId'))))
@@ -558,6 +571,7 @@ newModuleProvider indexOf cache locator dependencies = do
         providerTyped = typed,
         providerTypedDigests = typedDigests,
         providerRoots = Map.mapMaybe sourceRoot packages,
+        providerForeignCode = Map.mapMaybe foreignCode packages,
         providerReexports = reexports,
         providerInstanceFacts = instanceFacts,
         providerReadInterface = cacheInterfaces cache
@@ -576,14 +590,19 @@ readTypeImports directory = do
 
 -- | Write the file with the imports of the given modules of a package. The
 -- type artifacts of these modules must be in the directory of the package.
-writeTypeImports :: FilePath -> [Text] -> IO ()
-writeTypeImports directory names = do
-  modules <- forM names $ \name -> do
+--
+-- The first set of names is for the modules that did not change after the
+-- file was written. Their entries come from the file.
+writeTypeImports :: FilePath -> Set.Set Text -> [Text] -> IO ()
+writeTypeImports directory unchanged names = do
+  earlier <- if Set.null unchanged then pure Map.empty else readTypeImports directory
+  let known = Map.restrictKeys earlier unchanged
+  modules <- flip parallelMapIO (filter (`Map.notMember` known) names) $ \name -> do
     let path = moduleArtifactPath directory name "type.cbor"
     artifact <- readModuleArtifact (T.pack directory) name "type.cbor" >>= decodeTypeArtifactFile path
     imports <- evaluate (typeArtifactTypeImports artifact)
     pure (name, imports)
-  writeArtifactFile (typeImportsPath directory) (encodeTypeImports (Map.fromList modules))
+  writeArtifactFile (typeImportsPath directory) (encodeTypeImports (Map.union (Map.fromList modules) (Map.restrictKeys known (Set.fromList names))))
 
 readTypeArtifactFile :: FilePath -> IO TypeArtifact
 readTypeArtifactFile path = readArtifactFile path >>= decodeTypeArtifactFile path

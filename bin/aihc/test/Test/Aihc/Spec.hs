@@ -223,6 +223,8 @@ tests =
                        testCase "keeps the intermediate output of the executable modules" (test_buildModuleKeepIntermediates coreStore),
                        testCase "reuses the store packages that cannot run splices in each splice mode" (test_buildSpliceModeReusesStore coreStore),
                        testCase "reuses the modules that import a store package of the same build" (test_buildReusesAfterStorePackage coreStore),
+                       testCase "compiles again when the package stamp does not agree with the library or the artifacts" (test_buildPackageStamp coreStore),
+                       testCase "compiles a module again when an earlier build with an error changed the interface below" (test_buildAfterError coreStore),
                        testCase "checks a module again when the set of visible instances changes, but not for a new import below" (test_buildVisibleFacts coreStore),
                        testCase "checks the interfaces of the store entry that the build uses" (test_buildOtherStoreEntry coreStore),
                        testCase "builds the dependencies at the level of --dependency-optimization" (test_buildDependencyLevel coreStore),
@@ -1434,7 +1436,10 @@ test_buildSpliceRunsAgain getStore getEngineStore =
               "helped = litE (integerL (helper 5))"
             ]
         writeHelper added =
-          writeFile helperSource (unlines ["module Helper (helper) where", "helper :: Integer -> Integer", "helper n = n + " <> added])
+          writeFile helperSource (unlines ["module Helper (helper) where", "import Native (native)", "helper :: Integer -> Integer", "helper n = n + toInteger native + " <> added])
+        -- The package of the C source is two packages below the splice.
+        writeNative value =
+          writeFile (root </> "native" </> "native.c") ("int native_value(void) { return " <> value <> "; }\n")
         expectOutput change expected = do
           void $
             buildWithConfig
@@ -1465,9 +1470,23 @@ test_buildSpliceRunsAgain getStore getEngineStore =
         <> [ "library",
              "  exposed-modules: Helper",
              "  hs-source-dirs: src",
+             "  build-depends: base, native",
+             "  default-language: Haskell2010"
+           ]
+    createDirectoryIfMissing True (root </> "native")
+    writeFile (root </> "native" </> "native.cabal") . unlines $
+      package "native"
+        <> [ "library",
+             "  exposed-modules: Native",
+             "  c-sources: native.c",
              "  build-depends: base",
              "  default-language: Haskell2010"
            ]
+    writeFile (root </> "native" </> "Native.hs") . unlines $
+      [ "module Native (native) where",
+        "import Foreign.C.Types (CInt (..))",
+        "foreign import ccall \"native_value\" native :: CInt"
+      ]
     writeFile (user </> "app" </> "Main.hs") . unlines $
       [ "{-# LANGUAGE TemplateHaskell #-}",
         "module Main (main) where",
@@ -1477,10 +1496,13 @@ test_buildSpliceRunsAgain getStore getEngineStore =
       ]
     writeGen "1"
     writeHelper "0"
+    writeNative "0"
     expectOutput "of the first build" "(27,5)\n"
     writeGen "2"
     writeHelper "1"
     expectOutput "after a change of the imported module and of the local package" "(54,6)\n"
+    writeNative "10"
+    expectOutput "after a change of only the C source" "(54,16)\n"
 
 -- | The type of a private value is an input of a module above only when that
 -- module has a splice. Before, each new private value in @Low@ made the
@@ -4180,6 +4202,85 @@ test_buildWeakPointers getStore = do
             "weak-pointers stdout"
             "young\ndead\nfinalizer key 2\ninner dead\nalive\n5\n4\nalive\nold\ndead\n8\ndead\nforeign second\nforeign first\n9\nmalloc 9\nforeign second\nforeign first\nmalloc 9\nkilled\nafter the kill\nthreads\n"
             stdout
+
+-- | The package stamp lets a build skip the units with no change. Its key
+-- has the state of each local package below. Without that state, a build of
+-- one executable hides the change of the library from the other executable,
+-- whose object then reads the new value with the old type. The stamp also has
+-- the state of each artifact and of the stamp of each unit. Without it, a
+-- lost object is not made again, and a unit above a lost stamp fails.
+-- A module that loses an import keeps its own facts. The modules above must
+-- still see that an instance is gone.
+test_buildPackageStamp :: IO SeedStore -> Assertion
+test_buildPackageStamp getStore =
+  withBuildPackageSandbox getStore "aihc-build-package-stamp" $ \sandbox buildRoot options -> do
+    let root = sandboxRoot sandbox </> "source"
+        executables names = void (build options {buildInput = root, buildExecutables = names})
+        targetRoot = buildRoot </> nativeTargetStoreDirectory (buildTarget options)
+        valueObject = targetRoot </> "stamped-0.1.0.0" </> "Value" </> "Value.o"
+        writeMiddle imports = writeFile (root </> "library" </> "Middle.hs") ("module Middle (middle) where\n" <> imports <> "middle :: Int\nmiddle = 1\n")
+        assertOutput name expected = do
+          (status, stdout, _) <- readProcessWithExitCode (targetRoot </> "bin" </> name) [] ""
+          assertEqual (name <> " exit status") ExitSuccess status
+          assertEqual (name <> " stdout") expected stdout
+    createDirectoryIfMissing True root
+    writeFile (root </> "stamped.cabal") . unlines $
+      ["cabal-version: 3.0", "name: stamped", "version: 0.1.0.0", "build-type: Simple", "library", "  exposed-modules: Value, Shown, Orphan, Middle, Top", "  hs-source-dirs: library", "  build-depends: base", "  default-language: Haskell2010"]
+        <> concat [["executable " <> name, "  main-is: " <> name <> ".hs", "  hs-source-dirs: programs", "  build-depends: base, stamped", "  default-language: Haskell2010"] | name <- ["one", "two"]]
+    createDirectoryIfMissing True (root </> "library")
+    createDirectoryIfMissing True (root </> "programs")
+    writeFile (root </> "library" </> "Value.hs") "module Value (value) where\nvalue :: Int\nvalue = 7\n"
+    forM_ ["one", "two"] $ \name -> writeFile (root </> "programs" </> (name <> ".hs")) "module Main (main) where\nimport Value (value)\nmain :: IO ()\nmain = print value\n"
+    writeFile (root </> "library" </> "Shown.hs") "module Shown (Shown (..), Named (..)) where\ndata Shown = Shown\nclass Named a where\n  name :: a -> Bool\n"
+    writeFile (root </> "library" </> "Orphan.hs") "module Orphan () where\nimport Shown (Shown (..), Named (..))\ninstance Named Shown where\n  name Shown = True\n"
+    writeFile (root </> "library" </> "Top.hs") "module Top (top) where\nimport Middle ()\nimport Shown (Shown (..), Named (..))\ntop :: Bool\ntop = name Shown\n"
+    writeMiddle "import Orphan ()\n"
+    executables ["one", "two"]
+    assertOutput "two" "7\n"
+    writeFile (root </> "library" </> "Value.hs") "module Value (value) where\nvalue :: [Bool]\nvalue = [True]\n"
+    executables ["one"]
+    assertOutput "one" "[True]\n"
+    executables ["two"]
+    assertOutput "two" "[True]\n"
+    removeFile valueObject
+    executables ["two"]
+    assertFileExists valueObject
+    -- A module that compiles again reads the facts of the units below, and
+    -- those come only with the stamps of the units.
+    filesBelow targetRoot >>= mapM_ removeFile . filter (".unit.cbor" `isSuffixOf`)
+    writeMiddle "import Orphan ()\n\n"
+    executables ["two"]
+    writeMiddle ""
+    rebuilt <- try (executables ["two"]) :: IO (Either SomeException ())
+    assertBool "the module above does not see the instance" (either (const True) (const False) rebuilt)
+
+-- | A build with an error writes the artifacts of the modules that have no
+-- error, but not the package stamp. The next build must not take a module from
+-- that stamp when an optimizer interface below changed. Without the check, the
+-- object keeps the inlined code of the first build.
+test_buildAfterError :: IO SeedStore -> Assertion
+test_buildAfterError getStore =
+  withBuildPackageSandbox getStore "aihc-build-after-error" $ \sandbox buildRoot options -> do
+    let root = sandboxRoot sandbox </> "source"
+        run = build options {buildInput = root, buildOptimization = O1}
+        writeValue value = writeFile (root </> "Value.hs") ("module Value (value) where\n{-# INLINE value #-}\nvalue :: Int\nvalue = " <> value <> "\n")
+        writeUser body = writeFile (root </> "User.hs") ("module User (user) where\nimport Value (value)\nuser :: Int\nuser = " <> body <> "\n")
+    createDirectoryIfMissing True root
+    writeFile (root </> "after.cabal") . unlines $
+      ["cabal-version: 3.0", "name: after", "version: 0.1.0.0", "build-type: Simple", "executable after", "  main-is: Main.hs", "  other-modules: User, Value", "  build-depends: base", "  default-language: Haskell2010"]
+    writeFile (root </> "Main.hs") "module Main (main) where\nimport User (user)\nmain :: IO ()\nmain = print user\n"
+    writeValue "7"
+    writeUser "value + 1"
+    void run
+    writeValue "8"
+    writeUser "value + missing"
+    failed <- try run :: IO (Either SomeException [FilePath])
+    assertBool "the build with an error fails" (either (const True) (const False) failed)
+    writeUser "value + 1"
+    void run
+    (status, stdout, _) <- readProcessWithExitCode (buildRoot </> nativeTargetStoreDirectory (buildTarget options) </> "bin" </> "after") [] ""
+    assertEqual "exit status" ExitSuccess status
+    assertEqual "stdout" "9\n" stdout
 
 -- | A build compiles a store package in a staging directory, and the
 -- modules of a local package that import it read its optimizer interfaces

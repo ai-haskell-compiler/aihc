@@ -15,9 +15,15 @@ module Aihc.Cli.Install.Units
     completeInstanceFacts,
     importedModuleReaches,
     runTypeUnit,
+    stampedTypeResult,
     runDesugarUnit,
     runBackendUnit,
     unitFactsPath,
+    unitsExternalDigests,
+    unitResolveStampPath,
+    unitStampPath,
+    localReexportInputs,
+    readResolveExports,
   )
 where
 
@@ -29,7 +35,7 @@ import Aihc.Cli.DocArtifact (docArtifactName, encodeModuleDocs, readModuleDocs)
 import Aihc.Doc.Table (ModuleDocs)
 import Aihc.Cli.BuildCache (CacheFile (..), cacheKey, lookupEntries, publishEntry, recordHit, recordMiss, restoreEntry)
 import Aihc.Cli.BuildStamp
-  ( BackendStamp (..),
+  ( VisibleFacts, BackendStamp (..),
     FileStamp (..),
     TypeDigests (..),
     visibleDigests,
@@ -172,7 +178,7 @@ import Aihc.Th.Splices (PackageFile (..), SpliceRequest (..), expandSplices, spl
 import Aihc.Th.Wire (encodeTree)
 import Aihc.Th.Walk (gmapQ)
 import Control.Concurrent.MVar (withMVar)
-import Control.Concurrent.STM (TMVar, atomically, putTMVar, readTMVar, takeTMVar, tryReadTMVar)
+import Control.Concurrent.STM (newEmptyTMVarIO, TMVar, atomically, putTMVar, readTMVar, takeTMVar, tryReadTMVar)
 import Control.DeepSeq (NFData (..), force)
 import Control.Exception (SomeAsyncException, SomeException, evaluate, fromException, try, tryJust)
 import Control.Monad (forM, forM_, join, unless, void, when, zipWithM)
@@ -203,7 +209,7 @@ import System.Directory (createDirectoryIfMissing, doesFileExist)
 import System.FilePath (replaceExtension, takeDirectory, takeFileName, (<.>), (</>))
 import System.IO.Unsafe (unsafeInterleaveIO)
 import Aihc.Cli.Install.Types
-  ( BackendPhaseTimings (..),
+  ( RecordedUnit (..), SameFacts (..), sameFacts, BackendPhaseTimings (..),
     ByModule,
     CompileObservation (..),
     FcModule (..),
@@ -365,7 +371,10 @@ runResolveUnit context runtimes runtime = do
       unitNames = map sourceName sources
       imports = concatMap sourceDependencies sources
       dependencies = withWiredModules imports
-  visibleModules <- findImportedModules (taskModuleProvider context) resolvePackage unitNames imports
+      -- The scopes that the unit sees are those of its earlier resolve. The key
+      -- of the stamp of the package has the state of the other packages.
+      unchanged = [recorded | recorded <- maybe [] pure (runtimeRecorded runtime), recordedOwnSame recorded, all resolveUnitSame dependencyResults]
+  visibleModules <- (if null unchanged then id else unsafeInterleaveIO) (findImportedModules (taskModuleProvider context) resolvePackage unitNames imports)
   -- The recorded stamp names the files that the splices read. If the splices
   -- now read different files, a different input of the stamp also changed.
   recordedFiles <-
@@ -397,6 +406,7 @@ runResolveUnit context runtimes runtime = do
       docsPath source = sourceModuleDirectory source </> docArtifactName
       stampPath = storePath </> unitResolveStampPath unit
       dependenciesSucceeded = all resolveUnitSuccess dependencyResults && all (resolvedModuleSuccess . snd) externalResolved
+      sameScopes scopes = maybe False ((== scopes) . recordedScopes) (runtimeRecorded runtime)
   -- This task owns the parse trees from here: they leave with the type
   -- input, and nothing else holds them.
   bootUnits <- takeUnitBootUnits resolvePackage sources
@@ -413,10 +423,13 @@ runResolveUnit context runtimes runtime = do
   -- include the digest of each source. Thus a stamp that agrees shows
   -- that the parse has no errors, and a no-change build parses no
   -- declarations.
-  reused <-
-    if dependenciesSucceeded
-      then reuseResolve `orFromCache` reuseFromCache context (resolveCacheKey context unit inputs) stampPath reuseResolve
-      else pure Nothing
+  reused <- case unchanged of
+    recorded : _ -> do
+      exports <- unsafeInterleaveIO (readResolveExports storePath resolvePackage (map resolvePath sources))
+      pure (Just (exports, recordedScopes recorded))
+    []
+      | dependenciesSucceeded -> reuseResolve `orFromCache` reuseFromCache context (resolveCacheKey context unit inputs) stampPath reuseResolve
+      | otherwise -> pure Nothing
   (result, typeInput) <- case reused of
     Just (unitExports, scopeHashes) -> do
       verbose ("Reuse resolve context: " <> T.unpack (unitLabel unit))
@@ -426,11 +439,14 @@ runResolveUnit context runtimes runtime = do
       -- artifacts. Each splice can start a build of a splice package and
       -- an engine, and a reused unit does not use their results. The
       -- trees of a large package also do not fit in a small heap.
+      when (null unchanged) $
+        void (evaluate (codeDigestWith recordedFileInputs))
       pure
         ( ResolveUnitResult
             { resolveUnitExports = unitExports,
               resolveUnitScopeHashes = ownModules resolvePackage scopeHashes,
               resolveUnitCodeDigest = codeDigestWith recordedFileInputs,
+              resolveUnitSame = not (null unchanged) || sameScopes scopeHashes,
               resolveUnitSpliceInputs = spliceInputsWith recordedFileInputs,
               resolveUnitParseDiagnostics = [],
               resolveUnitErrors = [],
@@ -481,11 +497,13 @@ runResolveUnit context runtimes runtime = do
       -- trees complete before the type input goes to the type-check task.
       forM_ (either (const []) (\resolved -> resolvedModules resolved <> resolvedBoots resolved) outcome) $ \resolved ->
         evaluate (rnf (resolvedModuleSyntax resolved))
+      codeDigest <- evaluate (codeDigestWith fileInputs)
       pure
         ( ResolveUnitResult
             { resolveUnitExports = unitExports,
               resolveUnitScopeHashes = ownModules resolvePackage scopeHashes,
-              resolveUnitCodeDigest = codeDigestWith fileInputs,
+              resolveUnitCodeDigest = codeDigest,
+              resolveUnitSame = success && sameScopes scopeHashes,
               resolveUnitSpliceInputs = spliceInputsWith fileInputs,
               resolveUnitParseDiagnostics = parseDiagnostics,
               resolveUnitErrors = errors,
@@ -1165,18 +1183,50 @@ reuseResolveUnit roots storePath stampPath inputs resolvePackage artifactPaths =
           -- inputs of the stamp name the compiler. Thus the files are
           -- artifacts of this compiler, and the decode does not fail. It is
           -- lazy, because only a unit that compiles uses the exports.
-          contents <- forM artifactPaths $ \path -> (,) path <$> BS.readFile (storePath </> path)
-          let artifacts =
-                [ either (\problem -> error ("Invalid resolve artifact " <> path <> ": " <> problem)) id (decodeResolveArtifact bytes)
-                | (path, bytes) <- contents
-                ]
-          pure
-            ( Just
-                ( moduleExportsFromList [(ModuleKey resolvePackage (resolveArtifactModuleName artifact), resolveArtifactExports artifact) | artifact <- artifacts],
-                  resolveStampScopes recorded
-                )
-            )
+          exports <- readResolveExports storePath resolvePackage artifactPaths
+          pure (Just (exports, resolveStampScopes recorded))
     _ -> pure Nothing
+
+-- | The exports in the resolve artifacts at the paths. The decode is lazy.
+readResolveExports :: FilePath -> Package -> [FilePath] -> IO ModuleExports
+readResolveExports storePath package artifactPaths = do
+  contents <- forM artifactPaths $ \path -> (,) path <$> BS.readFile (storePath </> path)
+  let artifacts =
+        [ either (\problem -> error ("Invalid resolve artifact " <> path <> ": " <> problem)) id (decodeResolveArtifact bytes)
+        | (path, bytes) <- contents
+        ]
+  pure (moduleExportsFromList [(ModuleKey package (resolveArtifactModuleName artifact), resolveArtifactExports artifact) | artifact <- artifacts])
+
+-- | The type input of a unit without splices whose resolve artifacts are
+-- reused.
+unitTypeInput :: PackageTaskContext -> SourceUnit -> IO TypeInput
+unitTypeInput context unit = do
+  bootUnits <- takeUnitBootUnits package sources
+  pure (TypeInputDeferred bootUnits (bimap (map loadedModuleWarnings) id <$> takePackageModuleUnits package sources))
+  where
+    package = taskResolvePackage context
+    sources = sourceUnitSources unit
+
+-- | The digests of the modules that a unit imports from other packages.
+unitExternalDigests :: PackageTaskContext -> SourceUnit -> IO [(ModuleKey, TypedModuleDigests)]
+unitExternalDigests context unit = unitsExternalDigests context [unit]
+
+-- | The digests of the modules that some units import from other packages,
+-- each module one time.
+unitsExternalDigests :: PackageTaskContext -> [SourceUnit] -> IO [(ModuleKey, TypedModuleDigests)]
+unitsExternalDigests context units =
+  externalTypedDigests (taskModuleProvider context) (taskResolvePackage context) (map sourceName sources) (withWiredModules imports)
+  where
+    sources = concatMap sourceUnitSources units
+    imports = case units of
+      [_] -> concatMap sourceDependencies sources
+      _ -> Set.toAscList (Set.fromList (concatMap sourceDependencies sources))
+
+-- | The warnings and the SOURCE imports in the warning file of a unit.
+storedUnitWarnings :: PackageTaskContext -> SourceUnit -> IO ([Warning], [StoredSourceImport])
+storedUnitWarnings context unit = do
+  WarningFile warnings sourceImports <- readWarningFile (taskStorePath context </> unitWarningsPath unit)
+  pure (warnings, sourceImports)
 
 -- | The type-check task of a unit. The result is its desugar step. See
 -- 'runtimeDesugarInput'.
@@ -1186,12 +1236,81 @@ runTypeUnit context runtimes runtime = do
   -- The modules of the unit are this task's to check and then drop.
   typeInput <- atomically (takeTMVar (runtimeTypeInput runtime))
   step <- newIORef (pure (pure Nothing))
-  checkTypeUnit context runtimes runtime resolvedOutput (UnitCheckFirst step) typeInput
+  dependencyResults <- readDependencyResults runtimeTypeResult runtimes (sourceUnitDependencies unit)
+  dependencyResolveResults <- readDependencyResults runtimeResolveResult runtimes (sourceUnitDependencies unit)
+  let below = minimum (SameFacts : map typeUnitSame dependencyResults)
+      settled = all typeUnitSettled dependencyResults
+      -- The unit has no splice, thus it cannot name a private value. The
+      -- facts do not show a change of an optimizer interface. Such a change
+      -- can also come from an earlier build that failed. Thus a unit whose
+      -- objects used an interface compares its own stamps.
+      unchanged =
+        [ recorded
+        | recorded <- maybe [] pure (runtimeRecorded runtime),
+          recordedOwnSame recorded,
+          resolveUnitSame resolvedOutput,
+          all resolveUnitSame dependencyResolveResults,
+          below /= FactsDiffer,
+          not (recordedInterfaces recorded)
+        ]
+  case unchanged of
+    recorded : _ -> do
+      external <- unsafeInterleaveIO (unitExternalDigests context unit)
+      let visible =
+            visibleFact (packageIdText (packageId (taskResolvePackage context))) (unitLabel unit) (recordedOwnTypes recorded)
+              <> mconcat (map typeUnitVisible (topDependencyResults runtimes unit dependencyResults) <> map (typedDigestVisible . snd) external)
+      stamped <- stampedTypeResult context runtimes runtime resolvedOutput visible (if below == SameFacts then recordedTypes recorded else visibleDigests visible) (recordedWarnings recorded)
+      atomically (putTMVar (runtimeTypeResult runtime) stamped {typeUnitSame = below, typeUnitSettled = settled})
+    [] -> checkTypeUnit context runtimes runtime resolvedOutput (UnitCheckFirst step) typeInput
   -- A unit that reused its type artifacts did no type check.
   result <- atomically (tryReadTMVar (runtimeTypeResult runtime))
   when (maybe False (not . Set.null . typeUnitReused) result) $
     markStageReused (runtimeClock runtime) StageTypeCheck
   readIORef step
+  where
+    unit = runtimeUnit runtime
+
+-- | The results of the dependencies of a unit that are not below a different
+-- dependency. The second list has the results of all dependencies.
+topDependencyResults :: Map.Map UnitId UnitRuntime -> SourceUnit -> [TypeUnitResult] -> [TypeUnitResult]
+topDependencyResults runtimes unit results =
+  [result | (UnitId dependency, result) <- zip (sourceUnitDependencies unit) results, not (dependency `IntSet.member` belowDependencies)]
+  where
+    belowDependencies = IntSet.unions [sourceUnitBelow (runtimeUnit (lookupRuntime runtimes dependency)) | dependency <- sourceUnitDependencies unit]
+
+-- | The type result of a unit that the stamp of the package shows to be
+-- unchanged. The arguments after the result of the resolver are the table of
+-- the visible facts, the digests of that table, and whether the warning file
+-- of the unit has an entry.
+--
+-- The unit reads its artifacts only when a unit above needs its facts.
+stampedTypeResult :: PackageTaskContext -> Map.Map UnitId UnitRuntime -> UnitRuntime -> ResolveUnitResult -> VisibleFacts -> TypeDigests -> Bool -> IO TypeUnitResult
+stampedTypeResult context runtimes runtime resolved visible digests hasWarnings = do
+  once <- newMemo
+  let unit = runtimeUnit runtime
+      -- The type-check task of the unit, with its own variable for the
+      -- result.
+      facts = do
+        output <- newEmptyTMVarIO
+        typeInput <- unitTypeInput context unit
+        checkTypeUnit context runtimes runtime {runtimeTypeResult = output} resolved UnitCheckUnchanged typeInput
+        atomically (readTMVar output) >>= typeUnitFacts
+  (warnings, sourceImports) <- if hasWarnings then storedUnitWarnings context unit else pure ([], [])
+  pure
+    TypeUnitResult
+      { typeUnitVisible = visible,
+        typeUnitDigests = digests,
+        typeUnitFacts = once () facts,
+        typeUnitDiagnostics = [],
+        typeUnitWarnings = warnings,
+        typeUnitSourceImports = sourceImports,
+        typeUnitWritten = Set.empty,
+        typeUnitReused = Set.fromList (map sourceName (sourceUnitSources unit)),
+        typeUnitSuccess = True,
+        typeUnitSettled = True,
+        typeUnitSame = SameFacts,
+        typeUnitFromStamp = True
+      }
 
 -- | The type-check task of a unit with its type input. A deferred input
 -- first tries to reuse the type artifacts. If it cannot, the task runs the
@@ -1210,12 +1329,13 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
       hasSplice = any (isJust . sourceModuleSpliceRequest) sources
       imports = concatMap sourceDependencies sources
       dependencies = withWiredModules imports
-  visibleModules <- findImportedModules provider resolvePackage unitNames imports
+  -- An unchanged unit needs the modules only to check a boot file.
+  visibleModules <- unlessUnchanged (findImportedModules provider resolvePackage unitNames imports)
   -- The stamp check needs only the digests of the imported modules. The
   -- task reads their facts only when it checks the unit, and the facts of
   -- a reused unit are read only when a unit above needs them. Thus a
   -- build with no change reads no facts.
-  externalDigests <- externalTypedDigests provider resolvePackage unitNames dependencies
+  externalDigests <- unlessUnchanged (unitExternalDigests context unit)
   -- The result of a splice can name a module that the unit does not
   -- import, with its package. The check needs the facts of that module.
   --
@@ -1246,12 +1366,16 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
       -- of the scopes cover the names that each import gives.
       -- A dependency that is below a different dependency adds no entries.
       visibleBelow = mconcat (map typeUnitVisible topResults <> map (typedDigestVisible . snd) externalDigests)
-      topResults = [result | (UnitId dependency, result) <- zip (sourceUnitDependencies unit) dependencyResults, not (dependency `IntSet.member` belowDependencies)]
-      belowDependencies = IntSet.unions [sourceUnitBelow (runtimeUnit (lookupRuntime runtimes dependency)) | dependency <- sourceUnitDependencies unit]
+      topResults = topDependencyResults runtimes unit dependencyResults
       visibleTypes = visibleDigests visibleBelow
       -- The result of a splice can name a private value of a module below, so
       -- a unit with a splice needs all facts.
       factInputs = [("facts", (if hasSplice then typeDigestFull else typeDigestPublic) visibleTypes)]
+      -- The comparison is for the table and not only for the facts of the
+      -- unit: a new import of the unit adds entries for the units above.
+      sameWith own = case runtimeRecorded runtime of
+        Just recorded -> sameFacts (visibleDigests (visibleWith own)) (recordedTypes recorded)
+        Nothing -> FactsDiffer
       visibleWith own = visibleFact (packageIdText (packageId resolvePackage)) (unitLabel unit) own <> visibleBelow
       inputs =
         sortOn fst $
@@ -1310,10 +1434,12 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
       isFirst = case check of
         UnitCheckFirst _ -> True
         UnitCheckAgain _ _ -> False
+        UnitCheckUnchanged -> False
   reused <-
-    if isFirst && resolveSuccess && dependencySuccess
-      then reuseInPlace `orFromCache` restoreFromCache
-      else pure Nothing
+    if
+      | UnitCheckUnchanged <- check -> fmap (,False) <$> readStamp stampPath
+      | isFirst && resolveSuccess && dependencySuccess -> reuseInPlace `orFromCache` restoreFromCache
+      | otherwise -> pure Nothing
   let -- The facts of what the unit imports, read now. With the stamp of a
       -- reused unit, the result is the facts of the unit, for a unit
       -- above that checks its modules. Without a stamp, the task checks
@@ -1471,7 +1597,9 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                     typeUnitWritten = Set.empty,
                     typeUnitReused = Set.empty,
                     typeUnitSuccess = False,
-                    typeUnitSettled = False
+                    typeUnitSettled = False,
+                    typeUnitSame = FactsDiffer,
+                    typeUnitFromStamp = False
                   }
             pure Nothing
             | otherwise -> do
@@ -1656,7 +1784,9 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                     typeUnitWritten = unitSet,
                     typeUnitReused = Set.empty,
                     typeUnitSuccess = success,
-                    typeUnitSettled = False
+                    typeUnitSettled = False,
+                    typeUnitSame = if success then sameWith ownDigests else FactsDiffer,
+                    typeUnitFromStamp = False
                   }
             when (compileNoCode config) $
               forM_ unitStamp $
@@ -1668,6 +1798,8 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                 atomically (putTMVar (runtimeTypeResult runtime) typeResult)
                 writeIORef step (pure desugarUnit)
               UnitCheckAgain _ step -> writeIORef step desugarUnit
+              -- The unit has its objects.
+              UnitCheckUnchanged -> pure ()
             pure Nothing
   case reused of
     -- A unit only reaches the checker with a resolved tree and with the
@@ -1717,12 +1849,19 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
               typeUnitWritten = if restored then Set.fromList unitNames else Set.empty,
               typeUnitReused = if restored then Set.empty else Set.fromList unitNames,
               typeUnitSuccess = True,
-              typeUnitSettled = settledBelow
+              typeUnitSettled = settledBelow,
+              typeUnitSame = sameWith (unitStampTypes recorded),
+              typeUnitFromStamp = False
             }
       case check of
         UnitCheckFirst step -> writeIORef step (if checksLater recorded then laterStep else pure (pure Nothing))
         UnitCheckAgain _ _ -> pure ()
+        UnitCheckUnchanged -> pure ()
   where
+    unlessUnchanged :: IO value -> IO value
+    unlessUnchanged = case check of
+      UnitCheckUnchanged -> unsafeInterleaveIO
+      _ -> id
     config = taskModuleCompileConfig context
     unit = runtimeUnit runtime
 

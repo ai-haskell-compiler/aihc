@@ -899,6 +899,12 @@ targetCCompiler target level = do
   sysrootIncludes <- wasmSysrootIncludeArguments target
   pure (compiler, targetArguments <> handwrittenCArguments level <> sysrootIncludes)
 
+-- | Whether the text has the option @-pgmF@. The search looks for the last
+-- letter, which is rare in a source. Thus the fast byte search of the C
+-- library passes most of the text.
+mentionsSourceFilter :: BS.ByteString -> Bool
+mentionsSourceFilter bytes = any (\end -> BS8.pack "-pgm" `BS.isSuffixOf` BS.take end bytes) (BS8.elemIndices 'F' bytes)
+
 -- | Turn the sources a preprocessor owns into Haskell modules, and return
 -- the source list with those files pointing at the generated modules.
 --
@@ -1054,7 +1060,7 @@ preprocessPackage config versions root storePath siblings configureScript toolDi
       | otherwise = do
           bytes <- BS.readFile input
           -- Most modules do not have the option, and the test is fast.
-          if not (BS8.pack "-pgmF" `BS.isInfixOf` bytes)
+          if not (mentionsSourceFilter bytes)
             then pure (file, Nothing)
             else case sourceFilter (TE.decodeUtf8With lenientDecode bytes) of
               Nothing -> pure (file, Nothing)
