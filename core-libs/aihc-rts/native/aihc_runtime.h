@@ -851,10 +851,12 @@ struct AihcMachine {
   /* The bytes that the gen2 cycle marked, and the mark work that the
      promotions since the last slice ask for. The marker changes the count for
      each object while the other capabilities read the fields above. Thus
-     these two fields are on a different cache line. */
-  uint8_t mark_line[64];
+     these two fields share no cache line with another field or with the
+     object behind the machine record. */
+  uint8_t mark_line_start[56];
   uint64_t gen2_marked_bytes;
   uint64_t mark_debt;
+  uint8_t mark_line_end[56];
 };
 
 /* Compiled code calls the write barrier before a pointer store outside the
