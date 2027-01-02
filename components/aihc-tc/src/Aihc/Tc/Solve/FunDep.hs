@@ -38,9 +38,9 @@ import Aihc.Tc.Kind (kindMentionsMeta)
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad (TcM, freshMetaTvOfKind, getClassInstances, getKinds, getTcState, lookupClass, lookupReachesFunDep, putTcState, recordReachesFunDep, useFunDepFuel)
 import Aihc.Tc.Solve.Congruence (applyGivenSubst, superClassFuel)
+import Aihc.Tc.Solve.Congruence.SuperClass (classSubstitution)
 import Aihc.Tc.Solve.Equality (givenRewrites, rewriteByGivens)
 import Aihc.Tc.Solve.Family (isTypeFamilyApplication, reducePredFamilies, reduceTypeFamilies)
-import Aihc.Tc.Solve.KindMatch (matchInstanceKinds)
 import Aihc.Tc.Types
 import Aihc.Tc.Unify (unifyTypes)
 import Aihc.Tc.Zonk (zonkPred, zonkType)
@@ -48,7 +48,7 @@ import Control.Monad (filterM, foldM, forM, forM_, unless, void, when, zipWithM_
 import Data.Function (on)
 import Data.List (nubBy)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (catMaybes, fromMaybe, mapMaybe)
+import Data.Maybe (catMaybes, mapMaybe)
 import Data.Set qualified as Set
 
 -- | Improve one wanted class predicate against the givens only. The result
@@ -317,13 +317,7 @@ superClassesOf predicate =
         Nothing -> pure []
         Just info -> do
           kinds <- getKinds
-          -- The superclass types can mention the kind variables of the
-          -- class, as @Forall (ComposeC \@k2 \@k1 p f)@ does. Match the
-          -- kinds of the arguments to substitute them too.
-          let visibleSubstitution =
-                Map.fromList
-                  [(tvUnique tyVar, argument) | (tyVar, argument) <- zip (ciTyVars info) arguments]
-          substitution <- fromMaybe visibleSubstitution <$> matchInstanceKinds (ciTyVars info) visibleSubstitution
+          substitution <- classSubstitution info arguments
           pure (mapMaybe (constraintTypeToPred kinds . applySubst substitution) (ciSuperClassTypes info))
     _ -> pure []
 
