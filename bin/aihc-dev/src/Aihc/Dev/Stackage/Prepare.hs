@@ -115,6 +115,9 @@ data PrepareOptions = PrepareOptions
     -- | Expand the splices with @aihc flatten@. With 'False', the corpus also
     -- does not use the flat text of an earlier preparation.
     prepareFlatten :: !Bool,
+    -- | The directory of a different corpus. The modules of this corpus also
+    -- export the hidden names of the flat text of that corpus.
+    prepareHiddenNames :: !(Maybe FilePath),
     -- | The most time to flatten one package, in seconds.
     prepareFlattenSeconds :: !Int,
     -- | The number of packages to flatten at once.
@@ -274,7 +277,8 @@ prepareCorpus options paths snapshot = do
       -- package and module that has them. See 'applyHiddenNames'.
       readHidden = do
         used <- Map.fromList <$> inParallel (2 * capabilities) planned (\package -> (,) (plannedPackageName package) <$> hiddenNamesIn (plannedPackageName package))
-        owned <- evaluate (Map.fromListWith (Map.unionWith Set.union) [(hiddenPackage name, Map.singleton (globalNameModule (hiddenGlobal name)) (Set.fromList [global | HiddenByModule global <- [name]])) | names <- Map.elems used, name <- Set.toList names])
+        other <- maybe (pure Set.empty) (hiddenNamesOf . stateFlat . statePaths) (prepareHiddenNames options)
+        owned <- evaluate (Map.fromListWith (Map.unionWith Set.union) [(hiddenPackage name, Map.singleton (globalNameModule (hiddenGlobal name)) (Set.fromList [global | HiddenByModule global <- [name]])) | names <- other : Map.elems used, name <- Set.toList names])
         pure (used, owned)
       hiddenNamesIn name =
         case Map.lookup name sources of
@@ -702,7 +706,8 @@ hiddenGlobal hidden =
 -- The result of a splice can use a name that its module does not export,
 -- and a source text can do that only through an export. Thus the module
 -- exports its hidden names. A module with no export list exports all its
--- names.
+-- names. A release can have a name in a different module than the corpus
+-- of 'prepareHiddenNames'. Thus a module exports only the names in its text.
 --
 -- A new export can make a name ambiguous. Thus an import with no list of
 -- names hides the new exports, when the module that imports has the same
@@ -721,7 +726,7 @@ applyHiddenNames extensions here below modu text
     exportEdit =
       [ (sourceSpanEndOffset (Token.lexTokenSpan open), T.concat (map ((<> ", ") . exportItem) names))
       | Just name <- [Syntax.moduleName modu],
-        names@(_ : _) <- [Set.toAscList (Map.findWithDefault Set.empty name here)],
+        names@(_ : _) <- [filter ((`T.isInfixOf` text) . globalNameText) (Set.toAscList (Map.findWithDefault Set.empty name here))],
         _ : header <- [dropWhile ((/= Token.TkKeywordModule) . Token.lexTokenKind) (Token.lexModuleTokensWithExtensions extensions text)],
         open : _ <- [dropWhile ((`notElem` [Token.TkSpecialLParen, Token.TkKeywordWhere]) . Token.lexTokenKind) header],
         Token.lexTokenKind open == Token.TkSpecialLParen

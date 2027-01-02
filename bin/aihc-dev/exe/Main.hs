@@ -175,6 +175,7 @@ stackageParser =
         <*> option auto (long "unit-timeout" <> metavar "SECONDS" <> value 60 <> showDefault <> help "Stop a module group after SECONDS, and store it as a failure")
         <*> switch (long "retry-failures" <> help "Try the stored failures again: the failures of the phase, or the modules and the packages that 'prepare' could not make")
         <*> preparing True (not <$> switch (long "no-flatten" <> help "Do not expand splices, and do not use the splices that an earlier preparation expanded"))
+        <*> preparing Nothing (optional (strOption (long "hidden-names" <> metavar "DIR" <> help "Export also the hidden names that the flat modules of the corpus in DIR use")))
         <*> preparing 1800 (option auto (long "flatten-timeout" <> metavar "SECONDS" <> value 1800 <> showDefault <> help "The most time to flatten one package"))
         <*> preparing Nothing (optional (option auto (long "flatten-jobs" <> metavar "N" <> help "The number of packages to flatten at once. Each one can use 8 GB of memory (default: one half of the cores)")))
         <*> many (T.pack <$> strOption (long "package" <> metavar "NAME" <> help "Use only the package NAME and the packages below it. Use the option again to add a package"))

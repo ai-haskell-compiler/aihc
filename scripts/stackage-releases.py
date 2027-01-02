@@ -9,6 +9,7 @@ front end. docs/stackage-benchmark.md gives the details.
 """
 
 import argparse
+import hashlib
 import os
 import shutil
 import subprocess
@@ -40,6 +41,9 @@ DEFAULT_PACKAGES = ["aeson", "lens", "servant-server", "conduit", "mtl", "megapa
 
 # The columns of the costs in the events file.
 COSTS = ["parse", "read source", "parse imports", "resolve", "prepare package", "read interfaces", "write interfaces", "typecheck", "read interfaces", "write interfaces"]
+# The checkout writes the costs of the later phases after these columns. The
+# releases do not have them.
+LATER_COSTS = 6
 PARSE, RESOLVE, TYPECHECK, TYPECHECK_READ, TYPECHECK_WRITE = 0, 3, 7, 8, 9
 
 
@@ -114,9 +118,13 @@ def make_core(release, prepare, corpus):
     # The packages of the corpus are for AMD64 Linux, on each host.
     root = WORK / release / "core-linux-amd64"
     directory = root / corpus.name
+    stamp = WORK / release / "core.stamp"
+    # The corpus gives the hidden names that the core libraries must export.
+    digest = hashlib.sha256((corpus / "corpus.tsv").read_bytes()).hexdigest()
     # A release does not change, but the checkout can change.
-    if release != CHECKOUT and (directory / "corpus.tsv").exists():
+    if release != CHECKOUT and (directory / "corpus.tsv").exists() and stamp.exists() and stamp.read_text() == digest:
         return directory
+    stamp.unlink(missing_ok=True)
     print(f"Prepare the core libraries of {release}", flush=True)
     directory.mkdir(parents=True, exist_ok=True)
     shutil.copy(corpus / "global-hints.yaml", directory)
@@ -135,7 +143,8 @@ def make_core(release, prepare, corpus):
         kept.append(line)
     (directory / "snapshot.yaml").write_text("".join(kept), encoding="utf-8")
     source = source_of(release)
-    run(prepare, "stackage", "prepare", "--no-flatten", "--target", "linux-amd64", "--snapshot", corpus.name, "--state", root, cwd=source, env={"AIHC_CORE_LIBS_ROOT": str(source)}, log=WORK / release / "core.log")
+    run(prepare, "stackage", "prepare", "--no-flatten", "--hidden-names", corpus, "--target", "linux-amd64", "--snapshot", corpus.name, "--state", root, cwd=source, env={"AIHC_CORE_LIBS_ROOT": str(source)}, log=WORK / release / "core.log")
+    stamp.write_text(digest)
     return directory
 
 
@@ -172,7 +181,7 @@ def read_events(path):
                 done = {key: value for key, value in done.items() if key[0] != fields[0]}
             elif kind == "done":
                 package, unit, modules, size, tokens, *costs = fields
-                if len(costs) != len(COSTS):
+                if len(costs) not in (len(COSTS), len(COSTS) + LATER_COSTS):
                     sys.exit(f"{path} has a different format. Change COSTS of {Path(__file__).name}.")
                 done[package, unit] = (int(modules), int(size), int(tokens), [int(cost) for cost in costs])
             elif kind == "failed":

@@ -132,8 +132,14 @@ stackageTests =
             change source = applyHiddenNames [] hidden hidden (snd (parseModule defaultConfig {parserExtensions = [PackageImports]} source)) source
         assertEqual
           "the module of the names"
-          "module M ((+++), data Hidden, type Kind, hash#, T (..)) where\ndata T = Shown\ndata H = Hidden\n(+++) = ()\n"
-          (change "module M (T (..)) where\ndata T = Shown\ndata H = Hidden\n(+++) = ()\n")
+          "module M ((+++), data Hidden, type Kind, hash#, T (..)) where\ndata T = Shown\ndata H = Hidden\ntype Kind = ()\n(+++) = hash# ()\n"
+          (change "module M (T (..)) where\ndata T = Shown\ndata H = Hidden\ntype Kind = ()\n(+++) = hash# ()\n")
+        -- Defect: an old release has the names in a different module, and its
+        -- module M does not compile with the new exports.
+        assertEqual
+          "a module that does not have the names"
+          "module M (module L) where\nimport L\n"
+          (change "module M (module L) where\nimport L\n")
         assertEqual
           "the module that imports"
           "module N where\nimport M hiding (data Hidden)\nimport qualified M as Q\nimport \"q\" M\nimport M (T)\ndata N = Hidden\n"
@@ -154,7 +160,7 @@ stackageTests =
       -- the text of a preparation that stopped.
       testCase "a measured run needs a complete corpus that no other command uses" . withSystemTempDirectory "stackage" $ \state -> do
         let paths = statePaths (state </> "lts-1.0")
-            options = StackageOptions {stackageAction = StackageMeasure PhaseParse, stackageSnapshot = "lts-1.0", stackageState = state, stackageTimeout = 1, stackageUnitTimeout = 1, stackageRetryFailures = False, stackageFlatten = False, stackageFlattenTimeout = 1, stackageFlattenJobs = Nothing, stackagePackages = [], stackageSlowest = 0, stackageTarget = Nothing}
+            options = StackageOptions {stackageAction = StackageMeasure PhaseParse, stackageSnapshot = "lts-1.0", stackageState = state, stackageTimeout = 1, stackageUnitTimeout = 1, stackageRetryFailures = False, stackageFlatten = False, stackageHiddenNames = Nothing, stackageFlattenTimeout = 1, stackageFlattenJobs = Nothing, stackagePackages = [], stackageSlowest = 0, stackageTarget = Nothing}
             stops message = do
               result <- try (runStackage options)
               let text = either ioeGetErrorString (const "no error") result
@@ -170,7 +176,7 @@ stackageTests =
       -- changed, or uses flat text with --no-flatten.
       testCase "the corpus uses only the flat text of the same patches" . withSystemTempDirectory "stackage" $ \state -> do
         let paths = statePaths state
-            options flatten = PrepareOptions {prepareTarget = LinuxAmd64 Amd64Modern, prepareFlatten = flatten, prepareFlattenSeconds = 1, prepareFlattenJobs = 1, prepareRetry = False}
+            options flatten = PrepareOptions {prepareTarget = LinuxAmd64 Amd64Modern, prepareFlatten = flatten, prepareHiddenNames = Nothing, prepareFlattenSeconds = 1, prepareFlattenJobs = 1, prepareRetry = False}
         createDirectoryIfMissing True (stateFlat paths </> "a-1")
         writeText (stateFlat paths </> "a-1" </> ".aihc-patches") "patches 12\n"
         found <- sequence [hasFlatText (options flatten) paths "a-1" patches | (flatten, patches) <- [(True, Just "12"), (True, Just "34"), (True, Nothing), (False, Just "12")]]
@@ -179,7 +185,7 @@ stackageTests =
       -- although the new compiler can flatten it.
       testCase "a failure counts only for the same compiler and the same patches" . withSystemTempDirectory "stackage" $ \state -> do
         let paths = statePaths state
-            options retry = PrepareOptions {prepareTarget = LinuxAmd64 Amd64Modern, prepareFlatten = True, prepareFlattenSeconds = 1, prepareFlattenJobs = 1, prepareRetry = retry}
+            options retry = PrepareOptions {prepareTarget = LinuxAmd64 Amd64Modern, prepareFlatten = True, prepareHiddenNames = Nothing, prepareFlattenSeconds = 1, prepareFlattenJobs = 1, prepareRetry = retry}
         createDirectoryIfMissing True (takeDirectory (flattenFailedPath paths "a-1"))
         writeText (flattenFailedPath paths "a-1") ("failed\n" <> failureRecord "old" (Just "12"))
         -- A record of a version that did not store the compiler.
