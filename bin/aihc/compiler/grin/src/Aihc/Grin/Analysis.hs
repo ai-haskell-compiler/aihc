@@ -1,6 +1,8 @@
 -- | Shared structural analyses over strict GRIN.
 module Aihc.Grin.Analysis
-  ( freeExprVars,
+  ( divergingFunctions,
+    doesNotReturn,
+    freeExprVars,
     freeNodeVars,
     freeValueVars,
     holdsPointer,
@@ -270,3 +272,26 @@ foldFunctionVars range0 function0 =
         GrinThrow exception -> value range exception
         GrinCatch _ action handler state -> values (value (value range action) handler) state
         GrinForeignCallExpr _ arguments -> values range arguments
+
+-- | The functions that never return: each path throws, exits, fails to
+-- match, or calls such a function. The set has functions that are known to
+-- never return.
+divergingFunctions :: Set FunctionName -> [GrinFunction] -> Set FunctionName
+divergingFunctions start functions = grow start
+  where
+    grow known =
+      let known' = Set.fromList [grinFunctionName function | function <- functions, doesNotReturn known (grinFunctionBody function)]
+       in if known' == known then known else grow (known' <> known)
+
+-- | Whether an expression never returns, given the functions that never
+-- return.
+doesNotReturn :: Set FunctionName -> GrinExpr -> Bool
+doesNotReturn diverging expression =
+  case expression of
+    GrinThrow {} -> True
+    GrinExit {} -> True
+    GrinCall _ name _ -> Set.member name diverging
+    GrinBind _ value body -> doesNotReturn diverging value || doesNotReturn diverging body
+    GrinStoreRec _ body -> doesNotReturn diverging body
+    GrinCase _ _ alternatives -> all (doesNotReturn diverging . grinAltRhs) alternatives
+    _ -> False

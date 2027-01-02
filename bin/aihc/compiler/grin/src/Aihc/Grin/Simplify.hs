@@ -64,7 +64,7 @@ module Aihc.Grin.Simplify
 where
 
 import Aihc.Grin.Allocation (placeGrinAllocations)
-import Aihc.Grin.Analysis (freeExprVars, freeNodeVars, freeValueVars, functionVarUniqueRange, maximumFunctionVarUnique)
+import Aihc.Grin.Analysis (divergingFunctions, doesNotReturn, freeExprVars, freeNodeVars, freeValueVars, functionVarUniqueRange, maximumFunctionVarUnique)
 import Aihc.Grin.Gc (substituteExpr)
 import Aihc.Grin.Parallel (mapFunctions)
 import Aihc.Grin.Primitive (primitiveAllocates, primitiveInitializes)
@@ -125,10 +125,10 @@ simplifyGrinProgram program00 =
     program0 = evaluateLeaves leaves `seq` nullary `seq` mapFunctions (distributeKnownCases nullary . inlineLeafCalls leaves) program00
     leaves = leafFunctions diverging00 program00
     nullary = Set.fromList [grinConstructorName c | c <- grinConstructors program00, null (grinConstructorLayouts c)]
-    diverging00 = divergingFunctions Set.empty program00
+    diverging00 = divergingFunctions Set.empty (grinFunctions program00)
     -- A function that never returns does not return after the change. The
     -- workers return.
-    diverging = divergingFunctions diverging00 program0
+    diverging = divergingFunctions diverging00 (grinFunctions program0)
     workers = boxWorkers diverging program0
     -- The new workers join the program. A worker that no call names goes
     -- in the sweep that follows.
@@ -552,29 +552,6 @@ unboxTails constructor firstUnique = fst . go firstUnique
           let result = GrinVar "diverged" next liftedGrinRep
            in (GrinBind [result] expression (GrinFetch (GrinConstructor constructor 0) (GrinVarValue result)), next + 1)
         _ -> (expression, next)
-
--- | The functions that never return: each path throws, exits, fails to
--- match, or calls such a function. The set has functions that are known to
--- never return.
-divergingFunctions :: Set FunctionName -> GrinProgram -> Set FunctionName
-divergingFunctions start program = grow start
-  where
-    grow known =
-      let known' = Set.fromList [grinFunctionName function | function <- grinFunctions program, doesNotReturn known (grinFunctionBody function)]
-       in if known' == known then known else grow (known' <> known)
-
--- | Whether an expression never returns, given the functions that never
--- return.
-doesNotReturn :: Set FunctionName -> GrinExpr -> Bool
-doesNotReturn diverging expression =
-  case expression of
-    GrinThrow {} -> True
-    GrinExit {} -> True
-    GrinCall _ name _ -> Set.member name diverging
-    GrinBind _ value body -> doesNotReturn diverging value || doesNotReturn diverging body
-    GrinStoreRec _ body -> doesNotReturn diverging body
-    GrinCase _ _ alternatives -> all (doesNotReturn diverging . grinAltRhs) alternatives
-    _ -> False
 
 -- | Move a small call continuation into branches that return functions.
 -- The selected branch still runs before each primitive operation in the continuation.
