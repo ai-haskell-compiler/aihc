@@ -499,6 +499,13 @@ library
     Aihc.Wasm.Engine
     Aihc.Wasm.Engine.Protocol
     Aihc.Wasm.Lir
+    Aihc.Wasm.Lir.Function
+    Aihc.Wasm.Lir.Helper
+    Aihc.Wasm.Lir.Instruction
+    Aihc.Wasm.Lir.Locals
+    Aihc.Wasm.Lir.Module
+    Aihc.Wasm.Lir.Monad
+    Aihc.Wasm.Lir.Type
 
   other-modules:
     Aihc.Cbor
