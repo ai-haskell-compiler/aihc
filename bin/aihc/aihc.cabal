@@ -823,8 +823,14 @@ library package-plan
     Aihc.PackagePlan.Toml
 
   other-modules:
+    Aihc.PackagePlan.Build
+    Aihc.PackagePlan.CoreLibs
+    Aihc.PackagePlan.Description
     Aihc.PackagePlan.EmbeddedCoreLibs
+    Aihc.PackagePlan.Input
+    Aihc.PackagePlan.Locked
     Aihc.PackagePlan.Patch
+    Aihc.PackagePlan.Release
     Aihc.PackagePlan.Solver.Check
     Aihc.PackagePlan.Solver.Description
     Aihc.PackagePlan.Solver.Explain
@@ -832,6 +838,7 @@ library package-plan
     Aihc.PackagePlan.Solver.Memo
     Aihc.PackagePlan.Solver.Term
     Aihc.PackagePlan.Solver.Types
+    Aihc.PackagePlan.Types
 
   hs-source-dirs: libs/package-plan/src
   build-depends:
