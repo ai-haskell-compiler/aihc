@@ -1,0 +1,159 @@
+widen-limit: 2
+program: |
+  constructor I# [IntRep]
+
+  constructor J [IntRep]
+
+  pub global entry = (F$entry)
+
+  $lazy -> BoxedRep Lifted =
+    store (CJ (1 :: IntRep))
+
+  $force (x :: BoxedRep Lifted) -> BoxedRep Lifted =
+    eval @(BoxedRep Lifted) (x :: BoxedRep Lifted)
+
+  $other (x :: BoxedRep Lifted) -> BoxedRep Lifted =
+    store (CI# (2 :: IntRep))
+
+  $delay1 (x :: BoxedRep Lifted) -> BoxedRep Lifted =
+    constant (x :: BoxedRep Lifted)
+
+  $delay2 (x :: BoxedRep Lifted) -> BoxedRep Lifted =
+    constant (x :: BoxedRep Lifted)
+
+  $delay3 (x :: BoxedRep Lifted) -> BoxedRep Lifted =
+    constant (x :: BoxedRep Lifted)
+
+  $callIt (f :: BoxedRep Lifted) (a :: BoxedRep Lifted) -> BoxedRep Lifted =
+    apply @(BoxedRep Lifted) (f :: BoxedRep Lifted) (a :: BoxedRep Lifted)
+
+  $sink (v :: BoxedRep Lifted) -> BoxedRep Lifted =
+    case (v :: BoxedRep Lifted) as s :: BoxedRep Lifted of
+      data I# (n :: IntRep) ->
+        constant (v :: BoxedRep Lifted)
+      data J (m :: IntRep) ->
+        constant (v :: BoxedRep Lifted)
+
+  $entry -> BoxedRep Lifted =
+    i1 :: BoxedRep Lifted <-
+      store (CI# (1 :: IntRep))
+    i2 :: BoxedRep Lifted <-
+      store (CI# (1 :: IntRep))
+    i3 :: BoxedRep Lifted <-
+      store (CI# (1 :: IntRep))
+    e1 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $force (i1 :: BoxedRep Lifted)
+    e2 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $force (i2 :: BoxedRep Lifted)
+    e3 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $force (i3 :: BoxedRep Lifted)
+    t :: BoxedRep Lifted <-
+      store (F$lazy)
+    f1 :: BoxedRep Lifted <-
+      store (P$force/1)
+    g1 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $delay1 (f1 :: BoxedRep Lifted)
+    h1 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $delay2 (g1 :: BoxedRep Lifted)
+    k1 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $delay3 (h1 :: BoxedRep Lifted)
+    f2 :: BoxedRep Lifted <-
+      store (P$other/1)
+    f3 :: BoxedRep Lifted <-
+      store (P$other/1)
+    r1 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $callIt (k1 :: BoxedRep Lifted) (t :: BoxedRep Lifted)
+    r2 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $callIt (f2 :: BoxedRep Lifted) (t :: BoxedRep Lifted)
+    r3 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $callIt (f3 :: BoxedRep Lifted) (t :: BoxedRep Lifted)
+    s1 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $sink (r1 :: BoxedRep Lifted)
+    s2 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $sink (r2 :: BoxedRep Lifted)
+    s3 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $sink (r3 :: BoxedRep Lifted)
+    constant (i1 :: BoxedRep Lifted)
+expected: |-
+  constructor I# [IntRep]
+
+  constructor J [IntRep]
+
+  pub global entry = (F$entry)
+
+  $lazy -> BoxedRep Lifted =
+    store (CJ (1 :: IntRep))
+
+  $force (x :: BoxedRep Lifted) -> BoxedRep Lifted =
+    eval @(BoxedRep Lifted) (x :: BoxedRep Lifted)
+
+  $other (x :: BoxedRep Lifted) -> BoxedRep Lifted =
+    store (CI# (2 :: IntRep))
+
+  $delay1 (x :: BoxedRep Lifted) -> BoxedRep Lifted =
+    constant (x :: BoxedRep Lifted)
+
+  $delay2 (x :: BoxedRep Lifted) -> BoxedRep Lifted =
+    constant (x :: BoxedRep Lifted)
+
+  $delay3 (x :: BoxedRep Lifted) -> BoxedRep Lifted =
+    constant (x :: BoxedRep Lifted)
+
+  $callIt (f :: BoxedRep Lifted) (a :: BoxedRep Lifted) -> BoxedRep Lifted =
+    apply @(BoxedRep Lifted) (f :: BoxedRep Lifted) (a :: BoxedRep Lifted)
+
+  $sink (v :: BoxedRep Lifted) -> BoxedRep Lifted =
+    case (v :: BoxedRep Lifted) as s :: BoxedRep Lifted of
+      data I# (n :: IntRep) ->
+        constant (v :: BoxedRep Lifted)
+      data J (m :: IntRep) ->
+        constant (v :: BoxedRep Lifted)
+
+  $entry -> BoxedRep Lifted =
+    i1 :: BoxedRep Lifted <-
+      store (CI# (1 :: IntRep))
+    i2 :: BoxedRep Lifted <-
+      store (CI# (1 :: IntRep))
+    i3 :: BoxedRep Lifted <-
+      store (CI# (1 :: IntRep))
+    e1 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $force (i1 :: BoxedRep Lifted)
+    e2 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $force (i2 :: BoxedRep Lifted)
+    e3 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $force (i3 :: BoxedRep Lifted)
+    t :: BoxedRep Lifted <-
+      store (F$lazy)
+    f1 :: BoxedRep Lifted <-
+      store (P$force/1)
+    g1 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $delay1 (f1 :: BoxedRep Lifted)
+    h1 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $delay2 (g1 :: BoxedRep Lifted)
+    k1 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $delay3 (h1 :: BoxedRep Lifted)
+    f2 :: BoxedRep Lifted <-
+      store (P$other/1)
+    f3 :: BoxedRep Lifted <-
+      store (P$other/1)
+    r1 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $callIt (k1 :: BoxedRep Lifted) (t :: BoxedRep Lifted)
+    r2 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $callIt (f2 :: BoxedRep Lifted) (t :: BoxedRep Lifted)
+    r3 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $callIt (f3 :: BoxedRep Lifted) (t :: BoxedRep Lifted)
+    s1 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $sink (r1 :: BoxedRep Lifted)
+    s2 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $sink (r2 :: BoxedRep Lifted)
+    s3 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $sink (r3 :: BoxedRep Lifted)
+    constant (i1 :: BoxedRep Lifted)
+rewrites:
+  dead-alternatives: 0
+  evals-of-values: 0
+  direct-calls: 0
+  single-entry-evals: 0
+  fetched-cases: 0
+status: pass
+reason: the parameter and the result of the function that evaluates are a part of the large node before its closure is, so a site of the large node gives it the thunk and gets its result, and the eval and the J alternative stay

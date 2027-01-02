@@ -1636,19 +1636,42 @@ raises the exceptions of `killThread#` and `aihcSetDeadlockException#`. Add
 a primitive with pointer arguments to this list when you make it. Without a
 model, its arguments escape, and that makes many sets unknown.
 
-The solver is sequential. A variable, a parameter, a result, and a field
+`Constraints` makes the constraint graph. A parameter, a result, and a field
 are each a set node. A copy is an edge. `eval`, `apply`, `case`, and `fetch`
-are triggers on the set node of their operand. The worklist gives each set
-node only its new locations (difference propagation). The solver merges
-cycles. A set node that gathers more than `widenLimit` locations (512)
-joins one large node, which has the union of all such sets. The locations of
-the large node do not escape. All operations of one kind on the large node
-share one trigger. The sets of such variables, copied along every edge, held
-the memory of a large whole program: a
-parser that passes closures through continuations ran the compiler out of
-memory at two gigabytes before the limit existed. The analysis refuses a
-program that has an explicit `update`, because an update can change a
-value node into an indirection.
+are triggers on the set node of their operand. A variable with one input has
+no set node of its own: it is the set node of its input.
+
+`Solver` finds the sets on all capabilities. The set nodes are in 16
+partitions, and the solver works in rounds. A round has three phases:
+
+1. Merge: each partition adds the locations of its messages to its sets.
+2. Spread: each partition gives the new locations of its sets to the
+   successors and to the triggers, as messages.
+3. Link: each partition adds its new edges. The new successor gets the full
+   set as a message.
+
+In a phase, a partition writes only its own data, and it reads only data that
+no partition writes in this phase. It reads the messages in the order of the
+partitions. Thus the result does not depend on the number of capabilities or
+on the time of each thread. The number of partitions is a constant for the same
+reason. Between the phases, one thread merges cycles and makes the set nodes and
+the locations that the triggers request.
+
+All data of the solver is in arrays of numbers. A message has the position of
+its locations and no copy of them. The collector does not read the arrays, and
+the threads share them without a promotion.
+
+A set node that gathers more than `widenLimit` locations (512) joins one
+large node, which has the union of all such sets. The locations of the large
+node do not escape. All operations of one kind on the large node share one
+trigger. An apply site of the large node does not see each location: it
+sees each node tag one time. The sets of such variables, copied along every
+edge, held the memory of a large whole program: a parser that passes closures
+through continuations ran the compiler out of memory at two gigabytes before
+the limit existed.
+
+The analysis refuses a program that has an explicit `update`, because an update
+can change a value node into an indirection.
 
 The rewrites are:
 
@@ -1682,7 +1705,7 @@ frame goes away completely. Thus the analysis runs at `-Os` as well as at
 simplification, the sweep, and the renumbering that lowering gives it.
 
 The report line gives the time of the analysis and of the rewrites, the
-number of solver iterations (set nodes that the worklist gave new
+number of solver iterations (the number of times that a set node had new
 locations), the numbers of variables, set nodes, locations, shared
 locations, single-entry thunks and widened set nodes, and the number of
 rewrites of each kind.

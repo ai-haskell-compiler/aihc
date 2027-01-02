@@ -1,0 +1,131 @@
+widen-limit: 2
+program: |
+  constructor I# [IntRep]
+
+  constructor J [IntRep]
+
+  pub global entry = (F$entry)
+
+  $second (x :: BoxedRep Lifted) (y :: BoxedRep Lifted) -> BoxedRep Lifted =
+    constant (y :: BoxedRep Lifted)
+
+  $other (x :: BoxedRep Lifted) (y :: BoxedRep Lifted) -> BoxedRep Lifted =
+    store (CI# (3 :: IntRep))
+
+  $callIt (f :: BoxedRep Lifted) (a :: BoxedRep Lifted) (b :: BoxedRep Lifted) -> BoxedRep Lifted =
+    p :: BoxedRep Lifted <-
+      apply @(BoxedRep Lifted) (f :: BoxedRep Lifted) (a :: BoxedRep Lifted)
+    apply @(BoxedRep Lifted) (p :: BoxedRep Lifted) (b :: BoxedRep Lifted)
+
+  $sink (v :: BoxedRep Lifted) -> BoxedRep Lifted =
+    case (v :: BoxedRep Lifted) as s :: BoxedRep Lifted of
+      data I# (n :: IntRep) ->
+        constant (v :: BoxedRep Lifted)
+      data J (m :: IntRep) ->
+        constant (v :: BoxedRep Lifted)
+
+  $entry -> BoxedRep Lifted =
+    i1 :: BoxedRep Lifted <-
+      store (CI# (1 :: IntRep))
+    i2 :: BoxedRep Lifted <-
+      store (CI# (1 :: IntRep))
+    i3 :: BoxedRep Lifted <-
+      store (CI# (1 :: IntRep))
+    j :: BoxedRep Lifted <-
+      store (CJ (2 :: IntRep))
+    d1 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $second (i1 :: BoxedRep Lifted) (i1 :: BoxedRep Lifted)
+    d2 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $second (i2 :: BoxedRep Lifted) (i2 :: BoxedRep Lifted)
+    d3 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $second (i3 :: BoxedRep Lifted) (i3 :: BoxedRep Lifted)
+    f1 :: BoxedRep Lifted <-
+      store (P$second/2)
+    f2 :: BoxedRep Lifted <-
+      store (P$other/2)
+    f3 :: BoxedRep Lifted <-
+      store (P$other/2)
+    r1 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $callIt (f1 :: BoxedRep Lifted) (i1 :: BoxedRep Lifted) (j :: BoxedRep Lifted)
+    r2 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $callIt (f2 :: BoxedRep Lifted) (i1 :: BoxedRep Lifted) (j :: BoxedRep Lifted)
+    r3 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $callIt (f3 :: BoxedRep Lifted) (i1 :: BoxedRep Lifted) (j :: BoxedRep Lifted)
+    s0 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $sink (i1 :: BoxedRep Lifted)
+    s1 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $sink (r1 :: BoxedRep Lifted)
+    s2 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $sink (r2 :: BoxedRep Lifted)
+    s3 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $sink (r3 :: BoxedRep Lifted)
+    constant (i1 :: BoxedRep Lifted)
+expected: |-
+  constructor I# [IntRep]
+
+  constructor J [IntRep]
+
+  pub global entry = (F$entry)
+
+  $second (x :: BoxedRep Lifted) (y :: BoxedRep Lifted) -> BoxedRep Lifted =
+    constant (y :: BoxedRep Lifted)
+
+  $other (x :: BoxedRep Lifted) (y :: BoxedRep Lifted) -> BoxedRep Lifted =
+    store (CI# (3 :: IntRep))
+
+  $callIt (f :: BoxedRep Lifted) (a :: BoxedRep Lifted) (b :: BoxedRep Lifted) -> BoxedRep Lifted =
+    p :: BoxedRep Lifted <-
+      apply @(BoxedRep Lifted) (f :: BoxedRep Lifted) (a :: BoxedRep Lifted)
+    apply @(BoxedRep Lifted) (p :: BoxedRep Lifted) (b :: BoxedRep Lifted)
+
+  $sink (v :: BoxedRep Lifted) -> BoxedRep Lifted =
+    case (v :: BoxedRep Lifted) as s :: BoxedRep Lifted of
+      data I# (n :: IntRep) ->
+        constant (v :: BoxedRep Lifted)
+      data J (m :: IntRep) ->
+        constant (v :: BoxedRep Lifted)
+
+  $entry -> BoxedRep Lifted =
+    i1 :: BoxedRep Lifted <-
+      store (CI# (1 :: IntRep))
+    i2 :: BoxedRep Lifted <-
+      store (CI# (1 :: IntRep))
+    i3 :: BoxedRep Lifted <-
+      store (CI# (1 :: IntRep))
+    j :: BoxedRep Lifted <-
+      store (CJ (2 :: IntRep))
+    d1 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $second (i1 :: BoxedRep Lifted) (i1 :: BoxedRep Lifted)
+    d2 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $second (i2 :: BoxedRep Lifted) (i2 :: BoxedRep Lifted)
+    d3 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $second (i3 :: BoxedRep Lifted) (i3 :: BoxedRep Lifted)
+    f1 :: BoxedRep Lifted <-
+      store (P$second/2)
+    f2 :: BoxedRep Lifted <-
+      store (P$other/2)
+    f3 :: BoxedRep Lifted <-
+      store (P$other/2)
+    r1 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $callIt (f1 :: BoxedRep Lifted) (i1 :: BoxedRep Lifted) (j :: BoxedRep Lifted)
+    r2 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $callIt (f2 :: BoxedRep Lifted) (i1 :: BoxedRep Lifted) (j :: BoxedRep Lifted)
+    r3 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $callIt (f3 :: BoxedRep Lifted) (i1 :: BoxedRep Lifted) (j :: BoxedRep Lifted)
+    s0 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $sink (i1 :: BoxedRep Lifted)
+    s1 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $sink (r1 :: BoxedRep Lifted)
+    s2 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $sink (r2 :: BoxedRep Lifted)
+    s3 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $sink (r3 :: BoxedRep Lifted)
+    constant (i1 :: BoxedRep Lifted)
+rewrites:
+  dead-alternatives: 0
+  evals-of-values: 0
+  direct-calls: 0
+  single-entry-evals: 0
+  fetched-cases: 0
+status: pass
+reason: the parameters and the result of the function are a part of the large node, and a site that gives one of the two argument groups makes a partial application of it, so the J alternative is not dead
