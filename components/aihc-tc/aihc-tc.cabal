@@ -144,6 +144,10 @@ library
     Aihc.Tc.Solve.Defaulting
     Aihc.Tc.Solve.Dict
     Aihc.Tc.Solve.Equality
+    Aihc.Tc.Solve.Equality.Given
+    Aihc.Tc.Solve.Equality.GivenRewrite
+    Aihc.Tc.Solve.Equality.Kind
+    Aihc.Tc.Solve.Equality.Simple
     Aihc.Tc.Solve.Family
     Aihc.Tc.Solve.FunDep
     Aihc.Tc.Solve.InertSet
