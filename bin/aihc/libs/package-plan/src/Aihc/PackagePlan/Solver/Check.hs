@@ -21,7 +21,7 @@ import Aihc.Hackage.Package
     unPackageName,
     withinRange,
   )
-import Aihc.PackagePlan.Solver.Description (candidateDependencies, usedSubLibraries)
+import Aihc.PackagePlan.Solver.Description (assignmentOf, configuredDependencies)
 import Aihc.PackagePlan.Solver.Explain (Dependent (..), UnsupportedDependency (..))
 import Aihc.PackagePlan.Solver.Flag (FlagSetup (..), completeFlags, constrainedFlags, flagSetup)
 import Aihc.PackagePlan.Solver.Memo (Memo (..), memoCandidatesOf, memoDescriptionOf)
@@ -33,7 +33,6 @@ import Aihc.PackagePlan.Solver.Types
     SolverConfig (..),
     SolverInputs (..),
     alias,
-    demandedSubLibraries,
     withUsedSubLibraries,
   )
 import Control.Monad (foldM)
@@ -101,7 +100,7 @@ unavailablePackages inputs config =
           dependent = DependentPackage name (candidateVersion candidate) flags
       pure
         [ (dependency, dependent, dependencyRange)
-        | (dependency, dependencyRange) <- Map.toAscList (candidateDependencies (configPlatform config) (configAliases config) (configUnbounded config) flags (demandedSubLibraries config name) root gpd)
+        | (dependency, dependencyRange) <- Map.toAscList (configuredDependencies config name flags gpd)
         ]
 
 -- | Check that an assignment, from a lock file say, still solves the
@@ -141,19 +140,9 @@ verifySolution inputs initial recorded = do
 
     assignmentFor subConfig name (candidate, flags) = do
       (revision, gpd) <- inputsDescription inputs candidate
-      let root = Map.lookup name (configRoots config)
-          decided = Map.union (constrainedFlags config name) (Map.fromList (targetFlagOverrides (snd (configPlatform config)) (packageNameOf gpd)))
+      let decided = Map.union (constrainedFlags config name) (Map.fromList (targetFlagOverrides (snd (configPlatform config)) (packageNameOf gpd)))
           full = mkFlagAssignment (Map.toAscList (Map.union decided (Map.fromList (unFlagAssignment flags))))
-      pure
-        Assignment
-          { assignmentVersion = candidateVersion candidate,
-            assignmentRevision = revision,
-            assignmentFlags = full,
-            assignmentSource = candidateSource candidate,
-            assignmentDependencies = candidateDependencies (configPlatform config) (configAliases config) (configUnbounded config) full (demandedSubLibraries subConfig name) root gpd,
-            assignmentUsedSubLibraries = usedSubLibraries (configPlatform config) (configAliases config) full (demandedSubLibraries subConfig name) root gpd,
-            assignmentSubLibraries = demandedSubLibraries subConfig name
-          }
+      pure (assignmentOf subConfig name candidate revision full gpd)
 
     checks solution =
       case catMaybes (rootChecks solution <> constraintChecks solution <> dependencyChecks solution <> reachabilityChecks solution) of

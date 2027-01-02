@@ -6,6 +6,8 @@ module Aihc.PackagePlan.Solver.Description
     unbuildableLibraries,
     candidateDependencies,
     usedSubLibraries,
+    configuredDependencies,
+    assignmentOf,
     BuildTool (..),
     BuildToolNeed (..),
     buildToolNeeds,
@@ -45,7 +47,7 @@ import Aihc.Hackage.Package
     simplifyVersionRange,
   )
 import Aihc.Hackage.Preprocessor (Preprocessor, preprocessorToolName)
-import Aihc.PackagePlan.Solver.Types (SolverConfig (..), Stanzas (..), demandedSubLibraries)
+import Aihc.PackagePlan.Solver.Types (Assignment (..), Candidate (..), SolverConfig (..), Stanzas (..), demandedSubLibraries)
 import Data.List (nub)
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict (Map)
@@ -229,6 +231,27 @@ candidateDependencies platform aliases unbounded flags demanded root gpd =
     -- the range. The bounds on ghc-prim follow the GHC releases, and aihc
     -- has one ghc-prim for each of them.
     ghcPrim = mkPackageName "ghc-prim"
+
+-- | 'candidateDependencies' for a package of a configuration.
+configuredDependencies :: SolverConfig -> PackageName -> FlagAssignment -> Package -> Map PackageName VersionRange
+configuredDependencies config name flags =
+  candidateDependencies (configPlatform config) (configAliases config) (configUnbounded config) flags (demandedSubLibraries config name) (Map.lookup name (configRoots config))
+
+-- | The assignment of a candidate at a revision, under one flag
+-- assignment.
+assignmentOf :: SolverConfig -> PackageName -> Candidate -> Int -> FlagAssignment -> Package -> Assignment
+assignmentOf config name candidate revision flags gpd =
+  Assignment
+    { assignmentVersion = candidateVersion candidate,
+      assignmentRevision = revision,
+      assignmentFlags = flags,
+      assignmentSource = candidateSource candidate,
+      assignmentDependencies = configuredDependencies config name flags gpd,
+      assignmentUsedSubLibraries = usedSubLibraries (configPlatform config) (configAliases config) flags demanded (Map.lookup name (configRoots config)) gpd,
+      assignmentSubLibraries = demanded
+    }
+  where
+    demanded = demandedSubLibraries config name
 
 -- | The sub-libraries of other packages that a candidate depends on under
 -- one flag assignment, after aliasing. For a root, these are also its own
