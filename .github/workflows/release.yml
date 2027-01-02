@@ -22,11 +22,9 @@ name: Release
 # default target of this executable is linux-amd64-portable. A check makes
 # sure that the executable has no instruction of a modern processor.
 #
-# No release of aihc runs on ARM64 Linux yet. Thus the linux-arm64-cross job
-# compiles a first linux-arm64 compiler on an AMD64 runner, at the same time
-# as stage 1. The linux-arm64 build then compiles stages 1 and 2 on an ARM64
-# runner. The first compiler is not in the comparison, because its C
-# libraries come from a cross build.
+# The linux-arm64 build and the macOS build do not use the stage 1 of
+# linux-amd64. Each one compiles stages 0, 1, and 2 on a runner of its target,
+# and starts with the released aihc for that target.
 #
 # The linux-amd64 build job also builds the web kit with its stage 2 executable.
 # The kit is aihc for the browser: see web-kit/README.md. A smoke test loads
@@ -218,57 +216,6 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
 
-  # The build job for linux-arm64 compiles stage 1 with this executable.
-  linux-arm64-cross:
-    name: Cross-compile the first aihc for linux-arm64
-    needs: version
-    runs-on: ubuntu-24.04
-    timeout-minutes: 360
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Setup Nix CI
-        uses: ./.github/actions/setup-nix-ci
-        with:
-          r2-account-id: ${{ vars.R2_ACCOUNT_ID }}
-          r2-access-key: ${{ vars.R2_ACCESS_KEY }}
-          r2-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          nix-cache-private-key: ${{ secrets.NIX_CACHE_PRIVATE_KEY }}
-
-      - name: Add swap
-        uses: ./.github/actions/add-swap
-
-      # Without AIHC, the app uses stage 0, which the released aihc builds.
-      # This aihc does not have the core-libs sources in it. It reads them
-      # from the checkout. In a cross build, the splices run in a sandbox
-      # that cannot follow the symbolic link to the sources.
-      - name: Compile the first aihc
-        run: |
-          nix run .#release-cross-compile-linux-arm64 -- \
-            --work-dir "$WORK_DIR" \
-            --output "$RUNNER_TEMP/stages/aihc-linux-arm64-cross" \
-            -O "$OPTIMIZATION"
-
-      # The name must not start with the prefix that the release job
-      # downloads, which is aihc-VERSION-.
-      - name: Upload the first aihc
-        uses: actions/upload-artifact@v7
-        with:
-          name: aihc-linux-arm64-cross
-          path: ${{ runner.temp }}/stages/aihc-linux-arm64-cross
-          retention-days: 7
-          if-no-files-found: error
-
-      - name: Upload the logs
-        if: failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: release-logs-linux-arm64-cross
-          path: ${{ env.WORK_DIR }}/logs
-          retention-days: 14
-          if-no-files-found: ignore
-
   tests:
     name: Tests with stage 1
     needs: stage1
@@ -282,7 +229,6 @@ jobs:
     needs:
       - version
       - stage1
-      - linux-arm64-cross
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 360
     strategy:
@@ -322,24 +268,6 @@ jobs:
           name: aihc-stage1
           path: ${{ runner.temp }}/stages
 
-      - name: Download the first aihc for linux-arm64
-        if: matrix.target == 'linux-arm64'
-        uses: actions/download-artifact@v8
-        with:
-          name: aihc-linux-arm64-cross
-          path: ${{ runner.temp }}/stages
-
-      - name: Compile the ARM64 stage 1
-        if: matrix.target == 'linux-arm64'
-        run: |
-          chmod +x "$RUNNER_TEMP/stages/aihc-linux-arm64-cross"
-          AIHC="$RUNNER_TEMP/stages/aihc-linux-arm64-cross" nix run .#release-compile-stage -- \
-            --work-dir "$WORK_DIR" \
-            --output "$RUNNER_TEMP/stages/aihc-stage1" \
-            --target "$TARGET" \
-            -O "$OPTIMIZATION" \
-            --embed-core-libs
-
       # A processor of the runner can run each level. Thus the linux-amd64
       # compiler makes the first portable compiler.
       - name: Compile the portable stage 1
@@ -356,7 +284,7 @@ jobs:
 
       # Without AIHC, the app uses stage 0, which the released aihc builds.
       - name: Compile stage 1
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' || matrix.target == 'linux-arm64'
         run: |
           nix run .#release-compile-stage -- \
             --work-dir "$WORK_DIR" \

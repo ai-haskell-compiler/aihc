@@ -28,7 +28,7 @@
   inherit (pkgs.stdenv.hostPlatform) system;
 
   # The systems that have a plan in the lock files and a release.
-  supported = builtins.elem system ["aarch64-darwin" "x86_64-linux"] && aihc != null;
+  supported = builtins.elem system ["aarch64-darwin" "aarch64-linux" "x86_64-linux"] && aihc != null;
 
   # The C libraries that the packages of the plans link: libffi for
   # the aihc tests, zlib for zlib, and curses for terminfo.

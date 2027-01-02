@@ -1,7 +1,7 @@
 # The precompiled aihc executable of a GitHub release.
 #
-# The release has executables for two systems only. For each other system,
-# the value is null.
+# The release has executables for the systems in `assets` only. For each
+# other system, the value is null.
 #
 # To use a new release, change `version` and each `hash`. The hashes come
 # from the SHA256SUMS file of the release. Convert each one with
@@ -10,15 +10,19 @@
 # The file aihc-VERSION-TARGET.gz of a release is the executable, compressed
 # with gzip. It is not a tar archive.
 pkgs: let
-  version = "1.4.1";
+  version = "1.5.0";
   assets = {
     aarch64-darwin = {
       target = "apple-arm64";
-      hash = "sha256-BpOwbDj/Z3uZnrOopvSlMiiysjdtKN7H3jT+QVmiiWQ=";
+      hash = "sha256-Tno2nlYbx1Ru4GKHh7ZaeHqpBVZD+PySmPSN4hceEZM=";
+    };
+    aarch64-linux = {
+      target = "linux-arm64";
+      hash = "sha256-vk3DDU+qfDcnEGe4g2uGjeJ3r7MuzOr74+qmQHM/N2A=";
     };
     x86_64-linux = {
       target = "linux-amd64";
-      hash = "sha256-qWwAgc+sAXe8QbXjF5/y6t9T9zbaa0bryX+ICZTfdi0=";
+      hash = "sha256-B2ZanoXLFyezDCnk0d5W4/lWZIdP3/NTIBk88opk7fk=";
     };
   };
   asset = assets.${pkgs.stdenv.hostPlatform.system} or null;
@@ -34,7 +38,7 @@ in
         url = "https://github.com/ai-haskell-compiler/aihc/releases/download/v${version}/${name}.gz";
         inherit (asset) hash;
       };
-      # The Linux executable is static, and the macOS executable links only
+      # The Linux executables are static, and the macOS executable links only
       # system libraries. Thus the executable needs no change.
       dontUnpack = true;
       dontConfigure = true;
