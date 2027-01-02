@@ -41,9 +41,9 @@ import Aihc.Fc.Size (exprSize, isLiftedType, isStrictBinder)
 import Aihc.Fc.StrictField (evaluateStrictFieldNames)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyDeclaration)
-import Aihc.Fc.Traverse (anySubexpression)
+import Aihc.Fc.Traverse (anySubexpression, foldMapSubcoercions)
 import Aihc.Fc.TypeOf (TypeEnv (..), exprType, extendBinder, reduceType, repOf, substTypes, viewForAll, viewFun)
-import Aihc.Fc.Views (castedSpine, collectSpine)
+import Aihc.Fc.Views (castedSpine, coercionVariables, collectSpine)
 import Aihc.Fc.Wired (runtimeRepConstructor, typeConstructor)
 import Aihc.Tc.Types (Unique (..))
 import Control.Monad (foldM, guard)
@@ -607,19 +607,10 @@ exprTypeVariables expr =
 coercionTypeVariables :: Coercion -> Set Name
 coercionTypeVariables coercion =
   case coercion of
-    CoVar _ -> Set.empty
     CoRefl ty -> typeVariables ty
-    CoSym inner -> coercionTypeVariables inner
-    CoTrans left right -> coercionTypeVariables left <> coercionTypeVariables right
-    CoApp left right -> coercionTypeVariables left <> coercionTypeVariables right
-    CoFun left right -> coercionTypeVariables left <> coercionTypeVariables right
-    CoForAll binder body -> typeVariables (binderType binder) <> coercionTypeVariables body
-    CoNth _ inner -> coercionTypeVariables inner
-    CoLeft inner -> coercionTypeVariables inner
-    CoRight inner -> coercionTypeVariables inner
-    CoKind inner -> coercionTypeVariables inner
-    CoTyConApp _ inners -> foldMap coercionTypeVariables inners
     CoAxiom _ types -> foldMap typeVariables types
+    CoForAll binder body -> typeVariables (binderType binder) <> coercionTypeVariables body
+    _ -> foldMapSubcoercions coercionTypeVariables coercion
 
 -- | The type variables of a type. A variable that a quantifier in the type
 -- binds is in the result too: the caller only selects the variables of
@@ -640,22 +631,8 @@ typeVariables ty =
 mentionsCoercionVariable :: Expr -> Bool
 mentionsCoercionVariable expr =
   case expr of
-    ExCast body coercion -> coercionHasVariable coercion || mentionsCoercionVariable body
-    ExCoercion coercion -> coercionHasVariable coercion
+    ExCast body coercion -> hasVariable coercion || mentionsCoercionVariable body
+    ExCoercion coercion -> hasVariable coercion
     _ -> anySubexpression mentionsCoercionVariable expr
   where
-    coercionHasVariable coercion =
-      case coercion of
-        CoVar _ -> True
-        CoRefl _ -> False
-        CoSym inner -> coercionHasVariable inner
-        CoTrans left right -> coercionHasVariable left || coercionHasVariable right
-        CoApp left right -> coercionHasVariable left || coercionHasVariable right
-        CoFun left right -> coercionHasVariable left || coercionHasVariable right
-        CoForAll _ body -> coercionHasVariable body
-        CoNth _ inner -> coercionHasVariable inner
-        CoLeft inner -> coercionHasVariable inner
-        CoRight inner -> coercionHasVariable inner
-        CoKind inner -> coercionHasVariable inner
-        CoTyConApp _ inners -> any coercionHasVariable inners
-        CoAxiom _ _ -> False
+    hasVariable = not . null . coercionVariables
