@@ -555,6 +555,14 @@ library
     Aihc.Fc.Desugar.Value.Reference
     Aihc.Grin.Analysis
     Aihc.Grin.Parallel
+    Aihc.Grin.PointsTo.Arrays
+    Aihc.Grin.PointsTo.Constraints
+    Aihc.Grin.PointsTo.Cycles
+    Aihc.Grin.PointsTo.Graph
+    Aihc.Grin.PointsTo.Requests
+    Aihc.Grin.PointsTo.Solution
+    Aihc.Grin.PointsTo.Solver
+    Aihc.Grin.PointsTo.Triggers
     Aihc.Lir.Convert
     Aihc.Lir.Division
     Aihc.Lir.Flat
