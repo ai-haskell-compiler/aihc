@@ -1042,7 +1042,14 @@ instance NFData GrinExpr where
       GrinCase scrutinee binder alternatives -> rnf scrutinee `seq` rnf binder `seq` rnf alternatives
       GrinThrow exception -> rnf exception
       GrinCatch runtimeRep action handler values -> rnf runtimeRep `seq` rnf action `seq` rnf handler `seq` rnf values
-      GrinForeignCallExpr call arguments -> rnf (grinForeignCallSignature call) `seq` rnf arguments
+      GrinForeignCallExpr call arguments -> rnf (grinForeignCallTarget call) `seq` rnf (grinForeignCallSignature call) `seq` rnf arguments
+
+instance NFData GrinForeignTarget where
+  rnf target =
+    case target of
+      GrinForeignWrapper signature -> rnf signature
+      GrinForeignFunctionAddress signature -> rnf signature
+      _ -> ()
 
 instance NFData GrinAlt where
   rnf (GrinAlt con binders rhs) = rnf con `seq` rnf binders `seq` rnf rhs
