@@ -351,6 +351,12 @@ library
     Aihc.Cli.WorkerSlots
     Aihc.Fc
     Aihc.Fc.Arity
+    Aihc.Fc.Arity.Analysis
+    Aihc.Fc.Arity.Expand
+    Aihc.Fc.Arity.JoinPoint
+    Aihc.Fc.Arity.Occurrence
+    Aihc.Fc.Arity.OneShot
+    Aihc.Fc.Arity.Type
     Aihc.Fc.Binary
     Aihc.Fc.CallArity
     Aihc.Fc.CallPattern
