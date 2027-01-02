@@ -142,7 +142,7 @@ data PartTable = PartTable
 -- | The first bytes of each file. The last character is the version of the
 -- format. Change it when the layout changes.
 artifactMagic :: BS.ByteString
-artifactMagic = "aihctyp3"
+artifactMagic = "aihctyp4"
 
 -- | The bytes of an artifact, and the bytes of its facts for a digest.
 --
@@ -259,7 +259,7 @@ readInterface base section =
       tcInterfaceClassMap = tableMap section 6 (byTyCon (getClassInfo table)),
       tcInterfaceInstanceMap = tableMap section 7 (keyedEntry ((,) <$> getOrigin <*> getText) (getInstanceInfo table)),
       tcInterfaceDataFamilyInstanceMap = tableMap section 8 (keyedEntry getAxiomKey (\_ -> getDataFamilyInstanceInfo table)),
-      tcInterfaceTypeFamilyInstanceMap = tableMap section 9 (keyedEntry getAxiomKey (\_ -> getTypeFamilyInstanceInfo table)),
+      tcInterfaceTypeFamilyInstanceMap = tableMap section 9 (keyedEntry getAxiomKey (\_ -> getTypeFamilyInstanceInfo later table)),
       tcInterfacePatSynMap = tableMap section 10 (keyedEntry getTermKey (\_ -> getPatSynInfo table)),
       tcInterfaceForeignImportMap = tableMap section 11 (keyedEntry getTermKey (\_ -> getForeignImportInfo table)),
       tcInterfaceCompleteSets = Set.fromDistinctAscList (tableList section 12 getCompleteSet),
@@ -945,7 +945,7 @@ getAssociatedTypeInfo :: PartTable -> Reader AssociatedTypeInfo
 getAssociatedTypeInfo table = do
   atiTyCon <- getTyCon table
   atiClassParams <- getList (getMaybe getInt)
-  atiDefault <- getMaybe (getTypeFamilyInstanceInfo table)
+  atiDefault <- getMaybe (getTypeFamilyInstanceInfo (fmap Later) table)
   pure AssociatedTypeInfo {atiTyCon, atiClassParams, atiDefault}
 
 getClassInfo :: PartTable -> TyCon -> Reader ClassInfo
@@ -987,28 +987,29 @@ getInstanceInfo table (iiDictOrigin, iiDictName) = do
   let (iiDictType, iiTyVars, iiContext, iiHead) = types
   pure InstanceInfo {iiClass, iiDictName, iiDictOrigin, iiDictType, iiTyVars, iiContext, iiHead, iiHeadSynonyms, iiIncoherent}
 
+-- | The entry starts with the fields that the family indexes need. The
+-- reader makes the other fields on request.
 putDataFamilyInstanceInfo :: PartWriter s -> DataFamilyInstanceInfo -> Put s
 putDataFamilyInstanceInfo table info =
   putAxiomKey (dataFamilyAxiomKey info)
     <> putText (dfiiFamilyName info)
     <> putType table (dfiiFamilyType info)
-    <> putList (putTyVar table) (dfiiTyVars info)
     <> putTyCon table (dfiiRepresentationTyCon info)
     <> putText (dfiiAxiomName info)
+    <> putBool (dfiiIsNewtype info)
+    <> putList (putTyVar table) (dfiiTyVars info)
     <> putList putText (dfiiConstructorNames info)
     <> putList (putDataConInfo table) (dfiiConstructors info)
-    <> putBool (dfiiIsNewtype info)
 
 getDataFamilyInstanceInfo :: PartTable -> Reader DataFamilyInstanceInfo
 getDataFamilyInstanceInfo table = do
   dfiiFamilyName <- getText
   dfiiFamilyType <- getType table
-  dfiiTyVars <- getList (getTyVar table)
   dfiiRepresentationTyCon <- getTyCon table
   dfiiAxiomName <- getText
-  dfiiConstructorNames <- getList getText
-  dfiiConstructors <- getList (getDataConInfo table)
   dfiiIsNewtype <- getBool
+  Later constructors <- later ((,,) <$> getList (getTyVar table) <*> getList getText <*> getList (getDataConInfo table))
+  let (dfiiTyVars, dfiiConstructorNames, dfiiConstructors) = constructors
   pure DataFamilyInstanceInfo {dfiiFamilyName, dfiiFamilyType, dfiiTyVars, dfiiRepresentationTyCon, dfiiAxiomName, dfiiConstructorNames, dfiiConstructors, dfiiIsNewtype}
 
 putTypeFamilyInstanceInfo :: PartWriter s -> TypeFamilyInstanceInfo -> Put s
@@ -1016,20 +1017,23 @@ putTypeFamilyInstanceInfo table info =
   putText (tfiiFamilyName info)
     <> putText (tfiiAxiomName info)
     <> putOrigin (tfiiOrigin info)
-    <> putList (putTyVar table) (tfiiTyVars info)
-    <> putType table (tfiiLeft info)
-    <> putType table (tfiiRight info)
     <> putBool (tfiiClosed info)
+    <> putType table (tfiiLeft info)
+    <> putList (putTyVar table) (tfiiTyVars info)
+    <> putType table (tfiiRight info)
 
-getTypeFamilyInstanceInfo :: PartTable -> Reader TypeFamilyInstanceInfo
-getTypeFamilyInstanceInfo table = do
+-- | The first argument reads the last fields. It is 'later' for an entry of a
+-- table. An equation in the entry of a class is not the last part of the
+-- entry, thus its reader reads all the fields.
+getTypeFamilyInstanceInfo :: (Reader ([TyVarId], TcType) -> Reader (Later ([TyVarId], TcType))) -> PartTable -> Reader TypeFamilyInstanceInfo
+getTypeFamilyInstanceInfo readLast table = do
   tfiiFamilyName <- getText
   tfiiAxiomName <- getText
   tfiiOrigin <- getOrigin
-  tfiiTyVars <- getList (getTyVar table)
-  tfiiLeft <- getType table
-  tfiiRight <- getType table
   tfiiClosed <- getBool
+  tfiiLeft <- getType table
+  Later types <- readLast ((,) <$> getList (getTyVar table) <*> getType table)
+  let (tfiiTyVars, tfiiRight) = types
   pure TypeFamilyInstanceInfo {tfiiFamilyName, tfiiAxiomName, tfiiOrigin, tfiiTyVars, tfiiLeft, tfiiRight, tfiiClosed}
 
 putAxiomKey :: TcAxiomKey -> Put s

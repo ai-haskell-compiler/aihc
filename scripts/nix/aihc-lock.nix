@@ -77,6 +77,10 @@
     pkgs.fetchurl {
       name = "${release entry}-r${toString entry.revision}.cabal";
       url = "${hackageUrl entry}/revision/${toString entry.revision}.cabal";
+      # A reset of an HTTP/2 stream stops the download, because the retries of
+      # fetchurl continue a file and Hackage does not support that. HTTP/1.1
+      # does not have such resets.
+      curlOptsList = ["--http1.1"];
       sha256 = entry.cabal-sha256 or (throw "aihc-lock: ${release entry} has no cabal-sha256 key; plan the lock again");
     };
 

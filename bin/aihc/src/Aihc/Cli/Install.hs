@@ -160,6 +160,7 @@ import Aihc.Cli.ModuleProvider
   ( InstanceProvider,
     PackageSource (..),
     ResolvedModuleFacts (..),
+    ModuleReach (reachInstanceProviders),
     TypedModuleDigests (..),
     TypedModuleFacts (..),
     interfaceInstanceProviders,
@@ -1823,12 +1824,14 @@ graphPackageSource package code outputRoot unitsVar =
         runtime <- unitOf name
         result <- unitResult name (runtimeTypeResult runtime)
         facts <- typeUnitFacts result
+        let reach = fromMaybe (moduleReach (name, packageId package) [] []) (lookup package (byModuleLookupName name (unitFactsReach facts)))
         pure
           TypedModuleFacts
             { typedModuleInterface = fromMaybe emptyTcInterface (lookup package (byModuleLookupName name (unitFactsTypes facts))),
-              typedModuleReach = fromMaybe (moduleReach (name, packageId package) [] []) (lookup package (byModuleLookupName name (unitFactsReach facts))),
+              typedModuleReach = reach,
               typedModuleBootFacts = unitFactsBootFacts facts,
               typedModuleTypeDigests = typeUnitDigests result,
+              typedModuleInstances = if typeUnitSuccess result && reachInstanceProviders reach == unitFactsInstanceProviders facts then unitFactsInstances facts else Nothing,
               typedModuleSuccess = typeUnitSuccess result
             },
       graphTypedDigests = \name -> do
