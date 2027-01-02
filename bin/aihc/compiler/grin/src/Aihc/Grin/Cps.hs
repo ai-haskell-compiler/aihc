@@ -678,7 +678,7 @@ transformTail parent bound resultRep continuation expression = do
       pure (GrinCall (ResultRep cpsResultRep) functionName (arguments <> [continuation]))
     GrinPrimitiveCall runtimeRep name [tag, action]
       | name == "prompt#" -> do
-          (promptVar, promptNode) <- makePromptContinuation parent runtimeRep continuation tag
+          (promptVar, promptNode) <- makeForwardingFrame ContinuationFramePrompt "$cps_prompt" "$cps_prompt_tag" parent runtimeRep continuation tag
           evaluatedAction <- freshVar "$cps_prompt_action" (grinValueRuntimeRep action)
           delimitedAction <-
             transformTail
@@ -735,7 +735,7 @@ transformTail parent bound resultRep continuation expression = do
           pure alternative {grinAltRhs = rhs}
     GrinThrow exception -> pure (GrinCpsRaise exception continuation)
     GrinCatch runtimeRep action handler state -> do
-      (catchVar, catchNode) <- makeCatchContinuation parent runtimeRep continuation handler
+      (catchVar, catchNode) <- makeForwardingFrame ContinuationFrameCatch "$cps_catch" "$cps_handler" parent runtimeRep continuation handler
       evaluatedAction <- freshVar "$cps_catch_action" (grinValueRuntimeRep action)
       protectedAction <-
         transformTail
@@ -1142,50 +1142,27 @@ continuationVariable parent continuation =
     GrinGlobalValue {} -> lift (Left (CpsGrinInvalidContinuationParent parent))
     GrinLitValue {} -> lift (Left (CpsGrinInvalidContinuationParent parent))
 
-makeCatchContinuation :: FunctionName -> GrinRep -> GrinValue -> GrinValue -> CpsM (GrinVar, GrinNode)
-makeCatchContinuation parent resultRep outerContinuation handler = do
+-- | A frame that forwards the result of an action to its parent, and holds
+-- one more value in field one: the handler of a catch frame, or the tag of
+-- the prompt frame of @prompt# tag action@. @control0#@ compares this tag
+-- when it walks the chain. The two texts start the
+-- names of the variables.
+makeForwardingFrame :: ContinuationFrameKind -> Text -> Text -> FunctionName -> GrinRep -> GrinValue -> GrinValue -> CpsM (GrinVar, GrinNode)
+makeForwardingFrame kind prefix heldPrefix parent resultRep outerContinuation held = do
   parentContinuation <- continuationVariable parent outerContinuation
-  catchName <- freshContinuationName parent
-  pointer <- freshVar "$cps_catch" liftedGrinRep
-  capturedHandler <- freshVar "$cps_handler" (grinValueRuntimeRep handler)
-  resultVars <- mapM (freshVar "$cps_catch_result") (runtimeRepComponents resultRep)
-  let catchFunction =
-        GrinFunction
-          { grinFunctionName = catchName,
-            grinFunctionParameters = parentContinuation : capturedHandler : resultVars,
-            grinFunctionResultRep = ResultRep resultRep,
-            grinFunctionBody = GrinContinue (GrinVarValue parentContinuation) (map GrinVarValue resultVars)
-          }
-      catchNode =
-        GrinNode
-          (GrinClosure catchName [runtimeRepComponents resultRep])
-          [outerContinuation, handler]
-  addContinuationFunction ContinuationFrameCatch catchFunction
-  pure (pointer, catchNode)
-
--- | The prompt frame of @prompt# tag action@. Like a catch frame it forwards
--- the action's result to its parent; the tag in field one is what
--- @control0#@ compares when it walks the chain.
-makePromptContinuation :: FunctionName -> GrinRep -> GrinValue -> GrinValue -> CpsM (GrinVar, GrinNode)
-makePromptContinuation parent resultRep outerContinuation tag = do
-  parentContinuation <- continuationVariable parent outerContinuation
-  promptName <- freshContinuationName parent
-  pointer <- freshVar "$cps_prompt" liftedGrinRep
-  capturedTag <- freshVar "$cps_prompt_tag" (grinValueRuntimeRep tag)
-  resultVars <- mapM (freshVar "$cps_prompt_result") (runtimeRepComponents resultRep)
-  let promptFunction =
-        GrinFunction
-          { grinFunctionName = promptName,
-            grinFunctionParameters = parentContinuation : capturedTag : resultVars,
-            grinFunctionResultRep = ResultRep resultRep,
-            grinFunctionBody = GrinContinue (GrinVarValue parentContinuation) (map GrinVarValue resultVars)
-          }
-      promptNode =
-        GrinNode
-          (GrinClosure promptName [runtimeRepComponents resultRep])
-          [outerContinuation, tag]
-  addContinuationFunction ContinuationFramePrompt promptFunction
-  pure (pointer, promptNode)
+  frameName <- freshContinuationName parent
+  pointer <- freshVar prefix liftedGrinRep
+  capturedHeld <- freshVar heldPrefix (grinValueRuntimeRep held)
+  resultVars <- mapM (freshVar (prefix <> "_result")) (runtimeRepComponents resultRep)
+  addContinuationFunction
+    kind
+    GrinFunction
+      { grinFunctionName = frameName,
+        grinFunctionParameters = parentContinuation : capturedHeld : resultVars,
+        grinFunctionResultRep = ResultRep resultRep,
+        grinFunctionBody = GrinContinue (GrinVarValue parentContinuation) (map GrinVarValue resultVars)
+      }
+  pure (pointer, GrinNode (GrinClosure frameName [runtimeRepComponents resultRep]) [outerContinuation, held])
 
 cpsResultRep :: GrinRep
 cpsResultRep = TupleRep []
