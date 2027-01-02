@@ -1,8 +1,9 @@
--- | Measure the front end against a Stackage snapshot.
+-- | Measure the compiler against a Stackage snapshot.
 --
 -- @aihc-dev stackage prepare@ makes the corpus, see
--- "Aihc.Dev.Stackage.Prepare". The commands @parse@, @resolve@ and
--- @typecheck@ measure the front end up to that phase over the corpus. Each
+-- "Aihc.Dev.Stackage.Prepare". The commands @parse@, @resolve@,
+-- @typecheck@, @desugar@, @optimize@ and @codegen@ measure the compiler up
+-- to that phase over the corpus. Each
 -- of them starts one process that uses one core, see
 -- "Aihc.Dev.Stackage.Measure". A run uses no result of an earlier run.
 --
@@ -13,7 +14,8 @@
 --
 -- All platforms use one corpus: the text for AMD64 Linux. The front end does
 -- not depend on the platform, but the text does, because CPP, hsc2hs, and the
--- conditions of a Cabal file select the code of one platform.
+-- conditions of a Cabal file select the code of one platform. Thus @codegen@
+-- makes the objects of that platform on each host. It does not link them.
 module Aihc.Dev.Stackage
   ( StackageOptions (..),
     StackageAction (..),
@@ -29,7 +31,7 @@ import Aihc.Dev.Stackage.Measure (measureCorpus, selectPackages)
 import Aihc.Dev.Stackage.Prepare (PrepareOptions (..), prepareCorpus)
 import Aihc.Dev.Stackage.Report (corpusLines, count, decimals, renderReport, summarizeEvents)
 import Aihc.Dev.Stackage.Snapshot (loadSnapshot, resolveSnapshot)
-import Aihc.Native (NativeTarget (..), hostNativeTarget, nativeTargetStoreDirectory)
+import Aihc.Native (Amd64Level (..), NativeTarget (..), hostNativeTarget, nativeTargetStoreDirectory, renderNativeTarget)
 import Control.Concurrent (threadDelay)
 import Control.Exception (bracket)
 import Control.Monad (unless, when)
@@ -55,7 +57,7 @@ import System.Process (getPid, getProcessExitCode, spawnProcess, waitForProcess)
 data StackageAction
   = -- | Make the corpus.
     StackagePrepare
-  | -- | Measure the front end up to this phase.
+  | -- | Measure the compiler up to this phase.
     StackageMeasure !Phase
   deriving (Eq, Show)
 
@@ -102,6 +104,10 @@ targetSuffix option =
     Just (LinuxAmd64 _) -> ""
     Just target -> "-" <> nativeTargetStoreDirectory target
 
+-- | The target of the code of a measured run: the target of the corpus.
+corpusTarget :: Maybe NativeTarget -> NativeTarget
+corpusTarget = fromMaybe (LinuxAmd64 Amd64Modern)
+
 runStackage :: StackageOptions -> IO ()
 runStackage options = do
   root <- makeAbsolute (stackageState options)
@@ -146,8 +152,8 @@ runStackage options = do
       withStateLock paths (measure options name phase paths)
 
 -- | The process that a measured run starts.
-runStackageWorker :: Phase -> FilePath -> [Text] -> IO ()
-runStackageWorker phase root = measureCorpus phase (statePaths root)
+runStackageWorker :: Phase -> NativeTarget -> FilePath -> [Text] -> IO ()
+runStackageWorker phase target root = measureCorpus phase target (statePaths root)
 
 -- | What the measured process does now.
 data Work = Work
@@ -219,7 +225,7 @@ supervise options phase paths corpus deadline = loop
               hFlush stdout
               loop
     arguments =
-      ["stackage-worker", T.unpack (phaseName phase), stateRoot paths]
+      ["stackage-worker", "--target", renderNativeTarget (corpusTarget (stackageTarget options)), T.unpack (phaseName phase), stateRoot paths]
         <> map T.unpack (stackagePackages options)
         -- The limit of the heap protects the machine.
         <> ["+RTS", "-N1", "-M10G", "-RTS"]

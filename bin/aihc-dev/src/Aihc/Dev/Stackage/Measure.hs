@@ -1,10 +1,14 @@
--- | Run the front end over a corpus on one core, one module group at a time.
+-- | Run the compiler over a corpus on one core, one module group at a time.
 --
 -- The process works through the packages in dependency order. It writes the
 -- interfaces of each module group to the disk, in the form of an aihc
 -- store. A package reads the interfaces of the packages below it from the
 -- disk one time, and it keeps them until the package is complete. Then the
 -- next package starts with no interface in memory.
+--
+-- The phases after the type checker are the steps of an install at @-O1@,
+-- which compiles each module alone. They write the optimizer interfaces and
+-- the objects. Nothing reads an object, thus it goes away at once.
 --
 -- The process has no protection from a module group that does not end or
 -- that uses all the memory. "Aihc.Dev.Stackage" supervises it, and starts it
@@ -16,15 +20,23 @@ module Aihc.Dev.Stackage.Measure
 where
 
 import Aihc.Cli.BuildStamp (ModuleDigests (..), PackageDigests (..), TypeDigests (..), packageDigestsPath, readStamp, writeRecord)
+import Aihc.Cli.CommandCaches (newCommandCaches)
 import Aihc.Cli.Install
-  ( SourceBoot (..),
+  ( FcModule (..),
+    InterfaceReader (..),
+    LowerTimings (..),
+    ModuleCompileConfig (..),
+    ModuleOutputPaths (..),
+    SourceBoot (..),
     LoadedModule (..),
     SourceModule (..),
     SourceUnit (..),
     UnitFacts (..),
     UnitId (..),
     aliasedExports,
+    compileFcModules,
     completeInstanceFacts,
+    desugarCheckedModules,
     ImportedModules (..),
     importCanBeLocal,
     importedModuleExports,
@@ -35,14 +47,21 @@ import Aihc.Cli.Install
     importedModuleReaches,
     interfaceInstanceProviders,
     isPrivateValue,
+    moduleOutputPaths,
+    newModuleCompileConfig,
+    noLiveProbe,
+    optimizeUnitFcModules,
     ownModules,
     preparePackageUnit,
     implicitModules,
     primKinds,
+    readUnitInterfaces,
     sourceDependencies,
     sourceModuleUnitsWithReexports,
     takePackageModuleUnits,
     takeUnitBootUnits,
+    unitDesugarConfigs,
+    unitDesugarFacts,
     unitFactsPath,
     unitLabel,
     unitUniqueBase,
@@ -56,13 +75,17 @@ import Aihc.Dev.Stackage.Corpus
 import Aihc.Doc.Table (emptyModuleDocs)
 import Aihc.Fc qualified as Fc
 import Aihc.Hackage.Mixin (PackageView (..), applyMixins)
+import Aihc.Native (NativeTarget, OptimizationLevel (O1))
+import Aihc.Native.Emit (ModuleParts, largeModuleParts)
+import Aihc.Native.Template (newTemplateCache)
 import Aihc.PackagePlan.Source (interfaceParserConfig, parseInterfaceSourceWithErrors)
 import Aihc.Parser.Instances.NFData ()
 import Aihc.Parser.Syntax (Extension (ImplicitPrelude), ImportDecl (..), Module (..), SourceSpan)
 import Aihc.Prim.Wiring (primTcConfig)
 import Aihc.Resolve (Located (..), ModuleExports, Package (..), PackageId (..), ResolveError (..), ResolveFailure (failureErrors), ResolvedModule (..), ResolvedUnit, SourceLocation (..), mkModuleSource, preparedOwnExports, resolvedBoots, resolvedModules)
-import Aihc.Tc (MergeCheck (..), TcDiagnostic (..), TcInterface, TcModuleIdentity (..), TcSeverity (..), addInstanceFacts, comparedInstanceFacts, emptyTcInterface, factEnvWithBoots, mergeTcInterfaces, partitionTcInterfaceByModule, renderTcErrorKind, tcInterfaceInstanceFacts, tcModuleLocatedDiagnostics, typecheckImportedBoots, typecheckModuleSccWithFacts)
+import Aihc.Tc (MergeCheck (..), TcConfig (tcConfigDerivingTables), TcDiagnostic (..), TcInterface, TcModuleIdentity (..), TcSeverity (..), addInstanceFacts, comparedInstanceFacts, emptyTcInterface, factEnvWithBoots, mergeTcInterfaces, partitionTcInterfaceByModule, renderTcErrorKind, tcInterfaceInstanceFacts, tcModuleLocatedDiagnostics, typecheckImportedBoots, typecheckModuleSccWithFacts)
 import Aihc.Tc.Share (PublishedInterface (..), publishTcInterface)
+import Aihc.Tc.Syntax qualified as TcSyntax
 import Aihc.Th.Prepare (resolveUnitQuotes)
 import Aihc.Th.Quote (quoteImports, quoteLibraryModules)
 import Control.DeepSeq (force, rnf)
@@ -82,7 +105,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
 import Data.Word (Word64)
-import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, removeDirectoryRecursive)
+import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, removeDirectoryRecursive, removeFile)
 import System.FilePath (replaceExtension, takeDirectory, takeExtension, (</>))
 import System.IO (Handle, IOMode (AppendMode), hFlush, hSetEncoding, utf8, withFile)
 
@@ -146,7 +169,16 @@ data PackageContext = PackageContext
     -- | A dependency is not in the corpus. Then an import with no module can
     -- be an import from that dependency.
     contextIncomplete :: !Bool,
-    contextNumbers :: !(Map Text (Int, Int))
+    contextNumbers :: !(Map Text (Int, Int)),
+    -- | What the phases after the type checker need. A run that stops
+    -- before them has nothing here.
+    contextBackend :: !(Maybe Backend)
+  }
+
+-- | What the phases after the type checker need for a package.
+data Backend = Backend
+  { backendConfig :: !ModuleCompileConfig,
+    backendParts :: !ModuleParts
   }
 
 -- | A module group that the package completed: what the groups above it
@@ -166,20 +198,26 @@ data CompletedUnits = CompletedUnits
 
 -- | Run the phase over the corpus. The process continues from the last
 -- complete package of the events file.
-measureCorpus :: Phase -> StatePaths -> [Text] -> IO ()
-measureCorpus phase paths selection = do
+measureCorpus :: Phase -> NativeTarget -> StatePaths -> [Text] -> IO ()
+measureCorpus phase target paths selection = do
   corpus <- readCorpus (stateIndex paths)
   failures <- readFailures (stateFailures paths)
   earlier <- readEvents (stateEvents paths)
   let hidden = Map.fromListWith Set.union [(failurePackage failure, Set.fromList (failureModules failure)) | failure <- failures, failureHides phase failure]
       complete = Set.fromList [package | PackageFinished package _ <- earlier]
   createDirectoryIfMissing True (stateRun paths)
+  config <-
+    if phase > PhaseTypecheck
+      then do
+        caches <- newCommandCaches
+        Just <$> newModuleCompileConfig caches target (stateRun paths </> "store") False O1
+      else pure Nothing
   withFile (stateEvents paths) AppendMode $ \events -> do
     hSetEncoding events utf8
-    foldM_ (step events hidden complete) noFinishedPackages (selectPackages selection corpus)
+    foldM_ (step config events hidden complete) noFinishedPackages (selectPackages selection corpus)
     writeEvent events RunFinished
   where
-    step events hidden complete finished package = do
+    step config events hidden complete finished package = do
       let identity = corpusIdentity package
           directory = stateRun paths </> "interfaces" </> T.unpack identity
       done <-
@@ -192,7 +230,7 @@ measureCorpus phase paths selection = do
             createDirectoryIfMissing True directory
             writeEvent events (PackageStarted identity)
             clock <- newClock
-            modules <- measurePackage clock phase paths (writeEvent events) (Map.findWithDefault Set.empty identity hidden) finished directory package
+            modules <- measurePackage clock phase config paths (writeEvent events) (Map.findWithDefault Set.empty identity hidden) finished directory package
             writeEvent events . PackageFinished identity =<< takeCost clock
             pure modules
       let summary = package {corpusModules = []}
@@ -219,8 +257,8 @@ selectPackages names corpus = filter ((`Set.member` wanted) . corpusName) corpus
 -- | Run the phase over one package. The result is the modules whose
 -- interfaces are on the disk. The clock gets the cost that belongs to no
 -- module group.
-measurePackage :: Clock -> Phase -> StatePaths -> (Event -> IO ()) -> Set Text -> FinishedPackages -> FilePath -> CorpusPackage -> IO (Set Text)
-measurePackage clock phase paths events hidden FinishedPackages {finishedByName = finished, finishedLocator = locator} directory corpus = do
+measurePackage :: Clock -> Phase -> Maybe ModuleCompileConfig -> StatePaths -> (Event -> IO ()) -> Set Text -> FinishedPackages -> FilePath -> CorpusPackage -> IO (Set Text)
+measurePackage clock phase config paths events hidden FinishedPackages {finishedByName = finished, finishedLocator = locator} directory corpus = do
   let resolvePackage = Package (corpusName corpus) (PackageId (corpusIdentity corpus))
       problems = Set.fromList (mapMaybe problemModule (corpusProblems corpus))
       -- The expansion of a splice runs code. The parser reads a splice, but
@@ -234,6 +272,10 @@ measurePackage clock phase paths events hidden FinishedPackages {finishedByName 
   forM_ (Map.toList (Map.fromListWith (+) ([(reasonOf hidden modu, 1) | modu <- left] <> [("not in the corpus", 1) | _ <- Set.toList problems]))) $ \(reason, count) ->
     events (UnitSkipped (corpusIdentity corpus) count reason)
   provider <- charge clock resolvePackageCost $ packageProvider corpus resolvePackage directory finished locator dependencies
+  -- An install shares the templates of the machine code between its packages.
+  -- Here each package has its own, as it has its own interfaces. Thus the
+  -- cost of a package does not depend on the selected packages.
+  backend <- forM config $ \found -> Backend found . largeModuleParts 1 id . Just <$> newTemplateCache
   let context =
         PackageContext
           { contextPhase = phase,
@@ -252,7 +294,8 @@ measurePackage clock phase paths events hidden FinishedPackages {finishedByName 
                   Map.keysSet (Map.filter (not . originalHas finished) (externalReexports corpus))
                 ],
             contextIncomplete = broken || not (null (corpusAbsent corpus)) || length dependencies /= length (corpusDependencies corpus),
-            contextNumbers = numbers
+            contextNumbers = numbers,
+            contextBackend = backend
           }
   if phase == PhaseParse
     then Set.empty <$ mapM_ (parseOnly context) modules
@@ -263,11 +306,12 @@ measurePackage clock phase paths events hidden FinishedPackages {finishedByName 
             units = sourceModuleUnitsWithReexports (packageName resolvePackage) (corpusAliases corpus) sources
         units <$ evaluate (sum (map (length . sourceUnitSources) units))
       events . PackagePrepared (corpusIdentity corpus) =<< takeCost clock
-      results <- foldM (measureUnit clock context) (CompletedUnits Map.empty Set.empty) units
+      let moduleUnits = Map.fromList [(sourceModuleName source, sourceUnitId unit) | unit <- units, source <- sourceUnitSources unit]
+      results <- foldM (measureUnit clock context moduleUnits) (CompletedUnits Map.empty Set.empty) units
       let digests = Map.unions (map resultDigests (Map.elems (completedResults results)))
       charge clock resolvePackageCost $ writeRecord (packageDigestsPath directory) (PackageDigests digests)
       -- An install writes this file for the consumers of the package also.
-      when (phase == PhaseTypecheck) . charge clock typecheckCost $
+      when (phase >= PhaseTypecheck) . charge clock typecheckCost $
         writePackageImports directory (packageId resolvePackage) Set.empty [(map sourceModuleName (sourceUnitSources unit), unitFactsPath unit) | unit <- map resultUnit (Map.elems (completedResults results))]
       pure (Map.keysSet digests)
   where
@@ -354,33 +398,40 @@ newClock = Clock <$> newIORef mempty
 takeCost :: Clock -> IO UnitCost
 takeCost (Clock cost) = readIORef cost <* writeIORef cost mempty
 
+addCost :: Clock -> UnitCost -> IO ()
+addCost (Clock cost) more = modifyIORef' cost (<> more)
+
 -- | Run an action, and add its CPU time to the cost of the clock.
 -- The action must make the values that it measures. The optimizer can
 -- evaluate a value from outside the action before the clock starts.
 charge :: Clock -> (Word64 -> UnitCost) -> IO value -> IO value
-charge (Clock cost) toCost action = do
+charge clock toCost action = do
   started <- stageClockNSec
   result <- try action
   ended <- stageClockNSec
-  modifyIORef' cost (<> toCost (ended - started))
+  addCost clock (toCost (ended - started))
   either (throwIO :: SomeException -> IO value) pure result
 {-# NOINLINE charge #-}
 
-parseCost, resolveCost, resolvePackageCost, typecheckCost :: Word64 -> UnitCost
+parseCost, resolveCost, resolvePackageCost, typecheckCost, desugarCost, optimizeCost, codegenCost :: Word64 -> UnitCost
 parseCost time = mempty {costParse = time}
 resolveCost time = mempty {costResolve = time}
 resolvePackageCost time = mempty {costResolve = time, costResolvePackage = time}
 typecheckCost time = mempty {costTypecheck = time}
+desugarCost time = mempty {costDesugar = time}
+optimizeCost time = mempty {costOptimize = time}
+codegenCost time = mempty {costCodegen = time}
 
 -- | The parts of a phase. The clock of the phase also runs during these
 -- actions, thus they add nothing to the cost of the phase.
-readSourceCost, parseImportsCost, resolveReadCost, resolveWriteCost, typecheckReadCost, typecheckWriteCost :: Word64 -> UnitCost
+readSourceCost, parseImportsCost, resolveReadCost, resolveWriteCost, typecheckReadCost, typecheckWriteCost, optimizeReadCost :: Word64 -> UnitCost
 readSourceCost time = mempty {costParseRead = time}
 parseImportsCost time = mempty {costParseImports = time}
 resolveReadCost time = mempty {costResolveRead = time}
 resolveWriteCost time = mempty {costResolveWrite = time}
 typecheckReadCost time = mempty {costTypecheckRead = time}
 typecheckWriteCost time = mempty {costTypecheckWrite = time}
+optimizeReadCost time = mempty {costOptimizeRead = time}
 
 -- | Why a module group stopped.
 data Stop = Stop !Phase !Text !Text
@@ -529,10 +580,11 @@ loadModule clock context modu = do
       let ((_, imports), _, _, _) = parseInterfaceSourceWithErrors path extensions text
        in force imports
 
--- | Resolve, and perhaps type check, one module group. The map has the
--- groups that the package completed. The clock is the clock of the package.
-measureUnit :: Clock -> PackageContext -> CompletedUnits -> SourceUnit -> IO CompletedUnits
-measureUnit packageClock context completed unit = do
+-- | Resolve one module group, and run the later phases of the run on it. The
+-- map has the group of each module of the package. The clock is the clock of
+-- the package.
+measureUnit :: Clock -> PackageContext -> Map Text UnitId -> CompletedUnits -> SourceUnit -> IO CompletedUnits
+measureUnit packageClock context moduleUnits completed unit = do
   skipped <- charge packageClock resolvePackageCost (evaluate blocked)
   if skipped
     then do
@@ -543,12 +595,18 @@ measureUnit packageClock context completed unit = do
         resolved <- resolveStep context clock enter below unit
         case resolved of
           Left stop -> pure (Left stop)
-          Right (exports, tree)
+          Right (ResolvedStep available exports tree)
             | contextPhase context == PhaseResolve ->
                 pure (Right (UnitResult unit exports Nothing digests))
             | otherwise -> do
                 enter PhaseTypecheck
-                fmap (\facts -> UnitResult unit exports (Just facts) digests) <$> typecheckStep context clock done below unit exports tree
+                checked <- typecheckStep context clock done below unit exports tree
+                case checked of
+                  Left stop -> pure (Left stop)
+                  Right (facts, checkedUnit) -> do
+                    forM_ (contextBackend context) $ \backend ->
+                      backendSteps context backend moduleUnits clock enter unit available exports checkedUnit
+                    pure (Right (UnitResult unit exports (Just facts) digests))
       pure (maybe completed (\found -> CompletedUnits (Map.insert (sourceUnitId unit) found done) (foldr Set.insert (completedModules completed) unitNames)) result)
   where
     done = completedResults completed
@@ -579,7 +637,10 @@ measureUnit packageClock context completed unit = do
 unitDependencies :: SourceUnit -> [(Maybe Text, Text)]
 unitDependencies unit = withWiredModules (concatMap sourceDependencies (sourceUnitSources unit))
 
-resolveStep :: PackageContext -> Clock -> (Phase -> IO ()) -> [UnitResult] -> SourceUnit -> IO (Either Stop (ModuleExports, ResolvedUnit))
+-- | The exports that a module group can see, its own exports, and its tree.
+data ResolvedStep = ResolvedStep !ModuleExports !ModuleExports !ResolvedUnit
+
+resolveStep :: PackageContext -> Clock -> (Phase -> IO ()) -> [UnitResult] -> SourceUnit -> IO (Either Stop ResolvedStep)
 resolveStep context clock enter below unit = do
   packageModules <- charge clock parseCost $ do
     (_, found) <- takePackageModuleUnits package sources
@@ -609,7 +670,7 @@ resolveStep context clock enter below unit = do
       Right resolved -> do
         charge clock resolveWriteCost . forM_ sources $ \source ->
           writeArtifact (const (pure ())) exports package (contextDirectoryKey context) source
-        pure (Right (exports, resolved))
+        pure (Right (ResolvedStep available exports resolved))
   where
     package = contextPackage context
     provider = contextProvider context
@@ -626,15 +687,24 @@ firstOf values = case values of
 located' :: Maybe SourceLocation -> Text
 located' at = maybe "" (\place -> locationSourceName place <> ":" <> T.pack (show (locationStartLine place)) <> ": ") at
 
+-- | What the desugarer takes from the type checker.
+data CheckedUnit = CheckedUnit
+  { checkedUnitModules :: ![TcSyntax.Module],
+    checkedUnitInterface :: !TcInterface,
+    -- | The field is lazy, because only the desugarer needs the tables.
+    checkedUnitFacts :: Fc.DesugarFacts
+  }
+
 -- | Type check a module group as an install does. See
 -- 'Aihc.Cli.Install.checkTypeUnit'.
-typecheckStep :: PackageContext -> Clock -> Map UnitId UnitResult -> [UnitResult] -> SourceUnit -> ModuleExports -> ResolvedUnit -> IO (Either Stop UnitFacts)
+typecheckStep :: PackageContext -> Clock -> Map UnitId UnitResult -> [UnitResult] -> SourceUnit -> ModuleExports -> ResolvedUnit -> IO (Either Stop (UnitFacts, CheckedUnit))
 typecheckStep context clock done below unit exports resolved = charge clock typecheckCost $ do
   external <- charge clock typecheckReadCost (externalTypedFacts provider package unitNames dependencies)
   (importedInstances, instanceProviders) <- charge clock typecheckReadCost (completeInstanceFacts provider package unitBelow (pure . ownInstanceFacts) unit belowUnits external)
-  let reaches = importedModuleReaches (corpusAliases (contextCorpus context)) package unitNames dependencies belowFacts external
+  let importedModules = reachModules reaches
+      reaches = importedModuleReaches (corpusAliases (contextCorpus context)) package unitNames dependencies belowFacts external
       inheritedBoots = Map.withoutKeys (Map.unions (map unitFactsBootFacts belowFacts)) (Set.fromList ownOrigins)
-      importedFacts = importedFactEnv (reachModules reaches) importedInstances
+      importedFacts = importedFactEnv importedModules importedInstances
       factsBelow = factEnvWithBoots inheritedBoots importedFacts
       (bootDiagnostics, bootFacts) = typecheckImportedBoots config factsBelow resolved
       (checkedModules, interface) = typecheckModuleSccWithFacts config (factEnvWithBoots bootFacts factsBelow) resolved
@@ -672,8 +742,8 @@ typecheckStep context clock done below unit exports resolved = charge clock type
       zipWithM_ (writeTypeArtifact group (\source -> contextDirectory context </> sourceModuleDirectory source </> "type.cbor")) sources unitTypes
       createDirectoryIfMissing True (takeDirectory factsFile)
       BL.writeFile factsFile (fst (encodeTypeArtifactParts factsArtifact))
-      Right
-        <$> evaluate
+      facts <-
+        evaluate
           UnitFacts
             { unitFactsTypes = ownModules package (Map.fromList (zip unitNames unitTypes)),
               unitFactsReach = ownModules package (Map.fromList (zip unitNames (groupReaches ownOrigins own (Set.toAscList ownProviders) reaches []))),
@@ -682,11 +752,14 @@ typecheckStep context clock done below unit exports resolved = charge clock type
               unitFactsInstanceProviders = providers,
               unitFactsBootFacts = Map.union (Map.withoutKeys bootFacts (Set.fromList ownOrigins)) inheritedBoots
             }
+      pure (Right (facts, CheckedUnit checkedModules interface (unitDesugarFacts primitive interface importedModules (Map.union bootFacts inheritedBoots) importedInstances)))
   where
     package = contextPackage context
     provider = contextProvider context
     primitive = contextPrimitive context
-    config = primTcConfig primitive
+    -- The optimization level selects the form of the derived code. Thus the
+    -- phases after the type checker get the code of an install.
+    config = maybe id (\backend checks -> checks {tcConfigDerivingTables = compileDerivingTables (backendConfig backend)}) (contextBackend context) (primTcConfig primitive)
     sources = sourceUnitSources unit
     unitNames = map sourceModuleName sources
     ownOrigins = map (,packageId package) unitNames
@@ -697,3 +770,46 @@ typecheckStep context clock done below unit exports resolved = charge clock type
     ownInstanceFacts identifiers = [unitFactsOwnInstanceInterface facts | identifier <- identifiers, Just facts <- [resultFacts =<< Map.lookup identifier done]]
     moduleFacts :: TcInterface -> ModuleFacts
     moduleFacts types = makeModuleFacts (Fc.factIndex (primKinds primitive) primitive) types
+
+-- | Run the phases after the type checker as the tasks of an install do. An
+-- error of a phase is an exception. The steps do not compile the C wrappers
+-- of the @capi@ imports, because that is the work of the C compiler.
+backendSteps :: PackageContext -> Backend -> Map Text UnitId -> Clock -> (Phase -> IO ()) -> SourceUnit -> ModuleExports -> ModuleExports -> CheckedUnit -> IO ()
+backendSteps context (Backend config parts) moduleUnits clock enter unit available exports checked = do
+  enter PhaseDesugar
+  desugared <-
+    charge clock desugarCost $
+      desugarCheckedModules
+        config
+        silent
+        primitive
+        (checkedUnitFacts checked)
+        outputPaths
+        T.unpack
+        -- The run measures each module at the same optimization level.
+        (const False)
+        (unitDesugarConfigs config primitive package available exports (sourceUnitSources unit) (checkedUnitInterface checked) (checkedUnitModules checked))
+        (checkedUnitModules checked)
+  when (contextPhase context >= PhaseOptimize) $ do
+    enter PhaseOptimize
+    optimized <- charge clock optimizeCost $ do
+      (interfaces, _, _) <- charge clock optimizeReadCost (readUnitInterfaces reader unit (Fc.interfaceRoots (Fc.mergePrograms (map fcProgram desugared))))
+      fst <$> optimizeUnitFcModules primitive config noLiveProbe silent outputPaths (map snd interfaces) desugared
+    when (contextPhase context >= PhaseCodegen) $ do
+      enter PhaseCodegen
+      timings <- charge clock codegenCost (compileFcModules primitive config noLiveProbe silent outputPaths parts optimized)
+      addCost clock mempty {costCodegenGrin = lowerGrinNs timings, costCodegenNative = lowerNativeNs timings}
+      forM_ optimized (removeFile . outputObjectPath . outputPaths . fcModuleName)
+  where
+    silent = const (pure ())
+    package = contextPackage context
+    primitive = contextPrimitive context
+    outputPaths = moduleOutputPaths (contextDirectory context) (compileTarget config)
+    reader =
+      InterfaceReader
+        { readerConfig = config,
+          readerPackage = package,
+          readerStorePath = contextDirectory context,
+          readerProvider = contextProvider context,
+          readerModuleUnits = moduleUnits
+        }

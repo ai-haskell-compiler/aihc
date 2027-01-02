@@ -3,8 +3,8 @@
 --
 -- The corpus has the text of each library module of a Stackage snapshot
 -- after the preprocessors. A module with splices has the text that
--- @aihc flatten@ wrote. Thus a run of the front end needs no preprocessor
--- and no code.
+-- @aihc flatten@ wrote. Thus a measured run needs no preprocessor, and it
+-- runs no code of a package.
 module Aihc.Dev.Stackage.Corpus
   ( -- * Files
     StatePaths (..),
@@ -310,6 +310,9 @@ data Phase
   = PhaseParse
   | PhaseResolve
   | PhaseTypecheck
+  | PhaseDesugar
+  | PhaseOptimize
+  | PhaseCodegen
   deriving (Eq, Ord, Show, Enum, Bounded)
 
 phaseName :: Phase -> Text
@@ -318,6 +321,9 @@ phaseName phase =
     PhaseParse -> "parse"
     PhaseResolve -> "resolve"
     PhaseTypecheck -> "typecheck"
+    PhaseDesugar -> "desugar"
+    PhaseOptimize -> "optimize"
+    PhaseCodegen -> "codegen"
 
 parsePhase :: Text -> Maybe Phase
 parsePhase name = lookup name [(phaseName phase, phase) | phase <- [minBound .. maxBound]]
@@ -399,7 +405,17 @@ data UnitCost = UnitCost
     -- | The part of 'costTypecheck' that reads interfaces from the disk.
     costTypecheckRead :: !Word64,
     -- | The part of 'costTypecheck' that writes interfaces to the disk.
-    costTypecheckWrite :: !Word64
+    costTypecheckWrite :: !Word64,
+    costDesugar :: !Word64,
+    costOptimize :: !Word64,
+    -- | The part of 'costOptimize' that reads optimizer interfaces from the
+    -- disk.
+    costOptimizeRead :: !Word64,
+    costCodegen :: !Word64,
+    -- | The part of 'costCodegen' that makes and changes GRIN.
+    costCodegenGrin :: !Word64,
+    -- | The part of 'costCodegen' that makes Lir and the object.
+    costCodegenNative :: !Word64
   }
   deriving (Eq, Show)
 
@@ -415,11 +431,17 @@ instance Semigroup UnitCost where
         costResolveWrite = costResolveWrite left + costResolveWrite right,
         costTypecheck = costTypecheck left + costTypecheck right,
         costTypecheckRead = costTypecheckRead left + costTypecheckRead right,
-        costTypecheckWrite = costTypecheckWrite left + costTypecheckWrite right
+        costTypecheckWrite = costTypecheckWrite left + costTypecheckWrite right,
+        costDesugar = costDesugar left + costDesugar right,
+        costOptimize = costOptimize left + costOptimize right,
+        costOptimizeRead = costOptimizeRead left + costOptimizeRead right,
+        costCodegen = costCodegen left + costCodegen right,
+        costCodegenGrin = costCodegenGrin left + costCodegenGrin right,
+        costCodegenNative = costCodegenNative left + costCodegenNative right
       }
 
 instance Monoid UnitCost where
-  mempty = UnitCost 0 0 0 0 0 0 0 0 0 0
+  mempty = UnitCost 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
 
 -- | What the measured process tells its parent, one event on each line. The
 -- parent reads the last event to find the work that does not end.
@@ -470,7 +492,13 @@ renderEvent event =
           costResolveWrite,
           costTypecheck,
           costTypecheckRead,
-          costTypecheckWrite
+          costTypecheckWrite,
+          costDesugar,
+          costOptimize,
+          costOptimizeRead,
+          costCodegen,
+          costCodegenGrin,
+          costCodegenNative
         ]
     number :: (Show a) => a -> Text
     number = T.pack . show
@@ -490,8 +518,8 @@ parseEvent line =
   where
     parseCost costs =
       case map readNumber costs of
-        [parse, parseRead, imports, resolve, package, resolveRead, resolveWrite, typecheck, typecheckRead, typecheckWrite] ->
-          Just (UnitCost parse parseRead imports resolve package resolveRead resolveWrite typecheck typecheckRead typecheckWrite)
+        [parse, parseRead, imports, resolve, package, resolveRead, resolveWrite, typecheck, typecheckRead, typecheckWrite, desugar, optimize, optimizeRead, codegen, grin, native] ->
+          Just (UnitCost parse parseRead imports resolve package resolveRead resolveWrite typecheck typecheckRead typecheckWrite desugar optimize optimizeRead codegen grin native)
         _ -> Nothing
 
 -- | Read a UTF-8 file. The encoding does not depend on the locale.

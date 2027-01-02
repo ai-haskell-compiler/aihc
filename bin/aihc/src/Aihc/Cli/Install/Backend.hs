@@ -6,6 +6,7 @@ module Aihc.Cli.Install.Backend
     configMergeCheck,
     desugarCheckedModules,
     compileUnitFcModules,
+    optimizeUnitFcModules,
     optimizeFcProgram,
     ModuleFcTimes (..),
     renderModuleFcTimes,
@@ -241,49 +242,7 @@ compileUnitFcModules primPackage config capiOptions verbose outputPaths interfac
                   modifyIORef' probeNs (+ elapsed)
                   pure live
               | otherwise = noLiveProbe
-        -- Each module is inlined on its own: the program is not known here.
-        -- The modules of a unit are optimized in the order the unit holds
-        -- them, and each one reads the interfaces of the modules it
-        -- imports. A module of the same unit is in a cycle with this one,
-        -- so it offers nothing: its own passes have not run.
-        ((optimized, times), optimizeElapsed) <- measureTime . fmap unzip . forM (pendingFcModules pending) $ \fcModule -> do
-          let name = fcModuleName fcModule
-              -- A module that asks for no optimization gets the passes of
-              -- @-O0@, which read no interfaces. A build without passes
-              -- stays a build without passes.
-              unoptimized = fcModuleUnoptimized fcModule
-              moduleConfig
-                | unoptimized, not (null (compilePasses config)) = config {compilePasses = unoptimizedPasses}
-                | otherwise = config
-              moduleIndex
-                | unoptimized = Fc.interfaceIndex primPackage []
-                | otherwise = index
-              grafted = Fc.graftIndexed moduleIndex (fcProgram fcModule)
-              env = Fc.PassEnv {Fc.envPrimPackage = primPackage, Fc.envHome = fcModuleHome fcModule, Fc.envRoots = Nothing, Fc.envImported = Fc.graftedExported grafted, Fc.envRemarks = compileRemarks config}
-          unless (null interfaces) $
-            verbose ("Graft FC interfaces: " <> T.unpack name <> ", " <> show (Set.size (Fc.graftedExported grafted) + Set.size (Fc.graftedPrivate grafted)) <> " values")
-          -- The graft is lazy. With @--print-timings@, it is forced here,
-          -- so that its time is not counted in the first pass.
-          graft <-
-            if printing
-              then do
-                (_, elapsed) <- measureTime (evaluate (force (Fc.graftedProgram grafted)))
-                live <- probe
-                pure (Just (elapsed, live))
-              else pure Nothing
-          -- The passes keep the names of the graft, and not its program,
-          -- so that no pass keeps the first program in the heap.
-          let graftedNames = grafted {Fc.graftedProgram = (Fc.graftedProgram grafted) {Fc.programDecls = []}}
-          (program, finalGraft, passes) <- optimizeFcProgram env moduleConfig probe verbose name (outputRemarksPath (outputPaths name)) (Just (moduleIndex, graftedNames)) (Fc.graftedProgram grafted)
-          let allGrafted = fromMaybe graftedNames finalGraft
-          unless (null interfaces) $
-            verbose ("Graft FC interfaces in all passes: " <> T.unpack name <> ", " <> show (Set.size (Fc.graftedExported allGrafted) + Set.size (Fc.graftedPrivate allGrafted)) <> " values")
-          (stripped, stripElapsed) <- measureTimeWhen timed $ do
-            let stripped = Fc.stripInterfaces primPackage allGrafted program
-            lintOptimized primPackage config "strip interfaces" name stripped
-            evaluate (force stripped)
-          stripLive <- probe
-          pure (fcModule {fcProgram = stripped}, ModuleFcTimes name graft passes (stripElapsed, stripLive))
+        ((optimized, times), optimizeElapsed) <- measureTime (optimizeUnitFcModules primPackage config probe verbose outputPaths interfaces (pendingFcModules pending))
         probed <- readIORef probeNs
         lowered <- compileFcModules primPackage config noLiveProbe verbose outputPaths moduleParts optimized
         pure (optimizeElapsed - min optimizeElapsed probed, lowerGrinNs lowered, lowerNativeNs lowered, lowerNativeSteps lowered, times)
@@ -306,10 +265,6 @@ compileUnitFcModules primPackage config capiOptions verbose outputPaths interfac
   where
     lto = compileLto config
     printing = isJust (compilePrintTimings config)
-    timed = configTimesPasses config
-    -- The modules of the unit read the same interfaces, so the unit
-    -- indexes them one time.
-    index = Fc.interfaceIndex primPackage interfaces
 
     -- The C wrappers of a module's capi imports are compiled beside its
     -- object and archived with it, so a module that declares none must leave
@@ -328,6 +283,62 @@ compileUnitFcModules primPackage config capiOptions verbose outputPaths interfac
           TIO.writeFile (outputCapiSourcePath paths) source
           verbose ("Write capi wrappers: " <> T.unpack name)
           pure [CapiStubOutput name]
+
+-- | Run the System FC passes of the plan on each module of a unit, and remove
+-- the parts that came from the interfaces. The result also has the time of
+-- each FC step of each module.
+--
+-- Each module is inlined on its own: the program is not known here. The
+-- modules of a unit are optimized in the order the unit holds them, and each
+-- one reads the interfaces of the modules it imports. A module of the same
+-- unit is in a cycle with this one, so it offers nothing: its own passes have
+-- not run.
+optimizeUnitFcModules :: PackageId -> ModuleCompileConfig -> LiveProbe -> (String -> IO ()) -> (Text -> ModuleOutputPaths) -> [Fc.Program] -> [FcModule] -> IO ([FcModule], [ModuleFcTimes])
+optimizeUnitFcModules primPackage config probe verbose outputPaths interfaces fcModules =
+  fmap unzip . forM fcModules $ \fcModule -> do
+    let name = fcModuleName fcModule
+        -- A module that asks for no optimization gets the passes of
+        -- @-O0@, which read no interfaces. A build without passes
+        -- stays a build without passes.
+        unoptimized = fcModuleUnoptimized fcModule
+        moduleConfig
+          | unoptimized, not (null (compilePasses config)) = config {compilePasses = unoptimizedPasses}
+          | otherwise = config
+        moduleIndex
+          | unoptimized = Fc.interfaceIndex primPackage []
+          | otherwise = index
+        grafted = Fc.graftIndexed moduleIndex (fcProgram fcModule)
+        env = Fc.PassEnv {Fc.envPrimPackage = primPackage, Fc.envHome = fcModuleHome fcModule, Fc.envRoots = Nothing, Fc.envImported = Fc.graftedExported grafted, Fc.envRemarks = compileRemarks config}
+    unless (null interfaces) $
+      verbose ("Graft FC interfaces: " <> T.unpack name <> ", " <> show (Set.size (Fc.graftedExported grafted) + Set.size (Fc.graftedPrivate grafted)) <> " values")
+    -- The graft is lazy. With @--print-timings@, it is forced here,
+    -- so that its time is not counted in the first pass.
+    graft <-
+      if printing
+        then do
+          (_, elapsed) <- measureTime (evaluate (force (Fc.graftedProgram grafted)))
+          live <- probe
+          pure (Just (elapsed, live))
+        else pure Nothing
+    -- The passes keep the names of the graft, and not its program,
+    -- so that no pass keeps the first program in the heap.
+    let graftedNames = grafted {Fc.graftedProgram = (Fc.graftedProgram grafted) {Fc.programDecls = []}}
+    (program, finalGraft, passes) <- optimizeFcProgram env moduleConfig probe verbose name (outputRemarksPath (outputPaths name)) (Just (moduleIndex, graftedNames)) (Fc.graftedProgram grafted)
+    let allGrafted = fromMaybe graftedNames finalGraft
+    unless (null interfaces) $
+      verbose ("Graft FC interfaces in all passes: " <> T.unpack name <> ", " <> show (Set.size (Fc.graftedExported allGrafted) + Set.size (Fc.graftedPrivate allGrafted)) <> " values")
+    (stripped, stripElapsed) <- measureTimeWhen timed $ do
+      let stripped = Fc.stripInterfaces primPackage allGrafted program
+      lintOptimized primPackage config "strip interfaces" name stripped
+      evaluate (force stripped)
+    stripLive <- probe
+    pure (fcModule {fcProgram = stripped}, ModuleFcTimes name graft passes (stripElapsed, stripLive))
+  where
+    printing = isJust (compilePrintTimings config)
+    timed = configTimesPasses config
+    -- The modules of the unit read the same interfaces, so the unit
+    -- indexes them one time.
+    index = Fc.interfaceIndex primPackage interfaces
 
 -- | Run the System FC passes of the plan on a program, in order. The
 -- environment names the scope: the module of a per-module plan, or the

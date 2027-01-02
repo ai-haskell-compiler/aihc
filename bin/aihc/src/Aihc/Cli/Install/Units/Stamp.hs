@@ -8,7 +8,6 @@ module Aihc.Cli.Install.Units.Stamp
     unitCacheKey,
     publishToCache,
     reuseFromCache,
-    moduleInterfacePath,
     unitFactsPath,
     unitWarningsPath,
     unitRootsPath,
@@ -44,7 +43,6 @@ import Aihc.Cli.Install.Types
     stableHash,
     unitLabel,
   )
-import Aihc.Cli.ModuleProvider (providerOriginInterfacePath)
 import Aihc.Resolve (Package (..), PackageId (..))
 import Control.Monad (forM_)
 import Data.Text (Text)
@@ -134,14 +132,6 @@ reuseFromCache context key stampPath reuse =
           compileVerbose (taskModuleCompileConfig context) ("Restore from the build cache: " <> stampPath)
           reuse `orFromCache` tryEntries cache rest
         else tryEntries cache rest
-
--- | The path of the interface of a module of the package of the task, or of
--- a package that it can read.
-moduleInterfacePath :: PackageTaskContext -> PackageId -> Text -> Maybe FilePath
-moduleInterfacePath context package name
-  | package == packageId (taskResolvePackage context) =
-      Just (outputInterfacePath (moduleOutputPaths (taskStorePath context) (compileTarget (taskModuleCompileConfig context)) name))
-  | otherwise = providerOriginInterfacePath (taskModuleProvider context) package name
 
 unitStampDirectory :: FilePath
 unitStampDirectory = ".units"

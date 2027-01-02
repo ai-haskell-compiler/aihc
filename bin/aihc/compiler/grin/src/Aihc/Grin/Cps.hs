@@ -579,15 +579,7 @@ transformTail parent bound resultRep continuation expression = do
         -- results of the bind are not in that scope; they are the other
         -- parameters of the join point.
         captures = Set.toAscList (freeExprVars body `Set.intersection` bound)
-        callSize = 1 + length captures + length resultVars
-        -- One copy of the body already stands where the call would stand,
-        -- so sharing pays for itself once the copies the other alternatives
-        -- need cost more than the calls that would replace them.
-        -- A match failure does not run the body, so it needs no copy.
-        copies = length (filter (not . isMatchFailure . grinAltRhs) alternatives)
-        worthSharing =
-          copies > 1
-            && (copies - 1) * grinExprSize body > copies * callSize
+        worthSharing = sharesBody (bodyCopies alternatives) (joinCallSize (length captures) resultVars) (grinExprSize body)
     GrinBind resultVars valueExpression body
       | isDirectExpression valueExpression -> do
           recordFetch resultVars valueExpression
@@ -859,6 +851,11 @@ forkActionEntry parent = do
 -- a function, the store of its frame, and the load of each capture from
 -- that frame. An evaluation also has the direct entry path, which is a
 -- WHNF check and a call with the captures and the results.
+--
+-- The rest of a body after a case in bind position counts one time for each
+-- copy that 'transformTail' makes of it. Without this, each case in a chain
+-- of small cases looks cheap to copy, and a chain of @n@ cases makes @2^n@
+-- copies of its end.
 grinExprSize :: GrinExpr -> Int
 grinExprSize = fst . sizeAndFreeVars
   where
@@ -868,7 +865,7 @@ grinExprSize = fst . sizeAndFreeVars
           let (valueSize, valueFree) = sizeAndFreeVars valueExpression
               (bodySize, bodyFree) = sizeAndFreeVars body
               restFree = bodyFree `Set.difference` Set.fromList resultVars
-           in ( 1 + valueSize + bodySize + reifiedSize resultVars valueExpression restFree,
+           in ( 1 + valueSize + restSize resultVars valueExpression restFree bodySize + reifiedSize resultVars valueExpression restFree,
                 valueFree <> restFree
               )
         GrinIfWhnf value ready slow ->
@@ -888,6 +885,16 @@ grinExprSize = fst . sizeAndFreeVars
       let (bodySize, bodyFree) = sizeAndFreeVars body
           nodeFree = foldMap (freeNodeVars . snd) bindings
        in (1 + bodySize, (nodeFree <> bodyFree) `Set.difference` Set.fromList (map fst bindings))
+    -- The body after a case in bind position, as 'transformTail' makes it.
+    restSize resultVars valueExpression restFree bodySize =
+      case valueExpression of
+        GrinCase _ _ alternatives
+          | sharesBody copies callSize bodySize -> bodySize + copies * callSize
+          | otherwise -> max 1 copies * bodySize
+          where
+            copies = bodyCopies alternatives
+            callSize = joinCallSize (Set.size restFree) resultVars
+        _ -> bodySize
     -- A case in bind position is shared or copied by its own decision in
     -- 'transformTail', so it reifies no continuation.
     reifiedSize resultVars valueExpression restFree
@@ -902,6 +909,24 @@ grinExprSize = fst . sizeAndFreeVars
                 GrinEval {} -> 1 + 1 + captures + length resultVars
                 _ -> 0
            in functionEntrySize + frameSize + captures + directEntrySize
+
+-- | The alternatives that run the body after a case in bind position. A
+-- match failure does not run the body, so it needs no copy.
+bodyCopies :: [GrinAlt] -> Int
+bodyCopies = length . filter (not . isMatchFailure . grinAltRhs)
+
+-- | The size of a call of a join point with its captures and the results of
+-- the bind.
+joinCallSize :: Int -> [GrinVar] -> Int
+joinCallSize captures resultVars = 1 + captures + length resultVars
+
+-- | Whether the alternatives of a case call one shared body, and do not
+-- each get a copy. One copy of the body already stands where the call would
+-- stand, so sharing pays for itself once the copies the other alternatives
+-- need cost more than the calls that would replace them.
+sharesBody :: Int -> Int -> Int -> Bool
+sharesBody copies callSize bodySize =
+  copies > 1 && (copies - 1) * bodySize > copies * callSize
 
 -- | The size of the entry of a generated function, in expression nodes:
 -- the symbol, the header that the collector reads, and the prologue and

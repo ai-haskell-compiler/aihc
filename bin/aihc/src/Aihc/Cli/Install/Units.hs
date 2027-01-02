@@ -17,6 +17,10 @@ module Aihc.Cli.Install.Units
     stampedTypeResult,
     runDesugarUnit,
     runBackendUnit,
+    unitDesugarConfigs,
+    unitDesugarFacts,
+    InterfaceReader (..),
+    readUnitInterfaces,
     unitFactsPath,
     unitsExternalDigests,
     unitResolveStampPath,
@@ -106,7 +110,7 @@ import Aihc.Cli.Install.Types
     stableHash,
     unitLabel,
   )
-import Aihc.Cli.Install.Units.Backend (runBackendUnit, withCurrentInterfaces)
+import Aihc.Cli.Install.Units.Backend (InterfaceReader (..), readUnitInterfaces, runBackendUnit, withCurrentInterfaces)
 import Aihc.Cli.Install.Units.Dependencies
   ( aliasedExports,
     completeInstanceFacts,
@@ -187,6 +191,7 @@ import Aihc.Resolve.Syntax qualified as R
 import Aihc.Tc
   ( DataConInfo (..),
     DataTypeInfo (..),
+    InstanceFacts,
     MergeCheck (..),
     ModuleOrigin,
     TcDiagnostic (..),
@@ -852,19 +857,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
             | otherwise -> do
             ((checkedModules, checkedInterface), diagnostics, (checkWarnings, checkSourceImports), unitBootFacts) <- checkUnit
             writeFlatModules (Map.fromList (zip unitNames (map Flatten.spliceResultTypes checkedModules)))
-            let -- The desugarer finds an imported fact in the tables of the
-                -- module that declares it. The extra tables hold the facts that
-                -- a unit below registered for a type constructor of a different
-                -- module. A build without code does not evaluate these.
-                desugarFacts =
-                  Fc.DesugarFacts
-                    { Fc.desugarFactsLocal = indexOf checkedInterface,
-                      Fc.desugarFactsModules =
-                        LazyMap.union
-                          (LazyMap.map moduleFactsIndex importedModules)
-                          (LazyMap.map indexOf (Map.union unitBootFacts inheritedBoots)),
-                      Fc.desugarFactsExtra = indexOf (tcInterfaceWithoutInstanceFacts (instanceFactsInterface importedInstances))
-                    }
+            let desugarFacts = unitDesugarFacts primIdentity checkedInterface importedModules (Map.union unitBootFacts inheritedBoots) importedInstances
                 -- The modules above get facts with their own numbers of the
                 -- uniques. The desugarer of this unit reads the facts of the
                 -- check, because the checked tree has the uniques of the check.
@@ -966,50 +959,6 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                   if compileNoCode config || not success
                     then pure Nothing
                     else do
-                      let -- A failed match calls patError of the builtins, when
-                          -- the unit can see it.
-                          builtinScope = builtinFunctionScope resolvePackage availableExports
-                          runtimeErrors = Fc.withBuiltinRuntimeErrors builtinScope
-                          desugarConfigs =
-                            Map.fromList
-                              [ (name, withAsserts name (withCoverage name (runtimeErrors (withSpliceNames name (Fc.moduleDesugarConfig (primKinds primIdentity) primIdentity resolvePackage name (resolveUnitExports resolvedOutput))))))
-                              | name <- unitNames
-                              ]
-                          -- A module that ignores assertions removes each
-                          -- use of assert of the builtins.
-                          assertChoices = Map.fromList [(sourceName source, sourceModuleIgnoreAsserts source) | source <- sources]
-                          withAsserts name desugarConfig
-                            | ignoresAsserts config (join (Map.lookup name assertChoices)) = Fc.withIgnoredAsserts builtinScope desugarConfig
-                            | otherwise = desugarConfig
-                          withCoverage name desugarConfig
-                            | coversModule config name = desugarConfig {desugarCoverage = Just name}
-                            | otherwise = desugarConfig
-                          -- A quote can name a top-level name that the module does
-                          -- not export. The code that a splice makes from the quote
-                          -- refers to that name from a different module. Thus, the
-                          -- name must be public.
-                          quotedNames =
-                            MonoidMap.fromList
-                              [ (home, quotedModuleNames (fromMaybe (packageIdText (packageId resolvePackage)) (compileQuotePackageId config)) home checked)
-                              | checked <- checkedModules,
-                                let home = fromMaybe "Main" (TcSyntax.moduleName checked)
-                              ]
-                          -- A splice of a different module can get a constructor
-                          -- from reify, also when the module does not export the
-                          -- constructor. An example is Size of the package text.
-                          -- Thus, each constructor must be public.
-                          constructorNames =
-                            MonoidMap.fromList
-                              [ (home, Set.singleton (ResolutionNamespaceTerm, dciName constructor))
-                              | dataType <- Map.elems (tcInterfaceDataTypeMap checkedInterface),
-                                constructor <- dtiConstructors dataType,
-                                let TcModuleIdentity package home = dciOrigin constructor,
-                                package == packageId resolvePackage
-                              ]
-                          withSpliceNames name desugarConfig =
-                            desugarConfig {exportedNames = Set.union names <$> exportedNames desugarConfig}
-                            where
-                              names = MonoidMap.get name (quotedNames <> constructorNames)
                       (fcModules, desugarNs) <-
                         measureTime
                           ( desugarCheckedModules
@@ -1020,7 +969,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                               (moduleOutputPaths storePath (compileTarget config))
                               (\name -> maybe (T.unpack name) sourceModuleFileName (find ((== name) . sourceName) sources))
                               (\name -> any (\source -> sourceName source == name && sourceModuleUnoptimized source) sources)
-                              desugarConfigs
+                              (unitDesugarConfigs config primIdentity resolvePackage availableExports (resolveUnitExports resolvedOutput) sources checkedInterface checkedModules)
                               checkedModules
                           )
                       atomicModifyIORef' (taskBackendPhaseTimings context) (\total -> (total <> mempty {backendDesugarNs = desugarNs}, ()))
@@ -1129,6 +1078,74 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
       _ -> id
     config = taskModuleCompileConfig context
     unit = runtimeUnit runtime
+
+-- | How to desugar each module of a checked unit. The first exports are the
+-- exports that the unit can see, and the second exports are its own.
+unitDesugarConfigs :: ModuleCompileConfig -> PackageId -> Package -> ModuleExports -> ModuleExports -> [SourceModule] -> TcInterface -> [TcSyntax.Module] -> Map.Map Text DesugarConfig
+unitDesugarConfigs config primIdentity resolvePackage availableExports ownExports sources checkedInterface checkedModules =
+  Map.fromList
+    [ (name, withAsserts name (withCoverage name (runtimeErrors (withSpliceNames name (Fc.moduleDesugarConfig (primKinds primIdentity) primIdentity resolvePackage name ownExports)))))
+    | name <- map sourceName sources
+    ]
+  where
+    -- A failed match calls patError of the builtins, when the unit can see
+    -- it.
+    builtinScope = builtinFunctionScope resolvePackage availableExports
+    runtimeErrors = Fc.withBuiltinRuntimeErrors builtinScope
+    -- A module that ignores assertions removes each use of assert of the
+    -- builtins.
+    assertChoices = Map.fromList [(sourceName source, sourceModuleIgnoreAsserts source) | source <- sources]
+    withAsserts name desugarConfig
+      | ignoresAsserts config (join (Map.lookup name assertChoices)) = Fc.withIgnoredAsserts builtinScope desugarConfig
+      | otherwise = desugarConfig
+    withCoverage name desugarConfig
+      | coversModule config name = desugarConfig {desugarCoverage = Just name}
+      | otherwise = desugarConfig
+    -- A quote can name a top-level name that the module does not export. The
+    -- code that a splice makes from the quote refers to that name from a
+    -- different module. Thus, the name must be public.
+    quotedNames =
+      MonoidMap.fromList
+        [ (home, quotedModuleNames (fromMaybe (packageIdText (packageId resolvePackage)) (compileQuotePackageId config)) home checked)
+        | checked <- checkedModules,
+          let home = fromMaybe "Main" (TcSyntax.moduleName checked)
+        ]
+    -- A splice of a different module can get a constructor from reify, also
+    -- when the module does not export the constructor. An example is Size of
+    -- the package text. Thus, each constructor must be public.
+    constructorNames =
+      MonoidMap.fromList
+        [ (home, Set.singleton (ResolutionNamespaceTerm, dciName constructor))
+        | dataType <- Map.elems (tcInterfaceDataTypeMap checkedInterface),
+          constructor <- dtiConstructors dataType,
+          let TcModuleIdentity package home = dciOrigin constructor,
+          package == packageId resolvePackage
+        ]
+    withSpliceNames name desugarConfig =
+      desugarConfig {exportedNames = Set.union names <$> exportedNames desugarConfig}
+      where
+        names = MonoidMap.get name (quotedNames <> constructorNames)
+
+-- | The facts that the desugarer of a unit reads: the facts of the check of
+-- the unit, the facts of the modules that it imports, the facts of the boot
+-- files, and the imported instances.
+--
+-- The desugarer finds an imported fact in the tables of the module that
+-- declares it. The extra tables hold the facts that a unit below registered
+-- for a type constructor of a different module. The tables are lazy, thus a
+-- build without code does not make them.
+unitDesugarFacts :: PackageId -> TcInterface -> LazyMap.Map ModuleOrigin ModuleFacts -> Map.Map ModuleOrigin TcInterface -> InstanceFacts -> Fc.DesugarFacts
+unitDesugarFacts primIdentity checkedInterface importedModules bootFacts importedInstances =
+  Fc.DesugarFacts
+    { Fc.desugarFactsLocal = indexOf checkedInterface,
+      Fc.desugarFactsModules =
+        LazyMap.union
+          (LazyMap.map moduleFactsIndex importedModules)
+          (LazyMap.map indexOf bootFacts),
+      Fc.desugarFactsExtra = indexOf (tcInterfaceWithoutInstanceFacts (instanceFactsInterface importedInstances))
+    }
+  where
+    indexOf = Fc.factIndex (primKinds primIdentity) primIdentity
 
 -- | Desugar a checked unit to System FC. The result is the input of its
 -- backend task.

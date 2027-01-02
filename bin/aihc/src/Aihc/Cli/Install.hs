@@ -127,6 +127,16 @@ module Aihc.Cli.Install
     wiredInterfaceModules,
     writeArtifact,
     writeTypeArtifact,
+
+    -- * The steps of a checked unit to its objects
+
+    -- 'Aihc.Dev.Stackage' runs these steps of an install one at a time.
+    unitDesugarFacts,
+    unitDesugarConfigs,
+    desugarCheckedModules,
+    InterfaceReader (..),
+    readUnitInterfaces,
+    optimizeUnitFcModules,
   )
 where
 
@@ -373,24 +383,30 @@ import Aihc.Cli.Install.Source
 import Aihc.Cli.Install.Backend
   ( compileFcModules,
     configMergeCheck,
+    desugarCheckedModules,
     liveHeapProbe,
     noLiveProbe,
     optimizeFcProgram,
+    optimizeUnitFcModules,
     renderBackendPhaseTotals,
   )
 import Aihc.Cli.Install.Units
-  ( aliasedExports,
+  ( InterfaceReader (..),
+    aliasedExports,
     completeInstanceFacts,
     importedModuleReaches,
     localReexportExports,
     lookupRuntime,
     preparePackageUnit,
     readDependencyResults,
+    readUnitInterfaces,
     runBackendUnit,
     runDesugarUnit,
     runResolveUnit,
     runTypeUnit,
     taskModuleDocs,
+    unitDesugarConfigs,
+    unitDesugarFacts,
     unitFactsPath,
   )
 

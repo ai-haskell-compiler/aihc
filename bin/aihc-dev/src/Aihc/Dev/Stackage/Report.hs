@@ -105,7 +105,7 @@ renderReport phase corpus coverage elapsed slowest =
     total = sum [length (corpusModules package) + length [() | CorpusProblem (Just _) _ <- corpusProblems package] | package <- corpus]
     seconds :: Word64 -> Double
     seconds time = fromIntegral time / 1e9
-    totalCost cost = costParse cost + costResolve cost + costTypecheck cost
+    totalCost cost = sum (map ($ cost) [costParse, costResolve, costTypecheck, costDesugar, costOptimize, costCodegen])
     phaseRows =
       [ (PhaseParse, [("parse", costParse)]),
         ( PhaseResolve,
@@ -121,6 +121,18 @@ renderReport phase corpus coverage elapsed slowest =
           [ ("typecheck", costTypecheck),
             ("  read interfaces", costTypecheckRead),
             ("  write interfaces", costTypecheckWrite)
+          ]
+        ),
+        (PhaseDesugar, [("desugar", costDesugar)]),
+        ( PhaseOptimize,
+          [ ("optimize", costOptimize),
+            ("  read interfaces", costOptimizeRead)
+          ]
+        ),
+        ( PhaseCodegen,
+          [ ("codegen", costCodegen),
+            ("  GRIN", costCodegenGrin),
+            ("  native code", costCodegenNative)
           ]
         )
       ]

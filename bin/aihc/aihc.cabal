@@ -474,6 +474,7 @@ library
     Aihc.Lir.Syntax
     Aihc.Native
     Aihc.Native.ChildOutput
+    Aihc.Native.Emit
     Aihc.Native.Load
     Aihc.Native.Template
     Aihc.Prim.Wiring
@@ -533,7 +534,6 @@ library
     Aihc.Lir.Shape
     Aihc.Lir.Simplify
     Aihc.Native.Elf
-    Aihc.Native.Emit
     Aihc.Native.HostLevel
     Aihc.Native.Lir
     Aihc.Native.Lir.Backend

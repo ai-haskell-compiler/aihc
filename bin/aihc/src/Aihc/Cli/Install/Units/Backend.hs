@@ -1,7 +1,9 @@
 
 -- | The task that compiles a unit to code.
 module Aihc.Cli.Install.Units.Backend
-  ( runBackendUnit,
+  ( InterfaceReader (..),
+    readUnitInterfaces,
+    runBackendUnit,
     withCurrentInterfaces,
   )
 where
@@ -41,9 +43,9 @@ import Aihc.Cli.Install.Types
     stableHash,
     unitLabel,
   )
-import Aihc.Cli.Install.Units.Stamp (moduleInterfacePath, publishToCache, unitBackendPaths, unitCacheKey, unitRootsPath, unitStampPath, writeUnitStamp)
+import Aihc.Cli.Install.Units.Stamp (publishToCache, unitBackendPaths, unitCacheKey, unitRootsPath, unitStampPath, writeUnitStamp)
 import Aihc.Cli.InterfaceSlice (UnitRoots (..), sliceDigest)
-import Aihc.Cli.ModuleProvider (providerInterfacePaths, providerPackageRoots, providerReadInterface)
+import Aihc.Cli.ModuleProvider (ModuleProvider, providerInterfacePaths, providerOriginInterfacePath, providerPackageRoots, providerReadInterface)
 import Aihc.Cli.StageReport (Stage (..), addNativeStepTimes, addPassTimes, addStageTime, markStageReused, stageClockNSec)
 import Aihc.Fc qualified as Fc
 import Aihc.Native.Emit (nativeStepName)
@@ -218,7 +220,7 @@ backendStartDigest context runtime unitCode
   | otherwise =
       T.pack . stableHash $
         TE.encodeUtf8 unitCode
-          : [ BS8.pack (show [(packageIdText package, name) | ((package, name), _) <- unitInterfaceStart context (runtimeUnit runtime)]),
+          : [ BS8.pack (show [(packageIdText package, name) | ((package, name), _) <- unitInterfaceStart (taskInterfaceReader context) (runtimeUnit runtime)]),
               BS8.pack (show [name | (name, UnitId identifier) <- Map.toAscList (taskModuleUnits context), identifier `IntSet.member` sourceUnitBelow (runtimeUnit runtime)]),
               BS8.pack (show [(packageIdText package, takeFileName root) | (package, root) <- providerPackageRoots (taskModuleProvider context)])
             ]
@@ -258,7 +260,36 @@ sameBackendStart context runtime backend startDigest stamp
       current <- maybe (pure Nothing) (\unitStamp -> withCurrentInterfaces context (runtimeUnit runtime) unitStamp (backendStampExternalFiles stamp)) recorded
       pure (unitStampBackend =<< current)
   where
-    interfaceOf (package, name) = moduleInterfacePath context (PackageId package) name
+    interfaceOf (package, name) = moduleInterfacePath (taskInterfaceReader context) (PackageId package) name
+
+-- | The package whose units read optimizer interfaces.
+data InterfaceReader = InterfaceReader
+  { readerConfig :: !ModuleCompileConfig,
+    readerPackage :: !Package,
+    -- | The directory of the artifacts of the package.
+    readerStorePath :: !FilePath,
+    readerProvider :: !ModuleProvider,
+    -- | The unit of each module of the package.
+    readerModuleUnits :: !(Map.Map Text UnitId)
+  }
+
+taskInterfaceReader :: PackageTaskContext -> InterfaceReader
+taskInterfaceReader context =
+  InterfaceReader
+    { readerConfig = taskModuleCompileConfig context,
+      readerPackage = taskResolvePackage context,
+      readerStorePath = taskStorePath context,
+      readerProvider = taskModuleProvider context,
+      readerModuleUnits = taskModuleUnits context
+    }
+
+-- | The path of the interface of a module of the package of the reader, or
+-- of a package that it can read.
+moduleInterfacePath :: InterfaceReader -> PackageId -> Text -> Maybe FilePath
+moduleInterfacePath reader package name
+  | package == packageId (readerPackage reader) =
+      Just (outputInterfacePath (moduleOutputPaths (readerStorePath reader) (compileTarget (readerConfig reader)) name))
+  | otherwise = providerOriginInterfacePath (readerProvider reader) package name
 
 -- | Whether a unit can read the interface of a module of its package.
 --
@@ -267,32 +298,32 @@ sameBackendStart context runtime backend startDigest stamp
 -- A module that the unit sees through a boot file can be in a unit
 -- above. Its interface is not ready, or it is from an earlier build.
 -- A value of such a module stays an external call, as in GHC.
-interfaceIsBelow :: PackageTaskContext -> SourceUnit -> Text -> Bool
-interfaceIsBelow context unit name =
-  case Map.lookup name (taskModuleUnits context) of
+interfaceIsBelow :: InterfaceReader -> SourceUnit -> Text -> Bool
+interfaceIsBelow reader unit name =
+  case Map.lookup name (readerModuleUnits reader) of
     Just (UnitId identifier) -> identifier `IntSet.member` sourceUnitBelow unit
     Nothing -> True
 
 -- | The interfaces of the modules that a unit imports, by package unit and
 -- module.
-unitInterfaceStart :: PackageTaskContext -> SourceUnit -> [((PackageId, Text), FilePath)]
-unitInterfaceStart context unit
+unitInterfaceStart :: InterfaceReader -> SourceUnit -> [((PackageId, Text), FilePath)]
+unitInterfaceStart reader unit
   | compileModuleInterfaces config = concatMap candidatePaths (nub (concatMap sourceDependencies optimized))
   | otherwise = []
   where
-    config = taskModuleCompileConfig context
+    config = readerConfig reader
     own = map sourceName (sourceUnitSources unit)
     -- The passes of a module that asks for no optimization read no
     -- interfaces.
     optimized = filter (not . sourceModuleUnoptimized) (sourceUnitSources unit)
-    resolvePackage = taskResolvePackage context
+    resolvePackage = readerPackage reader
     candidatePaths dependency@(qualifier, name) =
-      [ ((packageId resolvePackage, name), outputInterfacePath (moduleOutputPaths (taskStorePath context) (compileTarget config) name))
+      [ ((packageId resolvePackage, name), outputInterfacePath (moduleOutputPaths (readerStorePath reader) (compileTarget config) name))
       | importCanBeLocal (packageName resolvePackage) qualifier,
         name `notElem` own,
-        interfaceIsBelow context unit name
+        interfaceIsBelow reader unit name
       ]
-        <> providerInterfacePaths (taskModuleProvider context) (importSelects resolvePackage own dependency) name
+        <> providerInterfacePaths (readerProvider reader) (importSelects resolvePackage own dependency) name
 
 -- | What a unit gets from the optimizer interfaces.
 data InterfaceSelection = InterfaceSelection
@@ -317,7 +348,7 @@ withSelection selection stamp =
 -- interfaces.
 selectInterfaces :: PackageTaskContext -> SourceUnit -> Fc.InterfaceRoots -> IO InterfaceSelection
 selectInterfaces context unit roots = do
-  (offered, missing, search) <- readUnitInterfaces context unit roots
+  (offered, missing, search) <- readUnitInterfaces (taskInterfaceReader context) unit roots
   files <- stampExternalFiles (taskStampRoots context) (map fst offered)
   let programs = map snd offered
       complete = Fc.interfaceSlice (taskPrimIdentity context) programs search
@@ -337,15 +368,15 @@ selectInterfaces context unit roots = do
 -- Each path is read at most once per unit and enters the backend stamp.
 -- The result also has the package unit and the name of each module whose
 -- interface is not there, and the search, for 'Fc.interfaceSlice'.
-readUnitInterfaces :: PackageTaskContext -> SourceUnit -> Fc.InterfaceRoots -> IO ([(FilePath, Fc.Program)], [(Text, Text)], Fc.InterfaceSearch)
-readUnitInterfaces context unit roots
+readUnitInterfaces :: InterfaceReader -> SourceUnit -> Fc.InterfaceRoots -> IO ([(FilePath, Fc.Program)], [(Text, Text)], Fc.InterfaceSearch)
+readUnitInterfaces reader unit roots
   | not (compileModuleInterfaces config) = pure ([], [], fst start)
-  | otherwise = uncurry (load Set.empty Map.empty [] (unitInterfaceStart context unit)) start
+  | otherwise = uncurry (load Set.empty Map.empty [] (unitInterfaceStart reader unit)) start
   where
     start = Fc.startInterfaceSearch roots
-    config = taskModuleCompileConfig context
+    config = readerConfig reader
     own = map sourceName (sourceUnitSources unit)
-    ownPackage = packageId (taskResolvePackage context)
+    ownPackage = packageId (readerPackage reader)
     -- Many values come from one module, so the modules come first, and
     -- each module gives its path one time.
     referencedPaths references =
@@ -359,8 +390,8 @@ readUnitInterfaces context unit roots
                   Fc.OriginTop identity name <- [Fc.nameOrigin value]
                 ]
             ),
-        identity /= ownPackage || (name `notElem` own && interfaceIsBelow context unit name),
-        path <- maybeToList (moduleInterfacePath context identity name)
+        identity /= ownPackage || (name `notElem` own && interfaceIsBelow reader unit name),
+        path <- maybeToList (moduleInterfacePath reader identity name)
       ]
     -- Follow only bodies and rules that the unit can use. Each round reads
     -- the interfaces that the new references name. The search keeps its
@@ -376,25 +407,25 @@ readUnitInterfaces context unit roots
       if Map.null paths
         then pure (nubOrdOn fst (Map.elems loaded), missing, search)
         else do
-          found <- mapM (readInterface context) paths
+          found <- mapM (readInterface reader) paths
           let more = Map.mapMaybe id found
               absent = [(packageIdText package, name) | ((package, name), Nothing) <- Map.toAscList found]
               (search', references') = Fc.extendInterfaceSearch (map snd (Map.elems more)) search
           load (seen <> Map.keysSet paths) (Map.union loaded more) (missing <> absent) [] search' references'
 
 -- | Read an optimizer interface, if the file exists.
-readInterface :: PackageTaskContext -> FilePath -> IO (Maybe (FilePath, Fc.Program))
-readInterface context path = do
+readInterface :: InterfaceReader -> FilePath -> IO (Maybe (FilePath, Fc.Program))
+readInterface reader path = do
   exists <- doesFileExist path
   if not exists
     then pure Nothing
     else do
-      program <- providerReadInterface (taskModuleProvider context) path $ do
+      program <- providerReadInterface (readerProvider reader) path $ do
         loaded <- Fc.readProgramFile path
         case loaded of
           Left message -> ioError (userError ("Invalid System FC interface " <> T.unpack message))
           Right program -> do
-            compileVerbose (taskModuleCompileConfig context) ("Read FC interface: " <> path)
+            compileVerbose (readerConfig reader) ("Read FC interface: " <> path)
             pure program
       pure (Just (path, program))
 
