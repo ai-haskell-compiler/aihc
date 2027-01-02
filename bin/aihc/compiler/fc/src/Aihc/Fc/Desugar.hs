@@ -754,7 +754,7 @@ dsDecl ::
   Syn.Decl ->
   Either String [Decl]
 dsDecl env package moduleName' dataTypes tyCons classes typeFamilyInstances bindings decl =
-  case decl of
+  case peelDeclSourceSpan decl of
     Syn.DeclDataFamilyInst Syn.DataFamilyInst {Syn.dataFamilyInstInfo = Just familyInfo} ->
       convertDataFamilyInst env package moduleName' bindings familyInfo
     Syn.DeclTypeFamilyInst Syn.TypeFamilyInst {Syn.typeFamilyInstInfo = Just familyEquation} ->
@@ -763,69 +763,64 @@ dsDecl env package moduleName' dataTypes tyCons classes typeFamilyInstances bind
       -- The associated type family equations of an instance, explicit
       -- ones and instantiated class defaults, become axioms.
       mapM (convertTypeFamilyEquation env) (tcInstanceAssociatedTypes instanceAnnotation)
-    Syn.DeclTc _ inner -> dsDecl env package moduleName' dataTypes tyCons classes typeFamilyInstances bindings inner
-    Syn.DeclSourceSpan _ inner -> dsDecl env package moduleName' dataTypes tyCons classes typeFamilyInstances bindings inner
-    Syn.DeclError _ inner -> dsDecl env package moduleName' dataTypes tyCons classes typeFamilyInstances bindings inner
-    _ ->
-      case peelDeclSourceSpan decl of
-        Syn.DeclData dataDecl -> do
-          info <- lookupDataType DataTyCon package moduleName' (unqualifiedNameText (binderHeadName (dataDeclHead dataDecl))) dataTypes
-          (: []) <$> convertDataType env info
-        -- A @type data@ declaration becomes a data type too. No term
-        -- uses its constructors.
-        Syn.DeclTypeData dataDecl -> do
-          info <- lookupDataType DataTyCon package moduleName' (unqualifiedNameText (binderHeadName (dataDeclHead dataDecl))) dataTypes
-          (: []) <$> convertDataType env info
-        Syn.DeclTypeSyn synonymDecl -> do
-          info <- lookupSynonym package moduleName' (unqualifiedNameText (binderHeadName (typeSynHead synonymDecl))) tyCons
-          convertSynonym env info
-        Syn.DeclClass classDecl -> do
-          info <- lookupClassInfo package moduleName' (unqualifiedNameText (binderHeadName (Syn.classDeclHead classDecl))) classes
-          -- Nominal equality in a context is a coercion, not a dictionary.
-          -- Its dictionary type still exists: it is what @a ~ b@ denotes
-          -- inside a type, such as the right-hand side of a
-          -- constraint-kinded family equation.
-          classDecls <- convertClass env info
-          -- Each associated type family of the class is an empty family
-          -- type, the same as a top-level family declaration.
-          families <-
-            mapM
-              ( \associated -> do
-                  let familyName = tyConName (atiTyCon associated)
-                  familyInfo <- lookupTyConFlavor TypeFamilyTyCon package moduleName' familyName tyCons
-                  convertEmptyFamily env (associatedFamilyParamNames familyName classDecl) Nominal familyInfo
-              )
-              (ciAssociatedTypes info)
-          pure (classDecls <> families)
-        Syn.DeclNewtype newtypeDecl ->
-          convertNewtype env
-            =<< lookupDataType NewtypeTyCon package moduleName' (unqualifiedNameText (binderHeadName (Syn.newtypeDeclHead newtypeDecl))) dataTypes
-        Syn.DeclDataFamilyDecl familyDecl -> do
-          info <- lookupTyConFlavor DataFamilyTyCon package moduleName' (unqualifiedNameText (binderHeadName (Syn.dataFamilyDeclHead familyDecl))) tyCons
-          (: []) <$> convertEmptyFamily env (map tyVarBinderName (binderHeadParams (Syn.dataFamilyDeclHead familyDecl))) Nominal info
-        Syn.DeclTypeFamilyDecl familyDecl -> do
-          let familyName = typeFamilyDeclName familyDecl
-          info <- lookupTyConFlavor TypeFamilyTyCon package moduleName' familyName tyCons
-          typeDecl <- convertEmptyFamily env (map tyVarBinderName (typeFamilyDeclParams familyDecl)) Nominal info
-          axioms <-
-            mapM
-              (convertTypeFamilyEquation env)
-              [ equation
-              | equation <- Map.elems typeFamilyInstances,
-                tfiiClosed equation,
-                tfiiFamilyName equation == familyName,
-                let TcModuleIdentity originPackage originModule = tfiiOrigin equation,
-                originPackage == package,
-                originModule == moduleName'
-              ]
-          pure (typeDecl : axioms)
-        Syn.DeclForeign foreignDecl ->
-          case Syn.foreignCallConv foreignDecl of
-            Syn.CPrim -> Right []
-            Syn.CCall -> Right []
-            Syn.CApi -> Right []
-            callConv -> Left ("unsupported System FC foreign calling convention: " <> show callConv)
-        _ -> Right []
+    Syn.DeclData dataDecl -> do
+      info <- lookupDataType DataTyCon package moduleName' (unqualifiedNameText (binderHeadName (dataDeclHead dataDecl))) dataTypes
+      (: []) <$> convertDataType env info
+    -- A @type data@ declaration becomes a data type too. No term
+    -- uses its constructors.
+    Syn.DeclTypeData dataDecl -> do
+      info <- lookupDataType DataTyCon package moduleName' (unqualifiedNameText (binderHeadName (dataDeclHead dataDecl))) dataTypes
+      (: []) <$> convertDataType env info
+    Syn.DeclTypeSyn synonymDecl -> do
+      info <- lookupSynonym package moduleName' (unqualifiedNameText (binderHeadName (typeSynHead synonymDecl))) tyCons
+      convertSynonym env info
+    Syn.DeclClass classDecl -> do
+      info <- lookupClassInfo package moduleName' (unqualifiedNameText (binderHeadName (Syn.classDeclHead classDecl))) classes
+      -- Nominal equality in a context is a coercion, not a dictionary.
+      -- Its dictionary type still exists: it is what @a ~ b@ denotes
+      -- inside a type, such as the right-hand side of a
+      -- constraint-kinded family equation.
+      classDecls <- convertClass env info
+      -- Each associated type family of the class is an empty family
+      -- type, the same as a top-level family declaration.
+      families <-
+        mapM
+          ( \associated -> do
+              let familyName = tyConName (atiTyCon associated)
+              familyInfo <- lookupTyConFlavor TypeFamilyTyCon package moduleName' familyName tyCons
+              convertEmptyFamily env (associatedFamilyParamNames familyName classDecl) Nominal familyInfo
+          )
+          (ciAssociatedTypes info)
+      pure (classDecls <> families)
+    Syn.DeclNewtype newtypeDecl ->
+      convertNewtype env
+        =<< lookupDataType NewtypeTyCon package moduleName' (unqualifiedNameText (binderHeadName (Syn.newtypeDeclHead newtypeDecl))) dataTypes
+    Syn.DeclDataFamilyDecl familyDecl -> do
+      info <- lookupTyConFlavor DataFamilyTyCon package moduleName' (unqualifiedNameText (binderHeadName (Syn.dataFamilyDeclHead familyDecl))) tyCons
+      (: []) <$> convertEmptyFamily env (map tyVarBinderName (binderHeadParams (Syn.dataFamilyDeclHead familyDecl))) Nominal info
+    Syn.DeclTypeFamilyDecl familyDecl -> do
+      let familyName = typeFamilyDeclName familyDecl
+      info <- lookupTyConFlavor TypeFamilyTyCon package moduleName' familyName tyCons
+      typeDecl <- convertEmptyFamily env (map tyVarBinderName (typeFamilyDeclParams familyDecl)) Nominal info
+      axioms <-
+        mapM
+          (convertTypeFamilyEquation env)
+          [ equation
+          | equation <- Map.elems typeFamilyInstances,
+            tfiiClosed equation,
+            tfiiFamilyName equation == familyName,
+            let TcModuleIdentity originPackage originModule = tfiiOrigin equation,
+            originPackage == package,
+            originModule == moduleName'
+          ]
+      pure (typeDecl : axioms)
+    Syn.DeclForeign foreignDecl ->
+      case Syn.foreignCallConv foreignDecl of
+        Syn.CPrim -> Right []
+        Syn.CCall -> Right []
+        Syn.CApi -> Right []
+        callConv -> Left ("unsupported System FC foreign calling convention: " <> show callConv)
+    _ -> Right []
 
 -- | The parameter names of an associated type family, as written in the
 -- class body.

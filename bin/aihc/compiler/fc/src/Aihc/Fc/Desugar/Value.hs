@@ -220,15 +220,10 @@ desugarPatSynDecl declaration =
     Nothing -> pure []
 
 patSynDeclAnnotation :: Syn.Decl -> Maybe (Syn.PatSynEquations, Syn.PatSynDecl)
-patSynDeclAnnotation = go
-  where
-    go declaration =
-      case declaration of
-        Syn.DeclSourceSpan _ inner -> go inner
-        Syn.DeclError _ inner -> go inner
-        Syn.DeclTc _ inner -> go inner
-        Syn.DeclPatSyn patSyn -> (,patSyn) <$> Syn.patSynDeclEquations patSyn
-        _ -> Nothing
+patSynDeclAnnotation declaration =
+  case Syn.peelDeclSourceSpan declaration of
+    Syn.DeclPatSyn patSyn -> (,patSyn) <$> Syn.patSynDeclEquations patSyn
+    _ -> Nothing
 
 -- | The matcher or the builder of a pattern synonym as an ordinary
 -- top-level function. The type checker registers its type.
@@ -261,15 +256,12 @@ desugarEarlyDecl declaration =
       | Syn.foreignDirection foreignDecl == Syn.ForeignExport -> desugarForeignExport annotation foreignPlan foreignDecl
       | otherwise -> desugarForeign foreignPlan foreignDecl
     Nothing ->
-      case declaration of
+      case Syn.peelDeclSourceSpan declaration of
         Syn.DeclClass classDecl
           | Just classAnnotation <- Syn.classDeclTc classDecl ->
               (<>)
                 <$> desugarClassSelectors classDecl classAnnotation
                 <*> desugarClassDefaults classDecl
-        Syn.DeclTc _ inner -> desugarEarlyDecl inner
-        Syn.DeclSourceSpan _ inner -> desugarEarlyDecl inner
-        Syn.DeclError _ inner -> desugarEarlyDecl inner
         Syn.DeclData dataDecl -> desugarRecordSelectors (Syn.dataDeclConstructors dataDecl)
         Syn.DeclNewtype newtypeDecl -> desugarRecordSelectors (maybeToList (Syn.newtypeDeclConstructor newtypeDecl))
         Syn.DeclDataFamilyInst familyInst -> desugarRecordSelectors (Syn.dataFamilyInstConstructors familyInst)
@@ -577,10 +569,7 @@ methodFieldType className classTyVars method = do
 
 desugarInstanceDecl :: Syn.Decl -> ValueM [Decl]
 desugarInstanceDecl declaration =
-  case declaration of
-    Syn.DeclTc _ inner -> desugarInstanceDecl inner
-    Syn.DeclSourceSpan _ inner -> desugarInstanceDecl inner
-    Syn.DeclError _ inner -> desugarInstanceDecl inner
+  case Syn.peelDeclSourceSpan declaration of
     Syn.DeclInstance instanceDecl ->
       case Syn.instanceDeclTc instanceDecl of
         -- The code of a derived instance has the span of its @deriving@

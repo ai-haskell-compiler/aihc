@@ -245,10 +245,7 @@ quotedModuleNames package home modu
     visit children expr =
       TcWalk.collected (maybe [] pure (select expr)) *> children expr
     derivedLiftInstances decl =
-      case decl of
-        Tc.DeclSourceSpan _ inner -> derivedLiftInstances inner
-        Tc.DeclTc _ inner -> derivedLiftInstances inner
-        Tc.DeclError _ inner -> derivedLiftInstances inner
+      case Tc.peelDeclSourceSpan decl of
         Tc.DeclInstance instanceDecl
           | Just _ <- Tc.instanceDeclDerived instanceDecl,
             maybe True isLift (Tc.instanceDeclTc instanceDecl) ->

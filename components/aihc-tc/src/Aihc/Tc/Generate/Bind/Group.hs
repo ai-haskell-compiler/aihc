@@ -385,12 +385,10 @@ replaceDeclFunctionMatches matches decl =
 collectRawSigs :: [Decl] -> TcM (Map Entity Type)
 collectRawSigs decls = Map.fromList . concat <$> mapM extractSig decls
   where
-    extractSig (DeclTypeSig names ty) =
-      mapM (fmap (,ty) . resolvedLocalTermKey) names
-    extractSig (DeclSourceSpan _ inner) = extractSig inner
-    extractSig (DeclTc _ inner) = extractSig inner
-    extractSig (DeclError _ inner) = extractSig inner
-    extractSig _ = pure []
+    extractSig decl =
+      case peelDeclSourceSpan decl of
+        DeclTypeSig names ty -> mapM (fmap (,ty) . resolvedLocalTermKey) names
+        _ -> pure []
 
 hasPartialTypeSig :: Decl -> Bool
 hasPartialTypeSig decl =

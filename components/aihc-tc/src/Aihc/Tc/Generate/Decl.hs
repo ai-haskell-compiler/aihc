@@ -180,7 +180,7 @@ tcModuleSccHeaders decideLayouts resolvedModules' = withPolyKindOrigins polyKind
           let groupKeys = Set.fromList (concatMap declarationTypeKeys group)
           signatureSchemes <- convertStandaloneKindSignatures initialKeys polyKindOrigins group (Map.restrictKeys standaloneKindSignatures groupKeys)
           headerSchemes <- completeClassHeaderSchemes signedKeys group
-          mapM_ (atDecl (registerTypeDeclHeader associatedFamilyClasses (signatureSchemes <> headerSchemes))) group
+          mapM_ (atDecl (registerTypeDeclHeader associatedFamilyClasses (signatureSchemes <> headerSchemes) . peelDeclSourceSpan)) group
   mapM_ (atDecl (predeclareTypeConstructor Nothing)) declarations
   mapM_ (atDecl predeclareTypeLevelDataConstructors) declarations
   mapM_ (atDecl registerDeclaredRecordPatSyn) declarations
@@ -883,31 +883,29 @@ checkUserSig userSig = do
       }
 
 registerStructuralDecl :: TcModuleIdentity -> Decl -> TcM [TcBindingResult]
-registerStructuralDecl origin (DeclData dataDecl) = registerDataConstructors False origin dataDecl
-registerStructuralDecl origin (DeclTypeData dataDecl) = registerDataConstructors True origin dataDecl
-registerStructuralDecl origin (DeclNewtype newtypeDecl) = registerNewtypeConstructor origin newtypeDecl
-registerStructuralDecl origin (DeclDataFamilyInst familyInst) = registerDataFamilyInstance origin familyInst
-registerStructuralDecl origin (DeclTypeFamilyDecl familyDecl) = registerClosedTypeFamilyEquations origin familyDecl
-registerStructuralDecl origin (DeclTypeFamilyInst familyInst) = registerTypeFamilyInstance origin familyInst
-registerStructuralDecl origin (DeclClass classDecl) = registerClassDecl origin classDecl
-registerStructuralDecl origin (DeclInstance instanceDecl)
-  | Just TcDerivedInstance {tcDerivedByClause = True} <- instanceDeclDerived instanceDecl = withUndecidableInstances (registerInstanceDecl origin instanceDecl)
-  | otherwise = registerInstanceDecl origin instanceDecl
--- An instance of a deriving clause takes its context from the instance
--- that it coerces or from the fields of the type. GHC checks the
--- functional dependencies of such an instance with the liberal coverage
--- condition, also without UndecidableInstances: @newtype MFSolverT v n m
--- a = ... deriving (MonadReader s)@ has the context @MonadReader s m@,
--- which gives @s@ from @m@. A standalone deriving declaration states its
--- context, and GHC checks it as a written instance.
-registerStructuralDecl origin (DeclSourceSpan _ inner) = registerStructuralDecl origin inner
-registerStructuralDecl origin (DeclTc _ inner) = registerStructuralDecl origin inner
-registerStructuralDecl origin (DeclError _ inner) = registerStructuralDecl origin inner
-registerStructuralDecl _ _ = pure []
+registerStructuralDecl origin declaration =
+  case peelDeclSourceSpan declaration of
+    DeclData dataDecl -> registerDataConstructors False origin dataDecl
+    DeclTypeData dataDecl -> registerDataConstructors True origin dataDecl
+    DeclNewtype newtypeDecl -> registerNewtypeConstructor origin newtypeDecl
+    DeclDataFamilyInst familyInst -> registerDataFamilyInstance origin familyInst
+    DeclTypeFamilyDecl familyDecl -> registerClosedTypeFamilyEquations origin familyDecl
+    DeclTypeFamilyInst familyInst -> registerTypeFamilyInstance origin familyInst
+    DeclClass classDecl -> registerClassDecl origin classDecl
+    DeclInstance instanceDecl
+      | Just TcDerivedInstance {tcDerivedByClause = True} <- instanceDeclDerived instanceDecl -> withUndecidableInstances (registerInstanceDecl origin instanceDecl)
+      | otherwise -> registerInstanceDecl origin instanceDecl
+    -- An instance of a deriving clause takes its context from the instance
+    -- that it coerces or from the fields of the type. GHC checks the
+    -- functional dependencies of such an instance with the liberal coverage
+    -- condition, also without UndecidableInstances: @newtype MFSolverT v n m
+    -- a = ... deriving (MonadReader s)@ has the context @MonadReader s m@,
+    -- which gives @s@ from @m@. A standalone deriving declaration states its
+    -- context, and GHC checks it as a written instance.
+    _ -> pure []
 
 isInstanceDecl :: Decl -> Bool
-isInstanceDecl (DeclSourceSpan _ inner) = isInstanceDecl inner
-isInstanceDecl (DeclTc _ inner) = isInstanceDecl inner
-isInstanceDecl (DeclError _ inner) = isInstanceDecl inner
-isInstanceDecl DeclInstance {} = True
-isInstanceDecl _ = False
+isInstanceDecl decl =
+  case peelDeclSourceSpan decl of
+    DeclInstance {} -> True
+    _ -> False

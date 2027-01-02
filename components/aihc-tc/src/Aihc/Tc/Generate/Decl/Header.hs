@@ -95,15 +95,13 @@ collectStandaloneKindSignatures :: [Decl] -> Map GlobalName Type
 collectStandaloneKindSignatures = Map.fromList . mapMaybe collect
   where
     collect declaration =
-      case declaration of
-        DeclSourceSpan _ inner -> collect inner
-        DeclTc _ inner -> collect inner
-        DeclError _ inner -> collect inner
+      case peelDeclSourceSpan declaration of
         DeclStandaloneKindSig name kind -> (,kind) <$> resolvedTypeKey name
         _ -> Nothing
 
 -- | Register the head of a type-level declaration. A type constructor is
 -- not a term binding, so this reports nothing: it only stores the kind.
+-- The declaration must have no annotation or error wrapper.
 registerTypeDeclHeader :: Map GlobalName (BinderHead UnqualifiedName) -> Map GlobalName TypeScheme -> Decl -> TcM ()
 registerTypeDeclHeader _ kindSchemes (DeclData dataDecl) =
   registerDataDeclHeader (resolvedTypeKey (binderHeadName (dataDeclHead dataDecl)) >>= (`Map.lookup` kindSchemes)) dataDecl
@@ -168,9 +166,6 @@ registerTypeDeclHeader _ kindSchemes (DeclClass classDecl) = do
           familyDecl
     )
     (classDeclTypeFamilies classDecl)
-registerTypeDeclHeader associatedClasses kindSchemes (DeclSourceSpan _ inner) = registerTypeDeclHeader associatedClasses kindSchemes inner
-registerTypeDeclHeader associatedClasses kindSchemes (DeclTc _ inner) = registerTypeDeclHeader associatedClasses kindSchemes inner
-registerTypeDeclHeader associatedClasses kindSchemes (DeclError _ inner) = registerTypeDeclHeader associatedClasses kindSchemes inner
 registerTypeDeclHeader _ _ _ = pure ()
 
 -- | The kind of each class parameter, by its name, from the predeclared
@@ -269,10 +264,7 @@ completeClassHeaderSchemes signed declarations = do
 -- and it gets the scheme.
 predeclareTypeConstructor :: Maybe (GlobalName, TypeScheme) -> Decl -> TcM ()
 predeclareTypeConstructor knownScheme declaration =
-  case declaration of
-    DeclSourceSpan _ inner -> predeclareTypeConstructor knownScheme inner
-    DeclTc _ inner -> predeclareTypeConstructor knownScheme inner
-    DeclError _ inner -> predeclareTypeConstructor knownScheme inner
+  case peelDeclSourceSpan declaration of
     DeclTypeData dataDeclaration -> predeclareTypeConstructor knownScheme (DeclData dataDeclaration)
     DeclData dataDeclaration ->
       let binder = binderHeadName (dataDeclHead dataDeclaration)
@@ -757,23 +749,31 @@ registerTypeSynonymHeader maybeKindScheme typeSynDecl = do
   let synonym = TypeSynonymInfo (map paramTyVar paramInfos) Nothing
   storeTyConInfo (newTyConInfo tyName tyCon SynonymTyCon declaredKindScheme) {tciTypeSynonym = Just synonym}
 
+-- | Store the body of a type synonym, for the forward references of its
+-- group.
 registerTypeSynonymBody :: Decl -> TcM ()
-registerTypeSynonymBody (DeclSourceSpan _ inner) = registerTypeSynonymBody inner
-registerTypeSynonymBody (DeclTc _ inner) = registerTypeSynonymBody inner
-registerTypeSynonymBody (DeclError _ inner) = registerTypeSynonymBody inner
-registerTypeSynonymBody (DeclTypeSyn typeSynDecl) = do
-  let tyBinder = binderHeadName (typeSynHead typeSynDecl)
-      tyName = unqualifiedNameText tyBinder
-  maybeInfo <- lookupDeclaredTyCon tyBinder
-  case maybeInfo of
-    Just info
-      | Just synonym <- tciTypeSynonym info -> do
-          let params = tsiParams synonym
-              tvEnv = synonymBodyScope (tciKindScheme info) (binderHeadParams (typeSynHead typeSynDecl)) params
-          (body, _) <- convertSurfaceTypeWithKinds tvEnv (typeSynBody typeSynDecl)
-          replaceTyConEnvPermanent (info {tciTypeSynonym = Just (synonym {tsiBody = Just body})})
-    _ -> missingTypeInfo ("type synonym " <> T.unpack tyName)
-registerTypeSynonymBody _ = pure ()
+registerTypeSynonymBody = storeTypeSynonymBody (\_ _ (body, _) -> pure body)
+
+-- | Convert the body of a type synonym, and store the result of the
+-- action on it. The action gets the declared kind of the result, the
+-- source of the body, and the body with its kind.
+storeTypeSynonymBody :: (TcType -> Type -> (TcType, TcType) -> TcM TcType) -> Decl -> TcM ()
+storeTypeSynonymBody finish decl =
+  case peelDeclSourceSpan decl of
+    DeclTypeSyn typeSynDecl -> do
+      let tyBinder = binderHeadName (typeSynHead typeSynDecl)
+          source = typeSynBody typeSynDecl
+      maybeInfo <- lookupDeclaredTyCon tyBinder
+      case maybeInfo of
+        Just info
+          | Just synonym <- tciTypeSynonym info -> do
+              let params = tsiParams synonym
+                  tvEnv = synonymBodyScope (tciKindScheme info) (binderHeadParams (typeSynHead typeSynDecl)) params
+                  resultKind = typeResultKind (length params) (typeSchemeBody (tciKindScheme info))
+              body <- convertSurfaceTypeWithKinds tvEnv source >>= finish resultKind source
+              replaceTyConEnvPermanent (info {tciTypeSynonym = Just (synonym {tsiBody = Just body})})
+        _ -> missingTypeInfo ("type synonym " <> T.unpack (unqualifiedNameText tyBinder))
+    _ -> pure ()
 
 -- | The type variables that the body of a synonym can use: the
 -- parameters, the kind variables that the parameter kinds mention, and
@@ -800,32 +800,18 @@ invisibleHeadBinders :: TypeScheme -> [TyVarBinder] -> [(Text, TyVarId)]
 invisibleHeadBinders (Scheme _ specified _ _) binders =
   zip [tyVarBinderName binder | binder <- binders, tyVarBinderVisibility binder == TyVarBInvisible] specified
 
+-- | Check the kind of the body of a type synonym.
+--
+-- The stored body must name the kind variables of the synonym's own kind
+-- scheme, so that each expansion instantiates them afresh. A kind
+-- annotation in the body leaves kind metas behind ('TKindSig'). The
+-- declared kind has just fixed them, so this conversion replaces the one
+-- that 'registerTypeSynonymBody' stored.
 checkTypeSynonymBody :: Decl -> TcM ()
-checkTypeSynonymBody (DeclSourceSpan _ inner) = checkTypeSynonymBody inner
-checkTypeSynonymBody (DeclTc _ inner) = checkTypeSynonymBody inner
-checkTypeSynonymBody (DeclError _ inner) = checkTypeSynonymBody inner
-checkTypeSynonymBody (DeclTypeSyn typeSynDecl) = do
-  let tyBinder = binderHeadName (typeSynHead typeSynDecl)
-      tyName = unqualifiedNameText tyBinder
-  maybeInfo <- lookupDeclaredTyCon tyBinder
-  case maybeInfo of
-    Just info
-      | Just synonym <- tciTypeSynonym info -> do
-          let params = tsiParams synonym
-              tvEnv = synonymBodyScope (tciKindScheme info) (binderHeadParams (typeSynHead typeSynDecl)) params
-              resultKind = typeResultKind (length params) (typeSchemeBody (tciKindScheme info))
-          (body, bodyKind) <- convertSurfaceTypeWithKinds tvEnv (typeSynBody typeSynDecl)
-          unifyKindsAt (surfaceTypeSpan (typeSynBody typeSynDecl)) resultKind bodyKind
-          -- The stored body must name the kind variables of the synonym's
-          -- own kind scheme, so that each expansion instantiates them
-          -- afresh. A kind annotation in the body leaves kind metas
-          -- behind ('TKindSig'); the declared kind has just fixed them, so
-          -- this conversion replaces the one 'registerTypeSynonymBody'
-          -- stored for the forward references of the group.
-          body' <- zonkType body
-          replaceTyConEnvPermanent (info {tciTypeSynonym = Just (synonym {tsiBody = Just body'})})
-    _ -> missingTypeInfo ("type synonym " <> T.unpack tyName)
-checkTypeSynonymBody _ = pure ()
+checkTypeSynonymBody =
+  storeTypeSynonymBody $ \resultKind source (body, bodyKind) -> do
+    unifyKindsAt (surfaceTypeSpan source) resultKind bodyKind
+    zonkType body
 
 typeResultKind :: Int -> TcType -> TcType
 typeResultKind remaining kind

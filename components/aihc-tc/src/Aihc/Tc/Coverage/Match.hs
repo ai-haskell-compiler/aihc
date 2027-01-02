@@ -134,7 +134,7 @@ bindSimpleLets facts decls model
   | null bindings = model
   | otherwise = snd (List.foldl' bind ([], model) bindings)
   where
-    bindings = [(entity, body) | (name, body) <- mapMaybe (simpleBinding . peelDecl) decls, Just entity <- [resolvedBinderEntity name]]
+    bindings = [(entity, body) | (name, body) <- mapMaybe (simpleBinding . peelDeclSourceSpan) decls, Just entity <- [resolvedBinderEntity name]]
     bind (done, current) (entity, body)
       | entity `elem` done = (done, current)
       | otherwise =
@@ -157,11 +157,6 @@ bindSimpleLets facts decls model
         PTc _ inner -> variable inner
         PVar name -> Just name
         _ -> Nothing
-    peelDecl decl =
-      case decl of
-        DeclSourceSpan _ inner -> peelDecl inner
-        DeclTc _ inner -> peelDecl inner
-        _ -> decl
 
 -- | Whether a pattern matches each value. The test uses only the syntax.
 alwaysMatches :: Pattern -> Bool

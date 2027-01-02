@@ -51,6 +51,7 @@ import Aihc.Tc.Syntax
     TypeHeadForm (..),
     TypePromotion (..),
     mkUnqualifiedName,
+    peelDeclSourceSpan,
   )
 import Aihc.Tc.Types
 import Control.Monad (forM, guard)
@@ -69,20 +70,15 @@ generateDerivedInstances selected origin modu = do
   primPackage <- getPrimPackage
   unlifted <- unliftedFieldReferences
   tables <- getDerivingTables
-  concat <$> mapM (declDerivedInstances tables selected references primPackage unlifted origin) (moduleDecls modu)
+  concat <$> mapM (declDerivedInstances tables selected references primPackage unlifted origin . peelDeclSourceSpan) (moduleDecls modu)
 
 declDerivedInstances :: DerivingTables -> (TcDerivingPlan -> Bool) -> DerivingReferences -> PackageId -> [(UnliftedFieldType, UnliftedFieldReferences)] -> TcModuleIdentity -> Decl -> TcM [Decl]
 declDerivedInstances tables selected references primPackage unlifted origin decl =
-  case decl of
-    DeclSourceSpan _ inner -> declDerivedInstances tables selected references primPackage unlifted origin inner
-    DeclTc _ inner -> declDerivedInstances tables selected references primPackage unlifted origin inner
-    DeclError _ inner -> declDerivedInstances tables selected references primPackage unlifted origin inner
-    _ ->
-      case filter selected (declDerivingPlans decl) of
-        [] -> pure []
-        plans -> do
-          kinds <- getKinds
-          catMaybes <$> mapM (generatePlan tables kinds references primPackage unlifted origin decl) plans
+  case filter selected (declDerivingPlans decl) of
+    [] -> pure []
+    plans -> do
+      kinds <- getKinds
+      catMaybes <$> mapM (generatePlan tables kinds references primPackage unlifted origin decl) plans
 
 generatePlan :: DerivingTables -> TcKinds -> DerivingReferences -> PackageId -> [(UnliftedFieldType, UnliftedFieldReferences)] -> TcModuleIdentity -> Decl -> TcDerivingPlan -> TcM (Maybe Decl)
 generatePlan tables kinds references primPackage unlifted origin sourceDecl plan =

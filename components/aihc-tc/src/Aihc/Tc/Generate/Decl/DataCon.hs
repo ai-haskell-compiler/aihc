@@ -50,6 +50,7 @@ import Aihc.Tc.Syntax
     binderResolved,
     gadtBodyResultType,
     peelDataConSourceSpan,
+    peelDeclSourceSpan,
     recordSelectorNames,
     tyVarBinderKind,
     tyVarBinderName,
@@ -117,10 +118,7 @@ nestedResultKindArguments = withKindArguments (not . null . nestedKindBinders)
 
 predeclareTypeLevelDataConstructors :: Decl -> TcM ()
 predeclareTypeLevelDataConstructors declaration =
-  case declaration of
-    DeclSourceSpan _ inner -> predeclareTypeLevelDataConstructors inner
-    DeclTc _ inner -> predeclareTypeLevelDataConstructors inner
-    DeclError _ inner -> predeclareTypeLevelDataConstructors inner
+  case peelDeclSourceSpan declaration of
     DeclTypeData dataDeclaration -> predeclareTypeLevelDataConstructors (DeclData dataDeclaration)
     DeclData dataDeclaration -> do
       let parentBinder = binderHeadName (dataDeclHead dataDeclaration)
