@@ -259,28 +259,22 @@ inferExprAt ambient expr = case expr of
   ELetDecls decls body -> do
     (decls', body', bodyTy, cts) <- inferLocalDecls inferExpr decls (inferExpr body)
     pure (ELetDecls decls' body', bodyTy, cts)
-  EParen inner -> do
-    (inner', ty, cts) <- inferExprAt (exprSpan expr <|> ambient) inner
-    pure (EParen inner', ty, cts)
+  EParen inner ->
+    rewrapExpr EParen <$> inferExprAt (exprSpan expr <|> ambient) inner
   -- An expression pragma such as SCC does not change the type. The
   -- compiler ignores pragmas and keeps the wrapped expression.
-  EPragma pragma inner -> do
-    (inner', ty, cts) <- inferExprAt ambient inner
-    pure (EPragma pragma inner', ty, cts)
+  EPragma pragma inner ->
+    rewrapExpr (EPragma pragma) <$> inferExprAt ambient inner
   ETypeSig inner tyAnn -> do
     inferTypeSig (exprSpan expr <|> ambient) inner tyAnn
-  ENegate _ method inner -> do
-    (inner', innerTy, cs) <- inferExpr inner
-    pure (ENegate Nothing method inner', innerTy, cs)
-  EStatic _ method inner -> do
-    (inner', innerTy, cs) <- inferExpr inner
-    pure (EStatic Nothing method inner', innerTy, cs)
-  ESourceSpan ann inner -> do
-    (inner', ty, cts) <- inferExprAt (knownSourceSpan ann <|> ambient) inner
-    pure (ESourceSpan ann inner', ty, cts)
-  ETc ann inner -> do
-    (inner', ty, cts) <- inferExprAt ambient inner
-    pure (ETc ann inner', ty, cts)
+  ENegate _ method inner ->
+    rewrapExpr (ENegate Nothing method) <$> inferExpr inner
+  EStatic _ method inner ->
+    rewrapExpr (EStatic Nothing method) <$> inferExpr inner
+  ESourceSpan ann inner ->
+    rewrapExpr (ESourceSpan ann) <$> inferExprAt (knownSourceSpan ann <|> ambient) inner
+  ETc ann inner ->
+    rewrapExpr (ETc ann) <$> inferExprAt ambient inner
   ETuple _ syntax flavor elems ->
     inferTuple (exprSpan expr <|> ambient) syntax flavor elems
   EUnboxedSum _ alternative arity inner -> do
@@ -503,25 +497,24 @@ lambdaCaseWith sp argTy resTy alts = do
   let funTy = TcFunTy argTy resTy
   pure (atSpan sp (ELambdaCase (Just funTy) alts'), funTy, cts)
 
+-- | Put a wrapper around the result of the check of its inner expression.
+rewrapExpr :: (Expr -> Expr) -> (Expr, TcType, WantedConstraints) -> (Expr, TcType, WantedConstraints)
+rewrapExpr wrap (inner, ty, constraints) = (wrap inner, ty, constraints)
+
 -- | Pass the expected result into case branches before equality refinement.
 checkExpr :: TcType -> Expr -> TcM (Expr, TcType, WantedConstraints)
 checkExpr expected expression = case expression of
-  ESourceSpan annotation inner | Just check <- spannedCheck (knownSourceSpan annotation) inner -> do
-    (inner', ty, constraints) <- check
-    pure (ESourceSpan annotation inner', ty, constraints)
-  ESourceSpan annotation inner | checksExpectedResult inner -> do
-    (inner', ty, constraints) <- checkExpr expected inner
-    pure (ESourceSpan annotation inner', ty, constraints)
-  ETc annotation inner | checksExpectedResult inner -> do
-    (inner', ty, constraints) <- checkExpr expected inner
-    pure (ETc annotation inner', ty, constraints)
-  EParen inner -> do
-    (inner', ty, constraints) <- checkExpr expected inner
-    pure (EParen inner', ty, constraints)
+  ESourceSpan annotation inner | Just check <- spannedCheck (knownSourceSpan annotation) inner ->
+    rewrapExpr (ESourceSpan annotation) <$> check
+  ESourceSpan annotation inner | checksExpectedResult inner ->
+    rewrapExpr (ESourceSpan annotation) <$> checkExpr expected inner
+  ETc annotation inner | checksExpectedResult inner ->
+    rewrapExpr (ETc annotation) <$> checkExpr expected inner
+  EParen inner ->
+    rewrapExpr EParen <$> checkExpr expected inner
   -- A pragma does not change the type, so the expected type goes through it.
-  EPragma pragma inner -> do
-    (inner', ty, constraints) <- checkExpr expected inner
-    pure (EPragma pragma inner', ty, constraints)
+  EPragma pragma inner ->
+    rewrapExpr (EPragma pragma) <$> checkExpr expected inner
   ELambdaPats _ patterns body -> checkLambda expected (exprSpan expression) patterns body
   ELambdaCase _ alternatives -> do
     expectedParts <- splitExpectedFunction 1 expected
@@ -600,18 +593,14 @@ checkExpr expected expression = case expression of
     -- The annotations keep their source spans for the spine, as
     -- 'inferExprAt' keeps them.
     checkApplicationAt ambient expr = case expr of
-      ESourceSpan annotation inner -> do
-        (inner', ty, constraints) <- checkApplicationAt (knownSourceSpan annotation <|> ambient) inner
-        pure (ESourceSpan annotation inner', ty, constraints)
-      ETc annotation inner -> do
-        (inner', ty, constraints) <- checkApplicationAt ambient inner
-        pure (ETc annotation inner', ty, constraints)
-      EParen inner -> do
-        (inner', ty, constraints) <- checkApplicationAt ambient inner
-        pure (EParen inner', ty, constraints)
-      EPragma pragma inner -> do
-        (inner', ty, constraints) <- checkApplicationAt ambient inner
-        pure (EPragma pragma inner', ty, constraints)
+      ESourceSpan annotation inner ->
+        rewrapExpr (ESourceSpan annotation) <$> checkApplicationAt (knownSourceSpan annotation <|> ambient) inner
+      ETc annotation inner ->
+        rewrapExpr (ETc annotation) <$> checkApplicationAt ambient inner
+      EParen inner ->
+        rewrapExpr EParen <$> checkApplicationAt ambient inner
+      EPragma pragma inner ->
+        rewrapExpr (EPragma pragma) <$> checkApplicationAt ambient inner
       _ -> checkApplicationSpine expected ambient expr
     isAnnotatedApplication expr = case expr of
       ESourceSpan _ inner -> isAnnotatedApplication inner

@@ -277,22 +277,16 @@ checkPatternWithoutResultType sp pat scrutTy =
     Just literalCheck -> literalCheck
     Nothing ->
       case pat of
-        PSourceSpan ann inner -> do
-          innerCheck <- checkPatternWithoutResultType sp inner scrutTy
-          pure innerCheck {pcPatterns = [PSourceSpan ann (checkedPattern innerCheck)]}
-        PTc ann inner -> do
-          innerCheck <- checkPatternWithoutResultType sp inner scrutTy
-          pure innerCheck {pcPatterns = [PTc ann (checkedPattern innerCheck)]}
-        PParen inner -> do
-          innerCheck <- checkPatternWithoutResultType sp inner scrutTy
-          pure innerCheck {pcPatterns = [PParen (checkedPattern innerCheck)]}
-        PStrict inner -> do
-          innerCheck <- checkPatternWithoutResultType sp inner scrutTy
-          pure innerCheck {pcPatterns = [PStrict (checkedPattern innerCheck)]}
-        PIrrefutable inner -> do
-          innerCheck <- checkPatternWithoutResultType sp inner scrutTy
-          pure innerCheck {pcPatterns = [PIrrefutable (checkedPattern innerCheck)]}
+        PSourceSpan ann inner -> rewrapPattern (PSourceSpan ann) <$> checkPatternWithoutResultType sp inner scrutTy
+        PTc ann inner -> rewrapPattern (PTc ann) <$> checkPatternWithoutResultType sp inner scrutTy
+        PParen inner -> rewrapPattern PParen <$> checkPatternWithoutResultType sp inner scrutTy
+        PStrict inner -> rewrapPattern PStrict <$> checkPatternWithoutResultType sp inner scrutTy
+        PIrrefutable inner -> rewrapPattern PIrrefutable <$> checkPatternWithoutResultType sp inner scrutTy
         _ -> checkPatternCore sp pat scrutTy
+
+-- | Put a pattern wrapper around the checked pattern.
+rewrapPattern :: (Pattern -> Pattern) -> PatternCheck -> PatternCheck
+rewrapPattern wrap check = check {pcPatterns = [wrap (checkedPattern check)]}
 
 checkedPatternType :: Maybe SourceSpan -> TcType -> Pattern -> Pattern
 checkedPatternType sp ty pat
@@ -434,15 +428,9 @@ checkPatternCore sp pat scrutTy =
   case pat of
     PVar name ->
       pure (checkedOnly pat) {pcBindings = [(name, scrutTy)]}
-    PSourceSpan ann inner -> do
-      innerCheck <- checkPattern sp inner scrutTy
-      pure innerCheck {pcPatterns = [PSourceSpan ann (checkedPattern innerCheck)]}
-    PTc ann inner -> do
-      innerCheck <- checkPattern sp inner scrutTy
-      pure innerCheck {pcPatterns = [PTc ann (checkedPattern innerCheck)]}
-    PParen inner -> do
-      innerCheck <- checkPattern sp inner scrutTy
-      pure innerCheck {pcPatterns = [PParen (checkedPattern innerCheck)]}
+    PSourceSpan ann inner -> rewrapPattern (PSourceSpan ann) <$> checkPattern sp inner scrutTy
+    PTc ann inner -> rewrapPattern (PTc ann) <$> checkPattern sp inner scrutTy
+    PParen inner -> rewrapPattern PParen <$> checkPattern sp inner scrutTy
     PWildcard {} -> pure (checkedOnly pat)
     PLit match lit
       | isPrimitiveLiteral lit ->
@@ -468,9 +456,7 @@ checkPatternCore sp pat scrutTy =
       -- A view pattern in the inner pattern can name the alias.
       innerCheck <- withEarlierPatternBindings [(name, scrutTy)] (checkPatternWithoutResultType innerSpan inner scrutTy)
       pure innerCheck {pcBindings = (name, scrutTy) : pcBindings innerCheck, pcPatterns = [PAs name (checkedPattern innerCheck)]}
-    PStrict inner -> do
-      innerCheck <- checkPattern sp inner scrutTy
-      pure innerCheck {pcPatterns = [PStrict (checkedPattern innerCheck)]}
+    PStrict inner -> rewrapPattern PStrict <$> checkPattern sp inner scrutTy
     PTypeSig inner tyAnn -> checkTypeSigPattern sp inner tyAnn scrutTy
     PIrrefutable inner -> do
       innerCheck <- checkPattern sp inner scrutTy
@@ -478,7 +464,7 @@ checkPatternCore sp pat scrutTy =
       -- the match is done. GHC rejects it, and so does this check.
       unless (null (pcSkolems innerCheck)) $
         emitError (patternOwnSpan inner <|> sp) (OtherError "an irrefutable pattern cannot match a constructor with existential type variables")
-      pure innerCheck {pcPatterns = [PIrrefutable (checkedPattern innerCheck)]}
+      pure (rewrapPattern PIrrefutable innerCheck)
     PCon name _typeArgs subPats ->
       checkConPattern sp pat name subPats scrutTy
     PInfix lhs op rhs ->
