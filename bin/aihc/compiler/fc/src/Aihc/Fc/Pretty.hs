@@ -24,7 +24,7 @@ import Aihc.Fc.Imports (declReferences, referencesFromImports)
 import Aihc.Fc.Name
 import Aihc.Fc.Origins (programOrigins)
 import Aihc.Fc.Syntax
-import Aihc.Fc.Traverse (foldMapSubexpressions)
+import Aihc.Fc.Traverse (foldMapSubcoercions, foldMapSubexpressions)
 import Aihc.Resolve (PackageId (..), packageIdText)
 import Aihc.Tc.Types (Unique (..))
 import Data.ByteString qualified as BS
@@ -164,18 +164,9 @@ expressionLocals expression = case expression of
 coercionLocals :: Coercion -> Set.Set Text
 coercionLocals proof = case proof of
   CoRefl ty -> typeLocals ty
-  CoSym inner -> coercionLocals inner
-  CoTrans left right -> coercionLocals left <> coercionLocals right
-  CoApp function argument -> coercionLocals function <> coercionLocals argument
-  CoNth _ inner -> coercionLocals inner
-  CoLeft inner -> coercionLocals inner
-  CoRight inner -> coercionLocals inner
-  CoKind inner -> coercionLocals inner
-  CoFun argument result -> coercionLocals argument <> coercionLocals result
   CoForAll binder body -> binderLocals binder <> coercionLocals body
-  CoTyConApp _ arguments -> foldMap coercionLocals arguments
   CoAxiom _ arguments -> foldMap typeLocals arguments
-  _ -> mempty
+  _ -> foldMapSubcoercions coercionLocals proof
 
 renderProgram :: Program -> Text
 renderProgram = renderDoc . prettyProgram
@@ -831,17 +822,9 @@ coercionFree :: Coercion -> Set.Set Name
 coercionFree proof = case proof of
   CoVar name -> Set.singleton name
   CoRefl ty -> typeFree ty
-  CoSym inner -> coercionFree inner
-  CoTrans left right -> coercionFree left <> coercionFree right
-  CoApp function argument -> coercionFree function <> coercionFree argument
-  CoNth _ inner -> coercionFree inner
-  CoLeft inner -> coercionFree inner
-  CoRight inner -> coercionFree inner
-  CoKind inner -> coercionFree inner
-  CoFun argument result -> coercionFree argument <> coercionFree result
   CoForAll binder body -> binderScope binder (coercionFree body)
-  CoTyConApp _ arguments -> foldMap coercionFree arguments
   CoAxiom _ arguments -> foldMap typeFree arguments
+  _ -> foldMapSubcoercions coercionFree proof
 
 prettyIndentedItems :: Int -> [Doc ann] -> Doc ann
 prettyIndentedItems _ [] = mempty

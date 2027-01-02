@@ -19,7 +19,7 @@ where
 
 import Aihc.Fc.Name
 import Aihc.Fc.Syntax
-import Aihc.Fc.Traverse (anySubexpression, foldlSubexpressions)
+import Aihc.Fc.Traverse (anySubcoercion, anySubexpression, foldlSubexpressions)
 import Aihc.Fc.TypeOf (TypeEnv (..), canBeEquality)
 import Aihc.Fc.Views (coercionVariables)
 import Data.List qualified as List
@@ -246,18 +246,7 @@ coercionMentions name = go
     go coercion =
       case coercion of
         CoVar var -> var == name
-        CoRefl {} -> False
-        CoSym inner -> go inner
-        CoTrans left right -> go left || go right
-        CoApp left right -> go left || go right
-        CoFun left right -> go left || go right
-        CoForAll _ body -> go body
-        CoNth _ inner -> go inner
-        CoLeft inner -> go inner
-        CoRight inner -> go inner
-        CoKind inner -> go inner
-        CoTyConApp _ inners -> any go inners
-        CoAxiom {} -> False
+        _ -> anySubcoercion go coercion
 
 -- | Whether an expression has a binder with a name that the test accepts.
 exprBindsName :: (Name -> Bool) -> Expr -> Bool

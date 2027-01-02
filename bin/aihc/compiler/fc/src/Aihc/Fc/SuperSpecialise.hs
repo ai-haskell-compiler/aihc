@@ -7,7 +7,7 @@ import Aihc.Fc.Name
 import Aihc.Fc.Subst (freshenExprFrom, substExpr, substTypeExpr)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
-import Aihc.Fc.Traverse (foldMapSubexpressions, keepUnchanged)
+import Aihc.Fc.Traverse (foldMapSubcoercions, foldMapSubexpressions, keepUnchanged)
 import Aihc.Fc.TypeOf (substType)
 import Aihc.Fc.Views (collectSpine, expressionNodes, freeTypeVariables, maxLocalUnique)
 import Aihc.Tc.Types (Unique (..))
@@ -414,7 +414,7 @@ coercionVariables :: Coercion -> Set Name
 coercionVariables coercion = case coercion of
   CoVar name -> Set.singleton name
   CoForAll binder inner -> Set.delete (binderName binder) (coercionVariables inner)
-  _ -> foldMap coercionVariables (coercionParts coercion)
+  _ -> foldMapSubcoercions coercionVariables coercion
 
 -- | The type names that a coercion mentions.
 coercionTypeNames :: Coercion -> Set Name
@@ -423,21 +423,7 @@ coercionTypeNames coercion = case coercion of
   CoRefl ty -> freeTypeVariables ty
   CoAxiom _ types -> foldMap freeTypeVariables types
   CoForAll binder inner -> freeTypeVariables (binderType binder) <> Set.delete (binderName binder) (coercionTypeNames inner)
-  _ -> foldMap coercionTypeNames (coercionParts coercion)
-
-coercionParts :: Coercion -> [Coercion]
-coercionParts coercion = case coercion of
-  CoSym inner -> [inner]
-  CoTrans left right -> [left, right]
-  CoApp left right -> [left, right]
-  CoFun left right -> [left, right]
-  CoForAll _ inner -> [inner]
-  CoNth _ inner -> [inner]
-  CoLeft inner -> [inner]
-  CoRight inner -> [inner]
-  CoKind inner -> [inner]
-  CoTyConApp _ arguments -> arguments
-  _ -> []
+  _ -> foldMapSubcoercions coercionTypeNames coercion
 
 dictionaryType :: Type -> Bool
 dictionaryType (TyApp function _) = dictionaryType function

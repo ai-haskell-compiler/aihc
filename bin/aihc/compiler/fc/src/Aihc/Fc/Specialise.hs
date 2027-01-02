@@ -57,7 +57,7 @@ import Aihc.Fc.Size (exprSize, programSize)
 import Aihc.Fc.Subst (freshenExprFrom, substExpr, substTypeExpr)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyDeclaration, tidyProgram, tidyProgramImports)
-import Aihc.Fc.Traverse (keepUnchanged, mapSubexpressions)
+import Aihc.Fc.Traverse (allSubcoercions, keepUnchanged, mapSubexpressions)
 import Aihc.Fc.TypeOf (extendBinders, kindsEqual, substType, substTypes, typeEnvFromProgram)
 import Aihc.Fc.Views (collectSpine, exprMentionsAny, freeTypeVariables, isClosedApplication, maxLocalUnique)
 import Aihc.Resolve (PackageId)
@@ -977,17 +977,9 @@ staticKey scope = all static
       case coercion of
         CoVar name -> nameStatic name
         CoRefl ty -> typeStatic ty
-        CoSym inner -> coercionStatic inner
-        CoTrans left right -> coercionStatic left && coercionStatic right
-        CoApp left right -> coercionStatic left && coercionStatic right
-        CoFun left right -> coercionStatic left && coercionStatic right
-        CoForAll binder body -> typeStatic (binderType binder) && coercionStatic body
-        CoNth _ inner -> coercionStatic inner
-        CoLeft inner -> coercionStatic inner
-        CoRight inner -> coercionStatic inner
-        CoKind inner -> coercionStatic inner
-        CoTyConApp _ inners -> all coercionStatic inners
         CoAxiom _ types -> all typeStatic types
+        CoForAll binder body -> typeStatic (binderType binder) && coercionStatic body
+        _ -> allSubcoercions coercionStatic coercion
 
 -- | The type of a copy: the type of the binding at the types of the
 -- prefix, without the arrows of its dictionaries. 'Nothing' when the

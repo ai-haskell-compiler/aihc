@@ -9,6 +9,7 @@ where
 
 import Aihc.Fc.Name
 import Aihc.Fc.Syntax
+import Aihc.Fc.Traverse (foldMapSubcoercions)
 import Aihc.Resolve (PackageId)
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict qualified as Map
@@ -145,17 +146,10 @@ coercionOrigins coercion =
   case coercion of
     CoVar name -> nameOriginPair name
     CoRefl ty -> typeOrigins ty
-    CoSym inner -> coercionOrigins inner
-    CoTrans left right -> coercionOrigins left <> coercionOrigins right
-    CoApp function argument -> coercionOrigins function <> coercionOrigins argument
-    CoNth _ proof -> coercionOrigins proof
-    CoLeft proof -> coercionOrigins proof
-    CoRight proof -> coercionOrigins proof
-    CoKind proof -> coercionOrigins proof
-    CoFun domain range -> coercionOrigins domain <> coercionOrigins range
     CoForAll binder body -> binderOrigins binder <> coercionOrigins body
     CoTyConApp name arguments -> nameOriginPair name <> foldMap coercionOrigins arguments
     CoAxiom name arguments -> nameOriginPair name <> foldMap typeOrigins arguments
+    _ -> foldMapSubcoercions coercionOrigins coercion
 
 typeOrigins :: Type -> Set (PackageId, Text)
 typeOrigins ty =

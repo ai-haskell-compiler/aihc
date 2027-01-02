@@ -26,6 +26,7 @@ import Aihc.Fc.Simplify.Env (SimplM)
 import Aihc.Fc.Size (isLiftedRepresentation)
 import Aihc.Fc.Subst (substTypeExpr)
 import Aihc.Fc.Syntax
+import Aihc.Fc.Traverse (allSubcoercions)
 import Aihc.Fc.TypeOf (TypeEnv (..), coercionEndpoints, lookupHeaderType, reduceType, viewFun)
 import Aihc.Fc.Views (Arg, collectSpine, freeTypeVariables, functionArity, spineHead)
 import Aihc.Fc.Wired (unboxedTupleArity)
@@ -110,18 +111,9 @@ isReflexiveCoercion :: Coercion -> Bool
 isReflexiveCoercion coercion =
   case coercion of
     CoRefl _ -> True
-    CoSym inner -> isReflexiveCoercion inner
-    CoTrans left right -> isReflexiveCoercion left && isReflexiveCoercion right
-    CoApp function argument -> isReflexiveCoercion function && isReflexiveCoercion argument
-    CoFun argument result -> isReflexiveCoercion argument && isReflexiveCoercion result
-    CoForAll _ body -> isReflexiveCoercion body
-    CoNth _ inner -> isReflexiveCoercion inner
-    CoLeft inner -> isReflexiveCoercion inner
-    CoRight inner -> isReflexiveCoercion inner
-    CoKind inner -> isReflexiveCoercion inner
-    CoTyConApp _ arguments -> all isReflexiveCoercion arguments
     CoVar _ -> False
     CoAxiom _ _ -> False
+    _ -> allSubcoercions isReflexiveCoercion coercion
 
 -- | Whether a cast by one coercion undoes a cast by the other.
 cancelsCoercion :: TypeEnv -> Coercion -> Coercion -> Bool
@@ -286,22 +278,11 @@ liftCoercion env subst ty
 isNominalCoercion :: TypeEnv -> Coercion -> Bool
 isNominalCoercion env coercion =
   case coercion of
-    CoVar _ -> True
-    CoRefl _ -> True
-    CoSym inner -> isNominalCoercion env inner
-    CoTrans left right -> isNominalCoercion env left && isNominalCoercion env right
-    CoApp function argument -> isNominalCoercion env function && isNominalCoercion env argument
-    CoNth _ inner -> isNominalCoercion env inner
-    CoLeft inner -> isNominalCoercion env inner
-    CoRight inner -> isNominalCoercion env inner
-    CoKind inner -> isNominalCoercion env inner
-    CoFun domain range -> isNominalCoercion env domain && isNominalCoercion env range
-    CoForAll _ body -> isNominalCoercion env body
-    CoTyConApp _ arguments -> all (isNominalCoercion env) arguments
     CoAxiom name _ ->
       case Map.lookup name (teAxioms env) of
         Just declaration -> axiomRole declaration == Nominal
         Nothing -> False
+    _ -> allSubcoercions (isNominalCoercion env) coercion
 
 -- | The universal binders, the field types, and the result type of the
 -- header type of a constructor.
