@@ -11,11 +11,10 @@ import Aihc.Tc.Evidence
 import Aihc.Tc.Kind (kindMentionsMeta, predicateKindsMentionMeta)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve.Congruence.Reduce (reductionStages, rewriteDepth)
-import Aihc.Tc.Solve.Congruence.SuperClass (expandedClasses, mayExpandClass, plainSuperClasses)
+import Aihc.Tc.Solve.Congruence.SuperClass (classSubstitution, expandedClasses, mayExpandClass, plainSuperClasses)
 import Aihc.Tc.Solve.Congruence.Type (familyHead, mentionsFamily, requiredVariables)
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality)
 import Aihc.Tc.Solve.Family (isTypeFamilyApplication, isTypeFamilyTyCon, reduceTypeFamilies)
-import Aihc.Tc.Solve.KindMatch (matchInstanceKinds)
 import Aihc.Tc.Types
 import Control.Monad (when)
 import Data.Containers.ListUtils (nubOrdOn)
@@ -410,34 +409,11 @@ stuckGivenConstraints visited (predicate, evidence) = case predicate of
   ClassPred tyCon arguments
     | mayExpandClass visited tyCon -> do
         family <- isTypeFamilyApplication (TcTyCon tyCon arguments)
-        maybeInfo <- if family then pure Nothing else lookupClass tyCon
-        case maybeInfo of
-          Nothing
-            | family -> stuckFamily (TcTyCon tyCon arguments)
-            | otherwise -> pure []
-          Just info -> do
-            kinds <- getKinds
-            plain <- plainSuperClasses kinds tyCon info
-            if plain then pure [] else stuckSuperClasses kinds tyCon arguments info
+        if family
+          then stuckFamily (TcTyCon tyCon arguments)
+          else searchSuperClasses stuckGivenConstraints visited tyCon arguments (predicate, evidence)
   _ -> pure []
   where
-    stuckSuperClasses kinds tyCon arguments info = do
-      let visibleSubstitution = Map.fromList (zip (map tvUnique (ciTyVars info)) arguments)
-      substitution <- fromMaybe visibleSubstitution <$> matchInstanceKinds (ciTyVars info) visibleSubstitution
-      let fields = classFieldTypes info substitution
-          supers = map (superClassPred kinds substitution) (ciSuperClassTypes info)
-          -- A superclass that is not a class or an equality is the
-          -- constraint type itself.
-          superItems =
-            [ (index, fromMaybe (IrredPred (applySubst substitution superType)) super)
-            | (index, superType, super) <- zip3 [0 ..] (ciSuperClassTypes info) supers
-            ]
-      concat
-        <$> traverse
-          (\(index, super) -> if repeatsGiven super then pure [] else stuckGivenConstraints (expandedClasses kinds tyCon visited) (super, EvSuperClass evidence (ciOrigin info) predicate fields index))
-          superItems
-    -- See 'givenEqualities'.
-    repeatsGiven super = Exact super == Exact predicate
     -- A family can return a class that takes more arguments. The given
     -- @Element arr b@ applies the family @Element@ of arity one to two
     -- arguments, and @Element arr@ reduces to a partial class application.
@@ -476,27 +452,32 @@ givenEqualities visited (predicate, evidence) = case predicate of
       Just classPredicate@ClassPred {} -> givenEqualities visited (classPredicate, evidence)
       _ -> pure []
   ClassPred tyCon arguments
-    | mayExpandClass visited tyCon -> do
-        maybeInfo <- lookupClass tyCon
-        case maybeInfo of
-          Nothing -> pure []
-          Just info -> do
-            kinds <- getKinds
-            plain <- plainSuperClasses kinds tyCon info
-            if plain then pure [] else superClassEqualities kinds tyCon arguments info
+    | mayExpandClass visited tyCon -> searchSuperClasses givenEqualities visited tyCon arguments (predicate, evidence)
   _ -> pure []
+
+-- | Collect the results of a search of each superclass of a given class.
+-- The evidence keeps the dictionary path to the superclass. A superclass
+-- that is not a class or an equality is the constraint type itself.
+searchSuperClasses :: ([TyCon] -> (Pred, EvTerm) -> TcM [result]) -> [TyCon] -> TyCon -> [TcType] -> (Pred, EvTerm) -> TcM [result]
+searchSuperClasses search visited tyCon arguments (predicate, evidence) = do
+  maybeInfo <- lookupClass tyCon
+  case maybeInfo of
+    Nothing -> pure []
+    Just info -> do
+      kinds <- getKinds
+      plain <- plainSuperClasses kinds tyCon info
+      if plain then pure [] else superClassResults kinds info
   where
-    superClassEqualities kinds tyCon arguments info = do
-      -- The field types also need the class kind variables. A method
-      -- binder kind such as @f :: k -> Type@ mentions them.
-      let visibleSubstitution = Map.fromList (zip (map tvUnique (ciTyVars info)) arguments)
-      substitution <- fromMaybe visibleSubstitution <$> matchInstanceKinds (ciTyVars info) visibleSubstitution
+    superClassResults kinds info = do
+      substitution <- classSubstitution info arguments
       let fields = classFieldTypes info substitution
-          supers = map (superClassPred kinds substitution) (ciSuperClassTypes info)
-      concat
-        <$> traverse
-          (\(index, super) -> if repeatsGiven super then pure [] else givenEqualities (expandedClasses kinds tyCon visited) (super, EvSuperClass evidence (ciOrigin info) predicate fields index))
-          [(index, super) | (index, Just super) <- zip [0 ..] supers]
+          superClasses =
+            [ (super, EvSuperClass evidence (ciOrigin info) predicate fields index)
+            | (index, superType) <- zip [0 ..] (ciSuperClassTypes info),
+              let super = fromMaybe (IrredPred (applySubst substitution superType)) (superClassPred kinds substitution superType),
+              not (repeatsGiven super)
+            ]
+      concat <$> traverse (search (expandedClasses kinds tyCon visited)) superClasses
     -- A class can have itself with the same arguments as a superclass. The
     -- class @All@ of @sop-core@ has the superclass @SListI xs@, which is
     -- @All Top xs@. For the given @All Top xs@, this superclass gives only

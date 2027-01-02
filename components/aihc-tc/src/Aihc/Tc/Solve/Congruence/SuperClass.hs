@@ -4,6 +4,7 @@ module Aihc.Tc.Solve.Congruence.SuperClass
     mayExpandClass,
     expandedClasses,
     plainSuperClasses,
+    classSubstitution,
   )
 where
 
@@ -11,7 +12,11 @@ import Aihc.Tc.Condition (allM)
 import Aihc.Tc.Env (ClassInfo (..))
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve.Family (isTypeFamilyApplication)
+import Aihc.Tc.Solve.KindMatch (matchInstanceKinds)
 import Aihc.Tc.Types
+import Data.Map.Strict (Map)
+import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe)
 
 -- | How many times one chain of superclasses can have the same class. GHC
 -- uses the same number for givens (@-fgivens-expansion-fuel@).
@@ -72,3 +77,15 @@ onlyPlainSuperClasses kinds visited info = allM plainSuperClass (ciSuperClassTyp
         Just QuantifiedPred {} -> pure True
         Just IParamPred {} -> pure True
         _ -> pure False
+
+-- | The substitution of the class variables for a class at its arguments.
+--
+-- The superclass types and the field types can also mention the kind
+-- variables of the class. @Forall (ComposeC \@k2 \@k1 p f)@ is such a
+-- superclass, and a method binder can have the kind @k -> Type@. Thus the
+-- substitution also has the kinds of the arguments.
+classSubstitution :: ClassInfo -> [TcType] -> TcM (Map Unique TcType)
+classSubstitution info arguments =
+  fromMaybe visible <$> matchInstanceKinds (ciTyVars info) visible
+  where
+    visible = Map.fromList (zip (map tvUnique (ciTyVars info)) arguments)
