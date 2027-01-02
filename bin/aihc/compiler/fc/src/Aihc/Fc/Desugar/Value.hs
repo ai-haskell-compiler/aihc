@@ -685,33 +685,32 @@ requiredClassMethod annotation methodName =
     candidate : _ -> pure candidate
     [] -> failValue ("missing checked class method layout for " <> T.unpack methodName)
 
--- | The type of one dictionary field at an instance head: the method's own
--- type with its class constraint dropped and the class variables fixed to
--- the head types.
+-- | The type of one dictionary field at an instance head.
 instanceMethodFieldType :: TcInstanceAnnotation -> TcClassMethodAnnotation -> TcType
-instanceMethodFieldType annotation method = foldr TcForAllTy qualified extraTyVars
+instanceMethodFieldType annotation method = foldr TcForAllTy qualified tyVars
+  where
+    (tyVars, predicates, resultType) = instanceMethodParts annotation method
+    qualified = if null predicates then resultType else TcQualTy predicates resultType
+
+-- | The type variables, the constraints and the result type of a method at
+-- an instance head: the method's own type with its class constraint
+-- dropped and the class variables fixed to the head types. They are fixed
+-- in the kinds of the type variables too, as @r@ in the kind of @a@ in
+-- @class C (r :: RuntimeRep) where m :: forall (a :: TYPE r). a@.
+instanceMethodParts :: TcInstanceAnnotation -> TcClassMethodAnnotation -> ([TyVarId], [Pred], TcType)
+instanceMethodParts annotation method =
+  ( [ setTyVarKind (applySubst substitution (tvKind variable)) variable
+    | variable <- tcClassMethodTyVars method,
+      not (any (Tc.sameTyVar variable) classTyVars)
+    ],
+    map (applySubstPred substitution) (dropClassPredicate (tcInstanceClassTyCon annotation) predicates),
+    applySubst substitution methodBody
+  )
   where
     classTyVars = tcInstanceClassTyVars annotation
-    extraTyVars = instanceMethodTyVars annotation method
     substitution = Map.fromList [(tvUnique tyVar, ty) | (tyVar, ty) <- zip classTyVars (tcInstanceHeadTypes annotation)]
     (_, afterForAlls) = peelForAlls (tcClassMethodType method)
     (predicates, methodBody) = peelConstraints afterForAlls
-    extraPredicates = map (applySubstPred substitution) (dropClassPredicate (tcInstanceClassTyCon annotation) predicates)
-    resultType = applySubst substitution methodBody
-    qualified = if null extraPredicates then resultType else TcQualTy extraPredicates resultType
-
--- | The method's own type variables at an instance head. The class
--- variables are fixed to the head types in their kinds too, as @r@ in the
--- kind of @a@ in @class C (r :: RuntimeRep) where m :: forall (a :: TYPE r). a@.
-instanceMethodTyVars :: TcInstanceAnnotation -> TcClassMethodAnnotation -> [TyVarId]
-instanceMethodTyVars annotation method =
-  [ setTyVarKind (applySubst substitution (tvKind variable)) variable
-  | variable <- tcClassMethodTyVars method,
-    not (any (Tc.sameTyVar variable) classTyVars)
-  ]
-  where
-    classTyVars = tcInstanceClassTyVars annotation
-    substitution = Map.fromList [(tvUnique tyVar, ty) | (tyVar, ty) <- zip classTyVars (tcInstanceHeadTypes annotation)]
 
 -- | The type of a method worker: the dictionary's own quantifiers and
 -- context in front of the field type, so the worker takes exactly the
@@ -845,14 +844,7 @@ instanceHeadSpan ty = coveringSpan (mapMaybe Syn.knownSourceSpan (sourceSpanList
 desugarMissingMethod :: TcInstanceAnnotation -> Maybe Syn.SourceSpan -> Text -> ValueM Expr
 desugarMissingMethod annotation headSpan methodName = do
   method <- requiredClassMethod annotation methodName
-  let classTyCon = tcInstanceClassTyCon annotation
-      classTyVars = tcInstanceClassTyVars annotation
-      extraTyVars = instanceMethodTyVars annotation method
-      substitution = Map.fromList [(tvUnique tyVar, ty) | (tyVar, ty) <- zip classTyVars (tcInstanceHeadTypes annotation)]
-      (_, methodAfterForAlls) = peelForAlls (tcClassMethodType method)
-      (methodPredicates, methodBody) = peelConstraints methodAfterForAlls
-      extraPredicates = map (applySubstPred substitution) (dropClassPredicate classTyCon methodPredicates)
-      resultType = applySubst substitution methodBody
+  let (extraTyVars, extraPredicates, resultType) = instanceMethodParts annotation method
   headLocation <- renderSpan headSpan
   resolution <-
     maybe
@@ -888,12 +880,7 @@ desugarDefaultMethod :: TcInstanceAnnotation -> [Dictionary] -> Text -> ValueM E
 desugarDefaultMethod annotation dictionaries methodName = do
   method <- requiredClassMethod annotation methodName
   convertedInstanceTypes <- mapM (convertCheckedType . TcTyVar) (tcInstanceTyVars annotation)
-  let classTyVars = tcInstanceClassTyVars annotation
-      extraTyVars = instanceMethodTyVars annotation method
-      substitution = Map.fromList [(tvUnique tyVar, ty) | (tyVar, ty) <- zip classTyVars (tcInstanceHeadTypes annotation)]
-      (_, methodAfterForAlls) = peelForAlls (tcClassMethodType method)
-      (methodPredicates, _) = peelConstraints methodAfterForAlls
-      extraPredicates = map (applySubstPred substitution) (dropClassPredicate (tcInstanceClassTyCon annotation) methodPredicates)
+  let (extraTyVars, extraPredicates, _) = instanceMethodParts annotation method
   withTypeVariables extraTyVars $ do
     extraTypeBinders <- convertTypeBinders extraTyVars
     extraDictionaries <- mapM freshDictionaryBinder extraPredicates
