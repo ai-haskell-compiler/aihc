@@ -415,6 +415,14 @@ library
     Aihc.Fc.Views
     Aihc.Fc.Wired
     Aihc.Fc.WorkerWrapper
+    Aihc.Fc.WorkerWrapper.Fresh
+    Aihc.Fc.WorkerWrapper.Function
+    Aihc.Fc.WorkerWrapper.Parameter
+    Aihc.Fc.WorkerWrapper.Result
+    Aihc.Fc.WorkerWrapper.Return
+    Aihc.Fc.WorkerWrapper.Split
+    Aihc.Fc.WorkerWrapper.Tail
+    Aihc.Fc.WorkerWrapper.Wrapper
     Aihc.Grin
     Aihc.Grin.Allocation
     Aihc.Grin.Anf
