@@ -41,7 +41,6 @@ import Aihc.Tc.Syntax
     Pattern (..),
     Rhs (..),
     TyVarBinder (..),
-    UnqualifiedName (..),
     annotateRhsCast,
     knownSourceSpan,
     tyVarBinderKind,
@@ -253,7 +252,7 @@ dropSchemeTypePatterns specified =
 -- binder after the binder of the previous pattern for a type.
 dropTypePatterns :: [(Int, Text)] -> [Text] -> Match -> TcM (Match, [(Text, Text)])
 dropTypePatterns required specified match
-  | null required && not (any (isJust . abstractionOf) (matchPats match)) = pure (match, [])
+  | null required && not (any (isJust . typeAbstractionOf) (matchPats match)) = pure (match, [])
   | otherwise = do
       (patterns, aliases) <- go 0 specified (matchPats match)
       pure (match {matchPats = patterns, matchHeadForm = MatchHeadPrefix}, aliases)
@@ -261,14 +260,14 @@ dropTypePatterns required specified match
     go :: Int -> [Text] -> [Pattern] -> TcM ([Pattern], [(Text, Text)])
     go _ _ [] = pure ([], [])
     go position binders (pattern' : rest)
-      | Just abstraction <- abstractionOf pattern' =
+      | Just abstraction <- typeAbstractionOf pattern' =
           case binders of
             _ | isJust (tyVarBinderKind abstraction) -> failAt pattern' "unsupported: a type abstraction of an equation has a kind signature" >> go position (drop 1 binders) rest
             [] -> failAt pattern' "the equation has more type abstractions than the signature has type variables" >> go position [] rest
             binder : later -> withAlias (tyVarBinderName abstraction) binder <$> go position later rest
       | Just binder <- lookup position required = do
           name <-
-            case binderPattern pattern' of
+            case typeParameterName pattern' of
               Just name -> pure name
               Nothing -> "_" <$ failAt pattern' "unsupported: a required type argument can only have a wildcard pattern or a variable pattern"
           withAlias name binder <$> go (position + 1) (drop 1 (dropWhile (/= binder) binders)) rest
@@ -277,19 +276,6 @@ dropTypePatterns required specified match
     withAlias name binder (patterns, aliases) = (patterns, [(name, binder) | name /= "_"] <> aliases)
     -- The pattern goes away, thus the error is at the equation.
     failAt pattern' message = emitError (knownSourceSpan (matchSourceSpan match) <|> patternSpan pattern') (OtherError message)
-    abstractionOf pattern' =
-      case pattern' of
-        PSourceSpan _ inner -> abstractionOf inner
-        PTypeBinder binder -> Just binder
-        _ -> Nothing
-    -- The name of a variable pattern or a wildcard.
-    binderPattern pattern' =
-      case pattern' of
-        PSourceSpan _ inner -> binderPattern inner
-        PParen inner -> binderPattern inner
-        PWildcard -> Just "_"
-        PVar name -> Just (unqualifiedNameText name)
-        _ -> Nothing
 
 generalizableResidualPreds :: TcType -> SolveResult -> TcM [Pred]
 generalizableResidualPreds inferredType solveResult = map fst <$> generalizableResidualContexts inferredType solveResult

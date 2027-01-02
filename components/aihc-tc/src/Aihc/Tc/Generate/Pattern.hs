@@ -19,6 +19,8 @@ module Aihc.Tc.Generate.Pattern
     checkedPattern,
     patternBinderNames,
     patternCanFail,
+    typeAbstractionOf,
+    typeParameterName,
     recStmtBinderNames,
     compStmtBinderNames,
     withPatternBindings,
@@ -1645,3 +1647,22 @@ splitMatchType ty matches =
           let (arguments, result) = peel (count - 1) rest
            in (argument : arguments, result)
     peel _ other = ([], other)
+
+-- | The binder of a pattern that is a type abstraction, as @\@t@.
+typeAbstractionOf :: Pattern -> Maybe TyVarBinder
+typeAbstractionOf pat =
+  case pat of
+    PSourceSpan _ inner -> typeAbstractionOf inner
+    PTypeBinder binder -> Just binder
+    _ -> Nothing
+
+-- | The name of a parameter for a required type argument. Such a parameter
+-- is a variable or a wildcard.
+typeParameterName :: Pattern -> Maybe Text
+typeParameterName pat =
+  case pat of
+    PSourceSpan _ inner -> typeParameterName inner
+    PParen inner -> typeParameterName inner
+    PWildcard -> Just "_"
+    PVar name -> Just (unqualifiedNameText name)
+    _ -> Nothing
