@@ -561,8 +561,8 @@ typeFromTree tree =
     (TreeNode "ImplicitParamT" [TreeString name, inner], []) -> TParen . TImplicitParam ("?" <> name) <$> typeFromTree inner
     -- Template Haskell gives a chain of @UInfixT@ with no fixity, as a
     -- chain of @UInfixE@. Name resolution gives the fixity to the chain.
-    (TreeNode "UInfixT" [_, _, _], arguments) -> foldl TApp <$> unresolvedTypeChain Unpromoted tree' <*> mapM typeFromTree arguments
-    (TreeNode "PromotedUInfixT" [_, _, _], arguments) -> foldl TApp <$> unresolvedTypeChain Promoted tree' <*> mapM typeFromTree arguments
+    (TreeNode "UInfixT" [_, _, _], arguments) -> foldl TApp <$> typeChain Unpromoted "UInfixT" <*> mapM typeFromTree arguments
+    (TreeNode "PromotedUInfixT" [_, _, _], arguments) -> foldl TApp <$> typeChain Promoted "PromotedUInfixT" <*> mapM typeFromTree arguments
     (TreeNode "ForallT" [binders, context, body], []) -> do
       binders' <- list binders >>= mapM typeVariableBinder
       context' <- list context >>= mapM typeFromTree
@@ -605,18 +605,9 @@ typeFromTree tree =
     -- @PromotedUInfixT@, as a chain that nests on the right. The parser
     -- gives a chain of type operators in this form, and name resolution
     -- gives the fixity to it.
-    unresolvedTypeChain promotion chainTree = do
-      (first, rest) <- typeChain promotion chainTree
+    typeChain promotion constructor = do
+      (first, rest) <- unresolvedChain constructor Right typeFromTree tree'
       chainFrom promotion first rest
-    typeChain promotion chainTree =
-      case (promotion, chainTree) of
-        (Unpromoted, TreeNode "UInfixT" [left, operator, right]) -> chainParts promotion left operator right
-        (Promoted, TreeNode "PromotedUInfixT" [left, operator, right]) -> chainParts promotion left operator right
-        _ -> (\operand' -> (operand', [])) <$> typeFromTree chainTree
-    chainParts promotion left operator right = do
-      (leftFirst, leftRest) <- typeChain promotion left
-      (rightFirst, rightRest) <- typeChain promotion right
-      pure (leftFirst, leftRest <> ((operator, rightFirst) : rightRest))
     chainFrom promotion left rest =
       case rest of
         [] -> Right left
@@ -698,7 +689,7 @@ expression tree =
     -- the function makes a chain that nests on the left. Name resolution
     -- gives the fixity to the chain.
     TreeNode "UInfixE" [_, _, _] -> do
-      (first, rest) <- unresolvedChain tree
+      (first, rest) <- unresolvedChain "UInfixE" operatorName operand tree
       pure (foldl (\left (name, right) -> EInfix left name right) first rest)
     TreeNode "AppTypeE" [function, argument] -> ETypeApp <$> expression function <*> typeFromTree argument
     TreeNode "UnboxedTupE" [fields] -> ETuple Unboxed <$> (list fields >>= mapM (optional expression))
@@ -727,16 +718,6 @@ expression tree =
         Just (first, rest)
           | (isAlpha first || first == '_') && T.all (\char -> isAlpha char || isDigit char || char `elem` ("_'" :: String)) rest -> "#" <> label
         _ -> "#" <> T.show (T.unpack label)
-    -- The operands and the operators of a chain of @UInfixE@, in sequence.
-    -- An operand that is not @UInfixE@ is not part of the chain.
-    unresolvedChain chainTree =
-      case chainTree of
-        TreeNode "UInfixE" [left, operator, right] -> do
-          (leftFirst, leftRest) <- unresolvedChain left
-          name <- operatorName operator
-          (rightFirst, rightRest) <- unresolvedChain right
-          pure (leftFirst, leftRest <> ((name, rightFirst) : rightRest))
-        _ -> (\value -> (value, [])) <$> operand chainTree
     qualifierName nameTree =
       case nameTree of
         TreeNode "ModName" [TreeString name] -> Right name
@@ -940,7 +921,7 @@ patternFromTree tree =
     -- A chain of @UInfixP@ has no fixity, as a chain of @UInfixE@. Name
     -- resolution gives the fixity to the chain.
     TreeNode "UInfixP" [_, _, _] -> do
-      (first, rest) <- unresolvedChain tree
+      (first, rest) <- unresolvedChain "UInfixP" nameFromTree patternOperand tree
       pure (foldl (\left (name, right) -> PInfix left name right) first rest)
     TreeNode "TypeP" [ty] -> PTypeSyntax TypeSyntaxExplicitNamespace <$> typeFromTree ty
     -- An invisible type pattern @\@a@ binds a type variable.
@@ -949,14 +930,6 @@ patternFromTree tree =
     _ -> unsupported "pattern" tree
   where
     primitiveRationalText value suffix = (if value < 0 then "-" else "") <> rationalText (abs value) <> suffix
-    unresolvedChain chainTree =
-      case chainTree of
-        TreeNode "UInfixP" [left, name, right] -> do
-          (leftFirst, leftRest) <- unresolvedChain left
-          name' <- nameFromTree name
-          (rightFirst, rightRest) <- unresolvedChain right
-          pure (leftFirst, leftRest <> ((name', rightFirst) : rightRest))
-        _ -> (\value -> (value, [])) <$> patternOperand chainTree
     invisibleBinder ty =
       case ty of
         TreeNode "VarT" [name] -> binder name Nothing
@@ -977,6 +950,22 @@ patternFromTree tree =
       case fieldTree of
         TreeNode "(,)" [name, value] -> (\name' value' -> RecordField name' value' False) <$> nameFromTree name <*> patternFromTree value
         _ -> unsupported "record field" fieldTree
+
+-- | The operands and the operators of a chain of infix nodes, in sequence.
+-- The text is the constructor of the nodes. An operand that is not such a
+-- node is not part of the chain.
+unresolvedChain :: Text -> (Tree -> Either Text operator) -> (Tree -> Either Text operand) -> Tree -> Either Text (operand, [(operator, operand)])
+unresolvedChain constructor operatorFromTree operandFromTree = go
+  where
+    go tree =
+      case tree of
+        TreeNode node [left, operator, right]
+          | node == constructor -> do
+              (leftFirst, leftRest) <- go left
+              operator' <- operatorFromTree operator
+              (rightFirst, rightRest) <- go right
+              pure (leftFirst, leftRest <> ((operator', rightFirst) : rightRest))
+        _ -> (,[]) <$> operandFromTree tree
 
 -- | The binder of a @Name@ tree. A binder has no module. A binder of a
 -- name that is bound to its package and its module binds the occurrence
