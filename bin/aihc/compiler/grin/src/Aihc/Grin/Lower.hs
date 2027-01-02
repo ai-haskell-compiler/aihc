@@ -1406,7 +1406,8 @@ stripLazyWrappers env expression =
 -- with the operands that fill its fields: a constructor application, a
 -- saturated call of a known function with a lifted result, or a partial
 -- application of a known function. A partial application of an imported
--- function is a call of its 'partialApplier'.
+-- function is a call of its 'partialApplier'. A saturated call of an
+-- imported function is a node of its 'PublicEntry'.
 lazyNodeShape :: LowerEnv -> Fc.Expr -> LowerM (Maybe (GrinNodeTag, [(Bool, Fc.Expr)]))
 lazyNodeShape env expression =
   case collectApplications expression of
@@ -1448,6 +1449,17 @@ lazyNodeShape env expression =
         all (== [liftedGrinRep]) (take count (publicEntryLayouts entry)) -> do
           (applier, function) <- partialApplier env name entry count
           pure (Just (GrinThunk applier, map lazy (maybe id ((:) . Fc.ExVar) function arguments)))
+      -- A node of the public entry has no field for the function, and its
+      -- evaluation is not an unknown call. A program that is not compact
+      -- has a named function for the thunk.
+      | Just entry <- importedEntry env name,
+        lowerCompact env,
+        length arguments == length (publicEntryLayouts entry),
+        publicEntryResultRep entry == liftedResultRep,
+        all (isJust . singleLayout) (publicEntryLayouts entry),
+        isSmallApplication expression -> do
+          declareImportedEntry env name entry
+          pure (Just (GrinThunk (publicEntryName entry), map lazy arguments))
       | Map.member name (lowerLocals env) || (Fc.isTopName name && hasValueGlobal env name) -> compactApplication name arguments
     _ -> pure Nothing
   where

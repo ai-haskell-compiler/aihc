@@ -644,6 +644,8 @@ A saturated call of an imported value is a direct call of the public entry of th
 
 The module that declares a public value exports its public entry. If the code of the value has the shape of the entry, the entry is that code. If not, the module emits a wrapper that evaluates the value and applies it to the arguments. A partial application of an imported value uses `eval` and `apply`. A closure of the public entry is not correct there, because the code of the value can do work between its arguments, and the partial application shares that work.
 
+At `-O0`, the thunk of a saturated call of an imported value is a node of the public entry. Its fields are the arguments. The module that makes the thunk has the info table of the node.
+
 The object does not need constructor, primitive, reachability, defined-symbol, or required-symbol metadata in a separate file.
 
 ### Static CAFs
