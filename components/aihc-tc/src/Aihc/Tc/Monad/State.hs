@@ -39,6 +39,7 @@ module Aihc.Tc.Monad.State
     Closedness (..),
     TcBinder (..),
     emptyTcEnv,
+    MetaVar (..),
     TcState (..),
     TcTables (..),
     TcDeclarations (..),
@@ -483,6 +484,16 @@ emptyTcEnv config =
       tcEnvNoUntouchables = False
     }
 
+-- | What the checker records when it makes a meta-variable. One map holds
+-- both values, because most meta-variables need both.
+data MetaVar = MetaVar
+  { -- | The level. See 'TcLevel'.
+    metaLevel :: !Int,
+    -- | The declared kind.
+    metaKind :: !TcType
+  }
+  deriving (Show)
+
 -- | The mutable state of the type checker.
 data TcState = TcState
   { -- | Next unique identifier to allocate.
@@ -492,8 +503,8 @@ data TcState = TcState
     -- | The lowest key of the meta variables that got a solution since the
     -- start of the current progress measurement. See 'withMetaProgress'.
     tcsLowestSolvedMeta :: !Int,
-    -- | The level of each meta-variable. See 'TcLevel'.
-    tcsMetaLevels :: !(IntMap Int),
+    -- | The level and the kind of each meta-variable.
+    tcsMetas :: !(IntMap MetaVar),
     -- | The level of each skolem that a scope below the top level made.
     -- A skolem with no recorded level has level 0. See 'skolemEscapes'.
     tcsSkolemLevels :: !(IntMap Int),
@@ -509,8 +520,6 @@ data TcState = TcState
     tcsEscapedSkolems :: !(IntMap IntSet),
     -- | Meta-variables that can default to 'Type' at a kind boundary.
     tcsTrackedKindMetas :: !IntSet,
-    -- | Declared kinds of representation-polymorphic meta-variables.
-    tcsMetaKinds :: !(IntMap TcType),
     -- | Evidence bindings accumulated during solving.
     tcsEvBinds :: !(IntMap EvTerm),
     -- | The tables of the solver and of the zonk.
@@ -747,13 +756,12 @@ initTcState =
     { tcsNextUnique = 0,
       tcsMetaSolutions = IntMap.empty,
       tcsLowestSolvedMeta = maxBound,
-      tcsMetaLevels = IntMap.empty,
+      tcsMetas = IntMap.empty,
       tcsSkolemLevels = IntMap.empty,
       tcsMatchSkolems = IntSet.empty,
       tcsCycleBreakers = [],
       tcsEscapedSkolems = IntMap.empty,
       tcsTrackedKindMetas = IntSet.empty,
-      tcsMetaKinds = IntMap.empty,
       tcsEvBinds = IntMap.empty,
       tcsTables =
         TcTables
