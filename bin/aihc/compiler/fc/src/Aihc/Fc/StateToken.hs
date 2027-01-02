@@ -26,6 +26,7 @@ module Aihc.Fc.StateToken
 where
 
 import Aihc.Fc.Name
+import Aihc.Fc.Simplify.Occurrence (exprBindsName)
 import Aihc.Fc.Subst (substExpr)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Traverse (anySubexpression, keepUnchanged)
@@ -146,7 +147,7 @@ rewrite env facts expr =
         Just fact <- Map.lookup token facts,
         factReference fact == reference,
         factTypes fact == types,
-        not (bindsName [token, factValue fact] rhs) -> do
+        not (exprBindsName (`elem` [token, factValue fact]) rhs) -> do
           -- The read is the same as the earlier one: rename its results
           -- to the token and the value of the earlier read.
           countRead
@@ -305,27 +306,3 @@ startsThread expr =
   case expr of
     _ | isRealWorldToken expr -> True
     _ -> anySubexpression startsThread expr
-
--- | Whether an expression binds one of the names.
-bindsName :: [Name] -> Expr -> Bool
-bindsName names = go
-  where
-    hit binder = binderName binder `elem` names
-    go expr =
-      case expr of
-        ExVar {} -> False
-        ExLit {} -> False
-        ExCoercion {} -> False
-        ExApp function argument -> go function || go argument
-        ExTyApp function _ -> go function
-        ExLam binder body -> hit binder || go body
-        ExTyLam binder body -> hit binder || go body
-        ExLet bind body -> hit (bindBinder bind) || go (bindRhs bind) || go body
-        ExUnpack typeBinder binder package body -> hit typeBinder || hit binder || go package || go body
-        ExRec group body -> any (\bind -> hit (bindBinder bind) || go (bindRhs bind)) group || go body
-        ExCase scrutinee binder alternatives ->
-          go scrutinee || any hit binder || any (\alternative -> any hit (altTypeBinders alternative <> altBinders alternative) || go (altRhs alternative)) alternatives
-        ExAbsurd scrutinee _ -> go scrutinee
-        ExCast body _ -> go body
-        ExPack _ _ body -> go body
-        ExForeignCall _ _ arguments -> any go arguments
