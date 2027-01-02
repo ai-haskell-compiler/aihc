@@ -121,17 +121,13 @@ shareFieldAlternatives types scrutinee binder alternatives
       | otherwise = Nothing
     matching leader used other = do
       AltData _ <- Just (altCon other)
-      guard (null (altTypeBinders other) && uniformAlternative types other)
-      correspondence <- alphaCorrespondence (Set.fromList (map binderName (altBinders leader))) (Set.fromList (map binderName (altBinders other))) (altRhs leader) (altRhs other)
-      guard (Map.keysSet correspondence == Set.fromList used)
-      guard (and [shareable other target && fieldType leader field == fieldType other target | (field, target) <- Map.toList correspondence])
+      correspondence <- matchingFields types leader used other
+      guard (all (shareable other) correspondence)
       Just correspondence
-    usedFields alternative = [binderName named | named <- altBinders alternative, not (unused (binderName named) (altRhs alternative))]
-    fieldType alternative field = listToMaybe [binderType named | named <- altBinders alternative, binderName named == field]
     shareable alternative field =
       case (altCon alternative, List.findIndex ((== field) . binderName) (altBinders alternative)) of
         (AltData con, Just position) ->
-          maybe False (not . isLiftedType types) (fieldType alternative field)
+          maybe False (not . isLiftedType types) (typeOfField alternative field)
             || position `IntSet.member` MonoidMap.get con (teConStrictFields types)
         _ -> False
 
@@ -213,17 +209,28 @@ joinEqualAlternatives types scrutinee binder alternatives
         uniformAlternative types leader,
         not (exprSizeAtMost types joinSizeLimit (altRhs leader)),
         used <- usedFields leader,
-        members@(_ : _) <- [(other, correspondence) | other <- NE.toList alternatives, altCon other /= altCon leader, Just correspondence <- [matching leader used other]] =
+        members@(_ : _) <- [(other, correspondence) | other <- NE.toList alternatives, altCon other /= altCon leader, Just correspondence <- [matchingFields types leader used other]] =
           Just (leader, members, used)
       | otherwise = Nothing
-    matching leader used other = do
-      guard (null (altTypeBinders other) && uniformAlternative types other)
-      correspondence <- alphaCorrespondence (Set.fromList (map binderName (altBinders leader))) (Set.fromList (map binderName (altBinders other))) (altRhs leader) (altRhs other)
-      guard (Map.keysSet correspondence == Set.fromList used)
-      guard (and [fieldType leader field == fieldType other target | (field, target) <- Map.toList correspondence])
-      Just correspondence
-    usedFields alternative = [binderName named | named <- altBinders alternative, not (unused (binderName named) (altRhs alternative))]
-    fieldType alternative field = listToMaybe [binderType named | named <- altBinders alternative, binderName named == field]
+
+-- | The fields of an alternative that its right-hand side uses.
+usedFields :: Alt -> [Name]
+usedFields alternative = [binderName named | named <- altBinders alternative, not (unused (binderName named) (altRhs alternative))]
+
+-- | The type of a field of an alternative.
+typeOfField :: Alt -> Name -> Maybe Type
+typeOfField alternative field = listToMaybe [binderType named | named <- altBinders alternative, binderName named == field]
+
+-- | The field of an alternative for each used field of the leader, when the
+-- two alternatives have the same code up to these fields and the types of
+-- the fields agree.
+matchingFields :: TypeEnv -> Alt -> [Name] -> Alt -> Maybe (Map.Map Name Name)
+matchingFields types leader used other = do
+  guard (null (altTypeBinders other) && uniformAlternative types other)
+  correspondence <- alphaCorrespondence (Set.fromList (map binderName (altBinders leader))) (Set.fromList (map binderName (altBinders other))) (altRhs leader) (altRhs other)
+  guard (Map.keysSet correspondence == Set.fromList used)
+  guard (and [typeOfField leader field == typeOfField other target | (field, target) <- Map.toList correspondence])
+  Just correspondence
 
 -- | The smallest code that 'joinEqualAlternatives' shares.
 joinSizeLimit :: Int
