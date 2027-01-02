@@ -54,7 +54,8 @@ data GrinLintError
   | -- | An application supplies no argument group, or more groups than
     -- 'grinApplyGroupLimit' permits.
     GrinLintApplyGroupCount !Int
-  | -- | A fetch names a tag whose fields the program does not declare.
+  | -- | A fetch names a tag whose fields the program does not declare, and
+    -- that is not a constructor of another unit.
     GrinLintFetchTag !GrinNodeTag
   | GrinLintFetchNonPointer !GrinRep
   | GrinLintNurseryReservation !Integer !Integer
@@ -72,6 +73,7 @@ data LintEnv = LintEnv
     lintPrimitiveArities :: !(Map Text Int),
     lintConstructorLayouts :: !(Map Text [[GrinRep]]),
     lintConstructorIndices :: !(Map Text Int),
+    lintImportedConstructors :: !(Set Text),
     lintForeignCalls :: !(Map Text GrinForeignCall),
     lintUpdatingThunks :: !(Set FunctionName),
     lintForwardedResult :: !Bool
@@ -246,6 +248,7 @@ lintProgramWith externHiddenParameters updating continuations frames program =
           lintPrimitiveArities = Map.fromList [(grinVarName var, arity) | (var, arity) <- grinPrimitives program],
           lintConstructorLayouts = Map.fromList [(grinConstructorName c, grinConstructorLayouts c) | c <- grinConstructors program],
           lintConstructorIndices = Map.fromList [(grinConstructorName c, grinConstructorIndex c) | c <- grinConstructors program],
+          lintImportedConstructors = Map.keysSet (grinImportedConstructors program),
           lintForeignCalls = Map.fromList [(grinForeignCallName call, call) | call <- grinForeignCalls program]
         }
     -- The number of values that a thunk or closure node must supply.
@@ -359,7 +362,7 @@ lintExpr env bound expr =
         <> lintValue bound continuation
     GrinFetch tag value ->
       [GrinLintFetchNonPointer runtimeRep | let runtimeRep = grinValueRuntimeRep value, not (isPointerRuntimeRep runtimeRep)]
-        <> [GrinLintFetchTag tag | isNothing (fetchFieldReps env tag)]
+        <> [GrinLintFetchTag tag | isNothing (fetchFieldReps env tag), not (importedTag env tag)]
         <> lintValue bound value
     GrinCall resultRep functionName arguments ->
       lintKnownCall env bound resultRep functionName arguments
@@ -594,6 +597,14 @@ exprResults env expr =
     GrinCatch runtimeRep _ _ _ -> [Placed (runtimeRepComponents runtimeRep)]
     GrinForeignCallExpr foreignCall _ ->
       [Placed (grinForeignCallResultReps (grinForeignCallSignature foreignCall))]
+
+-- | Whether a tag is a saturated constructor of another unit. The program
+-- does not declare the layout of such a constructor.
+importedTag :: LintEnv -> GrinNodeTag -> Bool
+importedTag env tag =
+  case tag of
+    GrinConstructor name 0 -> Set.member name (lintImportedConstructors env)
+    _ -> False
 
 -- | The runtime layout of the fields of a node with the given tag. A
 -- constructor declares its layout. A closure or a thunk stores the leading

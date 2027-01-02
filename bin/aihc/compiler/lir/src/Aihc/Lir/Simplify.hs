@@ -10,6 +10,7 @@ module Aihc.Lir.Simplify
     eliminateCommonSubexpressions,
     eliminateRedundantBlockParameters,
     sinkLoads,
+    delayLoads,
     simplifyFunction,
   )
 where
@@ -21,6 +22,7 @@ import Control.Applicative ((<|>))
 import Control.Monad (foldM, mfilter)
 import Data.Bits (popCount)
 import Data.Graph (SCC (..), stronglyConnComp)
+import Data.IntMap.Strict qualified as IntMap
 import Data.List (foldl')
 import Data.List qualified as List
 import Data.Map.Strict qualified as Map
@@ -56,7 +58,7 @@ simplifyFunction function0 =
       (function5, counts5) = step splitConditionBranches (function4, counts4)
       (function6, counts6) = step simplifyBooleanBranches (function5, counts5)
       (function7, counts7) = step (const simplifyRotations) (function6, counts6)
-   in sinkLoads (simplifyWidths counts7 function7)
+   in delayLoads (sinkLoads (simplifyWidths counts7 function7))
   where
     -- The counts of the result are the counts in hand when the pass gives
     -- the function back, and are counted again otherwise, when a later
@@ -140,18 +142,6 @@ sinkLoads function
         | otherwise -> Just [var]
       _ -> Just []
     stackAddresses = Set.fromList [var | block <- blocks, Instruction [var] (StackAlloc _ _) <- blockInstructions block]
-    isBarrier operation = case operation of
-      Call _ _ -> True
-      CallIndirect {} -> True
-      Store {} -> True
-      StoreAtomic {} -> True
-      LoadAtomic {} -> True
-      LoadDependent {} -> True
-      CompareSwap {} -> True
-      AtomicRmw {} -> True
-      Fence _ -> True
-      GlobalSet _ _ -> True
-      _ -> False
     movedVars = Set.fromList (map fst moves)
     -- The last moved load comes first, because a later load can read it.
     arrivals = Map.fromListWith (flip (<>)) [(to, [instruction]) | (_, (to, instruction)) <- moves]
@@ -161,6 +151,107 @@ sinkLoads function
             Map.findWithDefault [] (blockLabel block) arrivals
               <> [instruction | instruction <- blockInstructions block, not (any (`Set.member` movedVars) (instructionResults instruction))]
         }
+
+-- | Whether an operation can write memory, order the accesses to memory, or
+-- start a collection.
+isBarrier :: Operation -> Bool
+isBarrier operation = case operation of
+  Call _ _ -> True
+  CallIndirect {} -> True
+  Store {} -> True
+  StoreAtomic {} -> True
+  LoadAtomic {} -> True
+  LoadDependent {} -> True
+  CompareSwap {} -> True
+  AtomicRmw {} -> True
+  Fence _ -> True
+  GlobalSet _ _ -> True
+  _ -> False
+
+-- | Move each load of a block to the first instruction that reads its value.
+--
+-- A record update loads all fields of the old record and then stores them in
+-- the new record. When all loads come first, each field has its own register
+-- at the same time. A target has about 13 registers for values, thus the
+-- other fields go to the machine stack and back. With each load directly
+-- before its store, the update needs one register.
+--
+-- A load does not go past an operation that can change its location. The
+-- regions show that a heap store does not change a frame, and that a frame
+-- store does not change a heap object. A store that initializes a new object
+-- has the allocation pointer as its base. It does not change an object that
+-- has its address from a different parameter or from memory.
+--
+-- The pass is for the functions of the lowering. The first parameter of such
+-- a function is the allocation pointer. The pass changes only a block with
+-- 'crowdedLoads' loads or more, because a block with fewer loads has
+-- sufficient registers.
+delayLoads :: Function -> Function
+delayLoads function
+  | functionConvention function == AihcConvention,
+    (allocation, _) : parameters <- functionParameters function,
+    any crowded (functionBlocks function) =
+      function {functionBlocks = map (\block -> if crowded block then delay allocation (old parameters) block else block) (functionBlocks function)}
+  | otherwise = function
+  where
+    crowded block = length (take crowdedLoads (filter (isLoad . instructionOperation) (blockInstructions block))) == crowdedLoads
+    isLoad operation = case operation of
+      Load {} -> True
+      _ -> False
+    stackAddresses = Set.fromList [var | block <- functionBlocks function, Instruction [var] (StackAlloc _ _) <- blockInstructions block]
+    -- The values that are not addresses in a new object.
+    old parameters =
+      Set.fromList (map fst parameters <> [var | block <- functionBlocks function, Instruction [var] (Load Ptr _ _) <- blockInstructions block])
+    delay allocation olds block =
+      let (waiting, done) = foldl' step (Waiting Map.empty IntMap.empty 0, []) (blockInstructions block)
+       in block {blockInstructions = reverse (snd (releaseAll waiting done))}
+      where
+        step (waiting, done) instruction
+          | Instruction [var] operation@(Load _ address _) <- instruction,
+            movable address =
+              -- The base of the address can also wait.
+              let (waiting', done') = release (operationReads operation) (waiting, done)
+               in (hold var instruction waiting', done')
+          | otherwise =
+              let operation = instructionOperation instruction
+                  (waiting', done') = release (operationReads operation) (waiting, done)
+                  (waiting'', done'')
+                    | IntMap.null (waitingLoads waiting') || not (isBarrier operation) = (waiting', done')
+                    | Store _ _ address _ <- operation = release [var | (var, loaded) <- loadsOf waiting', conflict address loaded] (waiting', done')
+                    | otherwise = releaseAll waiting' done'
+               in (waiting'', instruction : done'')
+        movable address = case addressBase address of
+          OperandVar var -> Set.notMember var stackAddresses
+          OperandLiteral _ -> True
+        loadsOf waiting = [(var, address) | Instruction [var] (Load _ address _) <- IntMap.elems (waitingLoads waiting)]
+        conflict stored loaded
+          | addressRegion stored == AnyRegion || addressRegion loaded == AnyRegion = True
+          | addressRegion stored /= addressRegion loaded = False
+          | addressRegion stored == HeapRegion, addressBase stored == OperandVar allocation = not (isOld (addressBase loaded))
+          | otherwise = True
+        isOld base = case base of
+          OperandVar var -> Set.member var olds
+          OperandLiteral _ -> True
+    hold var instruction (Waiting places loads next) = Waiting (Map.insert var next places) (IntMap.insert next instruction loads) (next + 1)
+    release vars state = foldl' releaseOne state vars
+    releaseOne (Waiting places loads next, done) var =
+      case Map.lookup var places of
+        Just place | Just instruction <- IntMap.lookup place loads -> (Waiting (Map.delete var places) (IntMap.delete place loads) next, instruction : done)
+        _ -> (Waiting places loads next, done)
+    releaseAll (Waiting _ loads next) done = (Waiting Map.empty IntMap.empty next, reverse (IntMap.elems loads) <> done)
+
+-- | The loads that 'delayLoads' did not put in the block again: the number of
+-- the load of each value, the loads by number, and the next number.
+data Waiting = Waiting
+  { _waitingPlaces :: !(Map.Map Var Int),
+    waitingLoads :: !(IntMap.IntMap Instruction),
+    _waitingNext :: !Int
+  }
+
+-- | The number of loads that needs more registers than a target has. With a
+-- limit of 8, the string-metrics benchmark ran 1.8% more instructions.
+crowdedLoads :: Int
+crowdedLoads = 14
 
 -- | Remove the code that a constant of the target switches off. A runtime
 -- unit tests a mask that is zero on some targets, such as the pointer tag

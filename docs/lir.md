@@ -321,6 +321,10 @@ when no instruction between them can write the location: a store writes its
 own region, and a store without a region, a call, a fence, or an atomic
 access writes all of them. A load moves to the only branch that reads its
 value, when no such write is between the two places.
+`simplifyFunction`, which the lowering uses, also moves each load of a block
+with 14 loads or more to the first instruction that reads its value. Thus
+an update of a large record needs one register and not one register for each
+field. A store that initializes a new object does not stop such a load.
 The native backends replace a signed 64-bit division or remainder by a
 constant of 2 or more. A power of two gives a shift. Another constant gives
 the high half of a multiplication. A remainder uses the quotient of an

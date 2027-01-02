@@ -49,6 +49,7 @@ import Data.MonoidMap (MonoidMap)
 import Data.MonoidMap qualified as MonoidMap
 import Data.Set (Set)
 import Data.Set qualified as Set
+import Data.Text (Text)
 import Data.Text qualified as T
 
 -- | A GRIN program whose computation entries and control transfers obey the
@@ -118,9 +119,13 @@ data CpsState = CpsState
     -- 'orderCaptures'.
     cpsParameterOrder :: !(Map GrinVar Int),
     -- | The variables of the function that a fetch from a constructor or
-    -- a closure bound: the tag, the pointer, and every variable of that
-    -- fetch. See 'rematerialize'.
+    -- a closure bound, or an alternative of a constructor: the tag, the
+    -- pointer, and every variable of that fetch or alternative. See
+    -- 'rematerialize'.
     cpsFetchedFields :: !(Map GrinVar (GrinNodeTag, GrinVar, [GrinVar])),
+    -- | The constructors whose index the program knows. A fetch needs the
+    -- index for the tag of the pointer.
+    cpsKnownConstructors :: !(Set Text),
     -- | The evaluated value of a variable, for each evaluation that writes
     -- its result back. See 'harmlessValue'.
     cpsEvaluated :: !(Map GrinVar [GrinVar]),
@@ -276,6 +281,7 @@ toCpsGrinWith thunkUpdate sourceProgram = do
           cpsComputationContinuations = Map.empty,
           cpsParameterOrder = Map.empty,
           cpsFetchedFields = Map.empty,
+          cpsKnownConstructors = Set.fromList (map grinConstructorName (grinConstructors program)) <> Map.keysSet (grinImportedConstructors program),
           cpsEvaluated = Map.empty,
           cpsFetchedFrom = Map.empty,
           cpsNodeHolders = nodeHolders program,
@@ -492,6 +498,11 @@ transformThunk entry thunk bound resultRep continuation expression =
       body <- transformTail entry (Set.insert frame bound) resultRep (GrinVarValue frame) expression
       pure (GrinBind [frame] (GrinStore (GrinNode (GrinClosure grinUpdateFrameFunction [[liftedGrinRep]]) [continuation, GrinVarValue thunk])) body)
 
+-- | The fields of one object, in addition to the known fields.
+fetchedFields :: GrinNodeTag -> GrinVar -> [GrinVar] -> Map GrinVar (GrinNodeTag, GrinVar, [GrinVar]) -> Map GrinVar (GrinNodeTag, GrinVar, [GrinVar])
+fetchedFields tag pointer fields known =
+  List.foldl' (\current var -> Map.insert var (tag, pointer, fields) current) known fields
+
 -- | Remember the fields that a fetch read. See 'rematerialize'.
 recordFetch :: [GrinVar] -> GrinExpr -> CpsM ()
 recordFetch resultVars valueExpression =
@@ -500,7 +511,7 @@ recordFetch resultVars valueExpression =
       | immutableTag tag ->
           modify' $ \state ->
             state
-              { cpsFetchedFields = List.foldl' (\current var -> Map.insert var (tag, pointer, resultVars) current) (cpsFetchedFields state) resultVars,
+              { cpsFetchedFields = fetchedFields tag pointer resultVars (cpsFetchedFields state),
                 cpsFetchedFrom = Map.insertWith (<>) pointer [resultVars] (cpsFetchedFrom state)
               }
     _ -> pure ()
@@ -954,7 +965,8 @@ reifyContinuation parent bound resultRep outerContinuation resultVars evaluated 
 -- scope around it.
 --
 -- A value that a fetch read from a constructor or a closure is a field of
--- an object that never changes. When the continuation captures two or
+-- an object that never changes. The same is true for a value that an
+-- alternative of a constructor gives. When the continuation captures two or
 -- more such fields of one object, or the object itself too, it can capture
 -- the pointer instead and fetch the fields again at its start. A frame
 -- then holds one word in place of the fields, and the fields cost one
@@ -1001,6 +1013,9 @@ withAlternativeFacts :: GrinValue -> GrinVar -> GrinAlt -> CpsM a -> CpsM a
 withAlternativeFacts scrutinee binder alternative action = do
   values <- gets cpsEvaluated
   fetches <- gets cpsFetchedFrom
+  constructors <- gets cpsKnownConstructors
+  for_ [name | GrinDataAlt name _ <- [grinAltCon alternative], Set.member name constructors] $ \name ->
+    modify' (\state -> state {cpsFetchedFields = fetchedFields (GrinConstructor name 0) binder (grinAltBinders alternative) (cpsFetchedFields state)})
   let withBinder = case scrutinee of
         GrinVarValue var -> Map.insertWith (<>) var [binder] values
         _ -> values

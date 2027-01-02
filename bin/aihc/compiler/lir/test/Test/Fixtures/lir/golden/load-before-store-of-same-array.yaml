@@ -1,0 +1,96 @@
+program: |
+  constructor Record/15 [IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep, IntRep]
+  primitive readIntArray#%100 :: IntRep/2
+  primitive writeIntArray#%101 :: TupleRep []/3
+
+  $entry (record%1 :: BoxedRep Lifted) (array%2 :: BoxedRep Unlifted) (new%3 :: IntRep) -> BoxedRep Lifted =
+    (f1%4 :: IntRep), (f2%5 :: IntRep), (f3%6 :: IntRep), (f4%7 :: IntRep), (f5%8 :: IntRep), (f6%9 :: IntRep), (f7%10 :: IntRep), (f8%11 :: IntRep), (f9%12 :: IntRep), (f10%13 :: IntRep), (f11%14 :: IntRep), (f12%15 :: IntRep), (f13%16 :: IntRep), (f14%17 :: IntRep), (f15%18 :: IntRep) <- fetch (CRecord) (record%1 :: BoxedRep Lifted)
+    (old%99 :: IntRep) <- primitive-call @IntRep readIntArray# (array%2 :: BoxedRep Unlifted) (0 :: IntRep)
+    () <- primitive-call @(TupleRep []) writeIntArray# (array%2 :: BoxedRep Unlifted) (0 :: IntRep) (new%3 :: IntRep)
+    store (CRecord (old%99 :: IntRep) (f2%5 :: IntRep) (f3%6 :: IntRep) (f4%7 :: IntRep) (f5%8 :: IntRep) (f6%9 :: IntRep) (f7%10 :: IntRep) (f8%11 :: IntRep) (f9%12 :: IntRep) (f10%13 :: IntRep) (f11%14 :: IntRep) (f12%15 :: IntRep) (f13%16 :: IntRep) (f14%17 :: IntRep) (f15%18 :: IntRep))
+expected: |
+  extern func @aihc_lir_collect_replay_pppp(ptr, ptr, ptr, ptr, ptr, ptr, ptr, code, ptr, i64, ptr)
+
+  extern func @aihc_lir_continue_p(ptr, ptr, ptr, ptr, ptr)
+
+  extern func @aihc_lir_replay_enter(ptr, ptr, ptr, ptr, ptr)
+
+  extern func @aihc_lir_replay_entry_pppp(ptr, ptr, ptr)
+
+  extern data @aihc_replay_srt
+
+  data @aihc_lir_bitmap_0 align 1 = { bytes "\x00\x00\x00\x01\x01\x00\x01" }
+
+  data @aihc_lir_replay_info_ppip align 8 = { code @aihc_lir_replay_entry_pppp, ptr @aihc_lir_bitmap_0, code @aihc_lir_replay_enter, ptr @aihc_replay_srt, i16 7, i8 1, i8 0, i8 0, i8 1, i16 0 }
+
+  func @aihc_f_aihc_entry___sentry(%hp_0: ptr, %sp_1: ptr, %base_2: ptr, %record_3: ptr, %array_4: ptr, %new_5: i64, %$cps_return_6: ptr) {
+  entry:
+    %roots_7 = stack.alloc 24 align 8
+    %hp_limit_8 = load ptr [%base_2 + 24] align 1 word
+    %heap_end_9 = ptr.add %hp_0, 128
+    %heap_fits_10 = le.u ptr %heap_end_9, %hp_limit_8
+    br %heap_fits_10, gc_reserved_12, gc_collect_11
+
+  cold gc_collect_11:
+    %word_13 = ptr.from_int %new_5
+    tailcall @aihc_lir_collect_replay_pppp(%hp_0, %sp_1, %base_2, %record_3, %array_4, %word_13, %$cps_return_6, @aihc_f_aihc_entry___sentry, null, 16, @aihc_lir_replay_info_ppip)
+
+  gc_reserved_12:
+    %contents_29 = ptr.add %array_4, 16
+    %address_30 = ptr.add %contents_29, 0
+    %f2_15 = load i64 [%record_3 + 16] align 8 region heap
+    %f3_16 = load i64 [%record_3 + 24] align 8 region heap
+    %f4_17 = load i64 [%record_3 + 32] align 8 region heap
+    %f5_18 = load i64 [%record_3 + 40] align 8 region heap
+    %f6_19 = load i64 [%record_3 + 48] align 8 region heap
+    %f7_20 = load i64 [%record_3 + 56] align 8 region heap
+    %f8_21 = load i64 [%record_3 + 64] align 8 region heap
+    %f9_22 = load i64 [%record_3 + 72] align 8 region heap
+    %f10_23 = load i64 [%record_3 + 80] align 8 region heap
+    %f11_24 = load i64 [%record_3 + 88] align 8 region heap
+    %f12_25 = load i64 [%record_3 + 96] align 8 region heap
+    %f13_26 = load i64 [%record_3 + 104] align 8 region heap
+    %f14_27 = load i64 [%record_3 + 112] align 8 region heap
+    %f15_28 = load i64 [%record_3 + 120] align 8 region heap
+    %value_31 = load i64 [%address_30] align 1
+    store i64 %new_5, [%address_30] align 1
+    %hp_34 = ptr.add %hp_0, 128
+    store ptr @aihc_c_aihc_entry_Record_0, [%hp_0] align 8 region heap
+    store i64 %value_31, [%hp_0 + 8] align 8 region heap
+    store i64 %f2_15, [%hp_0 + 16] align 8 region heap
+    store i64 %f3_16, [%hp_0 + 24] align 8 region heap
+    store i64 %f4_17, [%hp_0 + 32] align 8 region heap
+    store i64 %f5_18, [%hp_0 + 40] align 8 region heap
+    store i64 %f6_19, [%hp_0 + 48] align 8 region heap
+    store i64 %f7_20, [%hp_0 + 56] align 8 region heap
+    store i64 %f8_21, [%hp_0 + 64] align 8 region heap
+    store i64 %f9_22, [%hp_0 + 72] align 8 region heap
+    store i64 %f10_23, [%hp_0 + 80] align 8 region heap
+    store i64 %f11_24, [%hp_0 + 88] align 8 region heap
+    store i64 %f12_25, [%hp_0 + 96] align 8 region heap
+    store i64 %f13_26, [%hp_0 + 104] align 8 region heap
+    store i64 %f14_27, [%hp_0 + 112] align 8 region heap
+    store i64 %f15_28, [%hp_0 + 120] align 8 region heap
+    %header_word_35 = load i64 [%$cps_return_6] align 8 region stack
+    %info_word_36 = and i64 %header_word_35, -4
+    %header_37 = ptr.from_int %info_word_36
+    %entry_38 = load.invariant code [%header_37 + 16] align 1 word
+    %forward_41 = eq code %entry_38, null
+    br %forward_41, continue_slow_39, continue_enter_40
+
+  cold continue_slow_39:
+    tailcall @aihc_lir_continue_p(%hp_34, %sp_1, %base_2, %$cps_return_6, %hp_0)
+
+  continue_enter_40:
+    tailcall.indirect %entry_38(%hp_34, %$cps_return_6, %base_2, %$cps_return_6, %hp_0) : (ptr, ptr, ptr, ptr, ptr)
+  }
+
+  data @aihc_lir_bitmap_1 align 1 = { bytes "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00" }
+
+  data @aihc_c_aihc_entry_Record_0 align 8 = { ptr @aihc_c_aihc_entry_Record_0, ptr @aihc_lir_bitmap_1, code null, ptr null, i16 15, i8 0, i8 0, i8 0, i8 0, i16 0 }
+status: pass
+reason: |
+  The code reads an element of an array and then writes the same element.
+  The simplifier moves a load to its first reader, but not past a store that
+  can change its location. The store to the array has no region, thus each
+  load stays before it.
