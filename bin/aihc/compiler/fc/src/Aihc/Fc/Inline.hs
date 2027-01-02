@@ -53,12 +53,13 @@ import Aihc.Fc.TypeOf (TypeEnv, evaluateTypeEnv, typeEnvFromProgram, unionTypeEn
 import Aihc.Fc.Views (castedSpine, collectSpine, exprMentionsAny, exprValueNames, functionArity, isConstructorName, maxLocalUnique)
 import Aihc.Resolve (PackageId)
 import Aihc.Util.Occurrences qualified as Occurrences
-import Aihc.Util.Parallel (evaluateBefore, evaluateInOrder, parallelMap)
+import Aihc.Util.Parallel (evaluateBefore, evaluateWhenReady, parallelMap)
 import Control.DeepSeq (NFData (..), force)
 import Control.Monad (guard, mfilter)
 import Control.Monad.Trans.State.Strict (State, runState)
 import Data.Foldable (fold)
 import Data.Graph (SCC (..), flattenSCC, stronglyConnComp)
+import Data.IntSet qualified as IntSet
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Lazy qualified as LazyMap
@@ -831,12 +832,13 @@ runRounds config rounds st
 -- The walks run in parallel, and a walk does not wait for a complete
 -- level. Each level has a number of parts, and a thread evaluates one part
 -- at a time. The state of a level names the parts of the lower levels, and
--- a walk waits only for the parts of the values that it reads. With a wait
--- for each complete level, one large body held all the threads.
+-- a walk reads only the parts of the values that it can copy. A thread takes
+-- a part when the parts of all its callees are complete. With a wait for
+-- each complete level, one large body held all the threads.
 inlineRound :: InlineConfig -> Inliner -> Inliner
 inlineRound config st0 =
   evaluateFacts (inBodies st0) shared $
-    evaluateInOrder (map snd (List.sortOn (Down . fst) parts)) `seq`
+    evaluateWhenReady (zip (partCallees st0 levelOf [members | CyclicSCC members <- sccs] (map fst scheduled)) (map snd scheduled)) `seq`
       List.foldl' (\current (name, decision) -> applyDecision config current name decision) st0 (concatMap (partDecisions . snd) parts)
   where
     -- The walks of a level share the facts of the round. They are
@@ -888,9 +890,10 @@ inlineRound config st0 =
           chain = maximum (0 : [Map.findWithDefault 0 name chains | name <- names])
           extendCallees current name = Set.foldl' (\inner callee -> Map.insertWith max callee (chain + 1) inner) current (copyReferences st0 name)
        in List.foldl' (\current name -> Map.insert name chain current) (List.foldl' extendCallees chains names) names
+    scheduled = List.sortOn (\(names, _) -> Down (chainOf Map.! head names)) parts
     -- The parts of all levels, in the order of the levels, each with its
-    -- longest chain. This thread evaluates the states of the levels, so that
-    -- the other threads share no lazy data other than the parts.
+    -- values. This thread evaluates the states of the levels, so that the
+    -- other threads share no lazy data other than the parts.
     parts = concat (reverse (snd (List.foldl' (\(st, done) group -> let (next, new) = level st group in next `seq` (next, new : done)) (st0, []) levels)))
     level st group =
       let names = force (partsOf (List.sortOn (\name -> Down (chainOf Map.! name)) (concatMap flattenSCC group)))
@@ -910,9 +913,10 @@ inlineRound config st0 =
             | walked name = decideValue config known knownVersions knownNames diverging blocked reducing inTemplates offerArities current name
             | otherwise = DecisionNone
           new = current `seq` offerArities `seq` inCycle `seq` [(part, valuesPart st inCycle decide part) | part <- names]
-          decisionOf name = fromMaybe DecisionNone (listToMaybe [decision | (part, results) <- new, name `elem` part, Just decision <- [List.lookup name (partDecisions results)]])
+          holders = LazyMap.fromList [(name, results) | (part, results) <- new, name <- part]
+          decisionOf name = fromMaybe DecisionNone (Map.lookup name holders >>= List.lookup name . partDecisions)
           next = withParts [(members, cyclePart st members decisionOf) | members <- cycles] (withParts new st)
-       in (next, [(chainOf Map.! head part, results) | (part, results) <- new])
+       in (next, new)
     -- The walks of a level share this environment too.
     offerEnv
       | usesOffers = evaluateTypeEnv (inOfferEnv st0) `seq` ()
@@ -1037,6 +1041,46 @@ partsOf values = List.unfoldr next values
     next rest
       | null rest = Nothing
       | otherwise = Just (splitAt size rest)
+
+-- | The positions of the parts that hold the callees of each part. The
+-- arguments are the level of each value, the recursive groups, and the values
+-- of each part.
+--
+-- A walk of one member of a recursive group reads the state of all the
+-- members, and that state reads the callees of all of them. Also, a reader
+-- of one member needs the decisions of all the members. A thread that reads
+-- a part without its position can evaluate many levels of parts alone, while
+-- the other threads wait for them.
+partCallees :: Inliner -> Map Name Int -> [[Name]] -> [[Name]] -> [[Int]]
+partCallees st levelOf cycles parts = placeOf `seq` groupCallees `seq` applyAll (IntSet.toList . IntSet.unions . map calleesOf) parts
+  where
+    applyAll :: (NFData b) => (a -> b) -> [a] -> [b]
+    applyAll
+      | Map.size (inBodies st) > 2000 = parallelMap
+      | otherwise = map
+    placeOf = List.foldl' joinMembers alone cycles
+    alone = Map.fromList [(name, IntSet.singleton position) | (position, names) <- zip [0 ..] parts, name <- names]
+    joinMembers places members =
+      let joined = IntSet.unions [places Map.! member | member <- members]
+       in List.foldl' (\current member -> Map.insert member joined current) places members
+    groupCallees =
+      placeOf `seq`
+        Map.fromList
+          [ (member, callees)
+          | (members, callees) <- zip cycles (applyAll (IntSet.unions . map ownCallees) cycles),
+            member <- members
+          ]
+    calleesOf name = fromMaybe (ownCallees name) (Map.lookup name groupCallees)
+    ownCallees name =
+      let level = levelOf Map.! name
+       in IntSet.unions
+            [ place
+            | let references = copyReferences st name,
+              callee <- Set.toList (references <> foldMap (\reference -> MonoidMap.get reference (inRuleRefs st)) references),
+              Just calleeLevel <- [Map.lookup callee levelOf],
+              calleeLevel < level,
+              Just place <- [Map.lookup callee placeOf]
+            ]
 
 -- | Add the parts of a level, each with the names of its values. The map of
 -- the arities gets lazy entries, which read the parts.

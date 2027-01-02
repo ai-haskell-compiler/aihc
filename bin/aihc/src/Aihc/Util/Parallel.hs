@@ -11,17 +11,22 @@
 module Aihc.Util.Parallel
   ( evaluateBefore,
     evaluateInOrder,
+    evaluateWhenReady,
     parallelMap,
     parallelMapIO,
     shareCells,
   )
 where
 
+import Control.Applicative ((<|>))
 import Control.Concurrent (forkIO, getNumCapabilities)
 import Control.Concurrent.MVar (MVar, modifyMVar, modifyMVar_, newEmptyMVar, newMVar, putMVar, swapMVar, takeMVar)
 import Control.DeepSeq (NFData, force)
 import Control.Exception (SomeException, evaluate, throwIO, try)
 import Control.Monad (forM, replicateM_, void, when)
+import Data.IntMap.Strict (IntMap)
+import Data.IntMap.Strict qualified as IntMap
+import Data.List qualified as List
 import System.IO.Unsafe (unsafePerformIO)
 
 -- | Apply a pure function to each element of a list, on all the
@@ -59,6 +64,24 @@ parallelMap f inputs = unsafePerformIO $ do
 evaluateInOrder :: [a] -> ()
 evaluateInOrder elements = unsafePerformIO (runInOrder elements)
 {-# NOINLINE evaluateInOrder #-}
+
+-- | Evaluate each element to weak head normal form, on all the
+-- capabilities. Each element has the positions of the elements that it
+-- reads, without duplicates. A thread takes the first element whose elements
+-- are complete.
+--
+-- In a long chain of elements, each element reads the one before it. With
+-- 'evaluateInOrder', all the threads can wait in such a chain while other
+-- elements are ready.
+--
+-- The positions set only the order. An element can read an element whose
+-- position it does not have. The thread then waits for that element.
+evaluateWhenReady :: [([Int], a)] -> ()
+evaluateWhenReady elements = unsafePerformIO $ do
+  capabilities <- getNumCapabilities
+  when (capabilities > 1 && not (null (drop 1 elements))) $
+    runQueue (scheduledQueue capabilities [(positions, void (evaluate element)) | (positions, element) <- elements])
+{-# NOINLINE evaluateWhenReady #-}
 
 -- | Evaluate each element as 'evaluateInOrder' does, and then the value.
 --
@@ -109,9 +132,7 @@ chunksOf size values =
 -- share all the facts of the program.
 data Cells = Cells
   { -- | The actions that no thread took yet.
-    cellsActions :: !(MVar [IO ()]),
-    -- | The number of threads that did not end yet.
-    cellsThreads :: !(MVar Int),
+    cellsQueue :: !(MVar Queue),
     -- | The signal of the last thread. The other threads give no signal:
     -- the runtime would start the calling thread while a worker uses its
     -- capability, and it would move all the data of the calling thread to
@@ -119,7 +140,75 @@ data Cells = Cells
     cellsDone :: !(MVar ())
   }
 
--- | The cells that no call uses. The action list of each is empty.
+-- | The actions that no thread took yet, and the threads that run them.
+data Queue = Queue
+  { -- | The largest number of threads.
+    queueLimit :: !Int,
+    -- | The number of threads that did not end yet.
+    queueThreads :: !Int,
+    -- | The actions that do not wait for other actions, in their order.
+    queueInOrder :: ![IO ()],
+    -- | The actions of a schedule that wait for no other action, by position.
+    queueReady :: !(IntMap (IO ())),
+    -- | The actions of a schedule that wait for other actions.
+    queueWaiting :: !(IntMap Waiting),
+    -- | The actions that wait for the action of each position.
+    queueUsers :: !(IntMap [Int])
+  }
+
+-- | An action with the number of actions that it waits for.
+data Waiting = Waiting !Int !(IO ())
+
+-- | A queue of actions that do not wait for other actions.
+orderedQueue :: Int -> [IO ()] -> Queue
+orderedQueue limit actions = Queue limit 0 actions IntMap.empty IntMap.empty IntMap.empty
+
+-- | A queue of actions, each with the positions of the actions that must end
+-- before it. The positions of one action are distinct.
+scheduledQueue :: Int -> [([Int], IO ())] -> Queue
+scheduledQueue limit actions =
+  Queue
+    { queueLimit = limit,
+      queueThreads = 0,
+      queueInOrder = [],
+      queueReady = IntMap.fromDistinctAscList [(position, action) | (position, ([], action)) <- positioned],
+      queueWaiting = IntMap.fromDistinctAscList [(position, Waiting (length earlier) action) | (position, (earlier@(_ : _), action)) <- positioned],
+      queueUsers = IntMap.fromListWith (<>) [(used, [position]) | (position, (earlier, _)) <- positioned, used <- earlier]
+    }
+  where
+    positioned = zip [0 ..] actions
+
+-- | Take the next action that is ready, with its position in a schedule.
+takeReady :: Queue -> Maybe (Maybe Int, IO (), Queue)
+takeReady queue
+  | action : rest <- queueInOrder queue = Just (Nothing, action, queue {queueInOrder = rest})
+  | Just ((position, action), rest) <- IntMap.minViewWithKey (queueReady queue) = Just (Just position, action, queue {queueReady = rest})
+  | otherwise = Nothing
+
+-- | Take the first action that waits for other actions.
+takeWaiting :: Queue -> Maybe (Maybe Int, IO (), Queue)
+takeWaiting queue = do
+  ((position, Waiting _ action), rest) <- IntMap.minViewWithKey (queueWaiting queue)
+  Just (Just position, action, queue {queueWaiting = rest})
+
+-- | Make the actions ready that waited only for the action of this position.
+endAction :: Int -> Queue -> Queue
+endAction position queue = List.foldl' release queue (IntMap.findWithDefault [] position (queueUsers queue))
+  where
+    release current user =
+      case IntMap.lookup user (queueWaiting current) of
+        Just (Waiting 1 action) -> current {queueReady = IntMap.insert user action (queueReady current), queueWaiting = IntMap.delete user (queueWaiting current)}
+        Just (Waiting count action) -> current {queueWaiting = IntMap.insert user (Waiting (count - 1) action) (queueWaiting current)}
+        Nothing -> current
+
+-- | Count new threads for the actions that are ready. The result has the
+-- number of the new threads.
+addThreads :: Queue -> (Queue, Int)
+addThreads queue = (queue {queueThreads = queueThreads queue + new}, new)
+  where
+    new = length (take (queueLimit queue - queueThreads queue) (map (const ()) (queueInOrder queue) <> map (const ()) (IntMap.elems (queueReady queue))))
+
+-- | The cells that no call uses. The queue of each has no actions.
 freeCells :: MVar [Cells]
 freeCells = unsafePerformIO (newMVar [])
 {-# NOINLINE freeCells #-}
@@ -143,33 +232,60 @@ sharedCells = unsafePerformIO (newMVar [])
 -- | Run the actions on the given number of threads, each action on the
 -- next free thread. The call returns when all the threads end. It ignores an
 -- exception of an action.
+runActions :: Int -> [IO ()] -> IO ()
+runActions threads actions = runQueue (orderedQueue threads actions)
+
+-- | Run the actions of a queue as 'runActions' does.
 --
 -- A call that an asynchronous exception stops does not give its cells back,
 -- because its threads continue to use them.
-runActions :: Int -> [IO ()] -> IO ()
-runActions threads actions = do
-  reused <- modifyMVar freeCells (\free -> pure (drop 1 free, take 1 free))
-  cells <- case reused of
-    [cells] -> pure cells
-    _ -> Cells <$> newMVar [] <*> newMVar 0 <*> newEmptyMVar
-  let started = max 1 (min threads (length actions))
-  _ <- swapMVar (cellsThreads cells) started
-  _ <- swapMVar (cellsActions cells) actions
-  replicateM_ started (forkIO (worker cells))
-  takeMVar (cellsDone cells)
-  modifyMVar_ freeCells (pure . (cells :))
+runQueue :: Queue -> IO ()
+runQueue queue
+  | threads == 0 = pure ()
+  | otherwise = do
+      reused <- modifyMVar freeCells (\free -> pure (drop 1 free, take 1 free))
+      cells <- case reused of
+        [cells] -> pure cells
+        _ -> Cells <$> newMVar (orderedQueue 0 []) <*> newEmptyMVar
+      _ <- swapMVar (cellsQueue cells) started
+      replicateM_ threads (forkIO (worker cells Nothing))
+      takeMVar (cellsDone cells)
+      _ <- swapMVar (cellsQueue cells) (orderedQueue 0 [])
+      modifyMVar_ freeCells (pure . (cells :))
+  where
+    (started, threads) = addThreads queue
 
--- | Run the actions of the cells until no action is left.
-worker :: Cells -> IO ()
-worker cells = do
-  next <- modifyMVar (cellsActions cells) $ \pending ->
-    pure $ case pending of
-      [] -> ([], Nothing)
-      action : rest -> (rest, Just action)
-  case next of
-    Just action -> do
+-- | The next step of a thread.
+data Step
+  = -- | Start a number of new threads, and then run the action of a position.
+    StepRun !Int !(Maybe Int) !(IO ())
+  | -- | End. The field is true for the last thread.
+    StepEnd !Bool
+
+-- | Run the actions of the cells until no action is ready. The second
+-- argument is the position of the action that the thread completed.
+--
+-- A thread that makes some actions ready starts more threads for them.
+-- Thus a thread without an action ends, and it does not wait.
+worker :: Cells -> Maybe Int -> IO ()
+worker cells completed = do
+  step <- modifyMVar (cellsQueue cells) $ \queue ->
+    let updated = maybe id endAction completed queue
+        -- An action of a schedule waits without an end only if the positions
+        -- have a cycle. The last thread then takes it.
+        final
+          | queueThreads updated == 1 = takeWaiting updated
+          | otherwise = Nothing
+     in case takeReady updated <|> final of
+          Just (position, action, rest) ->
+            let (left, new) = addThreads rest
+             in left `seq` new `seq` pure (left, StepRun new position action)
+          Nothing ->
+            let left = updated {queueThreads = queueThreads updated - 1}
+             in left `seq` pure (left, StepEnd (queueThreads left == 0))
+  case step of
+    StepRun new position action -> do
+      replicateM_ new (forkIO (worker cells Nothing))
       _ <- try action :: IO (Either SomeException ())
-      worker cells
-    Nothing -> do
-      left <- modifyMVar (cellsThreads cells) (\count -> let left = count - 1 in left `seq` pure (left, left))
-      when (left == 0) (putMVar (cellsDone cells) ())
+      worker cells position
+    StepEnd lastThread -> when lastThread (putMVar (cellsDone cells) ())
