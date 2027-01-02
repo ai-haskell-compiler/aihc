@@ -28,8 +28,8 @@ where
 
 import Aihc.Grin.Cps (ContinuationFrameKind, mapEnumeration)
 import Aihc.Grin.Gc (GcGrinProgram (..))
+import Aihc.Grin.Parallel (mapFunctions, overFunctions)
 import Aihc.Grin.Syntax
-import Aihc.Util.Parallel (parallelMap)
 import Control.DeepSeq (NFData (..))
 import Control.Monad (guard)
 import Control.Monad.Trans.State.Strict (State, evalState, get, put)
@@ -96,14 +96,22 @@ identicalFunctions facts program = mergeRounds candidates groups users (MonoidMa
     -- The candidates in program order. The first function of a group in
     -- program order stays.
     --
-    -- The key of each function is a walk of its body, so the keys are made
-    -- on all the capabilities. The threads cost more than the walks of a
-    -- small program, such as one module.
-    eligible = [(index, function) | (index, function) <- zip [0 ..] (grinFunctions program), not (Set.member (grinFunctionName function) exported)]
+    -- A key is a large tree, and most functions are not identical to another
+    -- function. Thus only the functions with the same shape as another
+    -- function get a key. A merge changes only the functions that a key
+    -- refers to, and the shape does not contain them. Thus a function
+    -- without a partner here gets no partner in a later round.
+    eligible =
+      [ (shape, (index, function))
+      | (index, function, shape) <- zip3 [0 ..] functions (overFunctions (\function -> shapeHash (facts (grinFunctionName function)) function) functions),
+        not (Set.member (grinFunctionName function) exported)
+      ]
+    functions = grinFunctions program
+    shared = IntMap.keysSet (IntMap.filter id (IntMap.fromListWith (\_ _ -> True) [(shape, False) | (shape, _) <- eligible]))
     candidates =
       IntMap.fromList
-        (zip (map fst eligible) (zip (map (grinFunctionName . snd) eligible) (keysOf (hashedKey . functionKey facts . snd) eligible)))
-    keysOf = if null (drop 4096 eligible) then map else parallelMap
+        (zipWith (\(index, function) key -> (index, (grinFunctionName function, key))) partners (overFunctions (hashedKey . functionKey facts) (map snd partners)))
+    partners = [entry | (shape, entry) <- eligible, IntSet.member shape shared]
     groups = positionsByKey candidates
     users =
       MonoidMap.fromList
@@ -210,12 +218,10 @@ replaceFunctions replacements gc =
 
 replaceProgramFunctions :: Map FunctionName FunctionName -> GrinProgram -> GrinProgram
 replaceProgramFunctions replacements program =
-  program
-    { grinFunctions =
-        [ function {grinFunctionBody = replaceExpr rename (grinFunctionBody function)}
-        | function <- grinFunctions program,
-          not (Map.member (grinFunctionName function) replacements)
-        ],
+  mapFunctions
+    (\function -> function {grinFunctionBody = replaceExpr rename (grinFunctionBody function)})
+    program
+    { grinFunctions = filter (\function -> Map.notMember (grinFunctionName function) replacements) (grinFunctions program),
       grinGlobals =
         [ global {grinGlobalNode = replaceNode rename (grinGlobalNode global)}
         | global <- grinGlobals program
@@ -294,12 +300,6 @@ data Key
   | KeyVar !Int !GrinRep
   deriving (Eq, Ord)
 
-instance NFData Key where
-  rnf key =
-    case key of
-      KeyNode _ parts -> rnf parts
-      _ -> ()
-
 -- | A key with a hash of it. Two keys of different functions are often
 -- large and have the same start, so a comparison of two keys first
 -- compares their hashes. The hash is a fixed function of the key, so the
@@ -307,8 +307,9 @@ instance NFData Key where
 data HashedKey = HashedKey !Int !Key
   deriving (Eq, Ord)
 
+-- | The hash reads each part of the key.
 instance NFData HashedKey where
-  rnf (HashedKey _ key) = rnf key
+  rnf key = key `seq` ()
 
 hashedKey :: Key -> HashedKey
 hashedKey key = HashedKey (hashKey key) key
@@ -320,10 +321,8 @@ unhashedKey (HashedKey _ key) = key
 hashKey :: Key -> Int
 hashKey = go 0x0bf29ce484222325
   where
-    mix :: Int -> Int -> Int
-    mix hash value = (hash `xor` value) * 0x100000001b3
-    text :: Int -> Text -> Int
-    text = T.foldl' (\current char -> mix current (fromEnum char))
+    mix = mixHash
+    text = mixText
     go :: Int -> Key -> Int
     go hash key =
       case key of
@@ -339,6 +338,84 @@ hashKey = go 0x0bf29ce484222325
         KeyFunction name -> text (mix hash 8) (unFunctionName name)
         KeySelf -> mix hash 9
         KeyVar number _ -> mix (mix hash 10) number
+
+-- | Add one number to a hash.
+mixHash :: Int -> Int -> Int
+mixHash hash value = (hash `xor` value) * 0x100000001b3
+
+mixText :: Int -> Text -> Int
+mixText = T.foldl' (\hash char -> mixHash hash (fromEnum char))
+
+-- | A hash of the parts of a function that a merge does not change. Two
+-- functions with the same key have the same hash, also after each rename of
+-- the functions that they refer to. Thus the hash contains no function name
+-- and no variable name.
+shapeHash :: FunctionFacts -> GrinFunction -> Int
+shapeHash (FunctionFacts continuationVar frame isContinuation updates) function =
+  expr (header `mixHash` length (grinFunctionParameters function)) (grinFunctionBody function)
+  where
+    header = List.foldl' mixHash 0x0bf29ce484222325 [maybe 0 (const 1) continuationVar, maybe (-1) fromEnum frame, fromEnum isContinuation, fromEnum updates]
+    values hash list = List.foldl' value (hash `mixHash` length list) list
+    bindings hash entries = List.foldl' (\current (_, entry) -> node current entry) (hash `mixHash` length entries) entries
+    node hash (GrinNode tag fields) = values (nodeTag hash tag) fields
+    nodeTag hash tag =
+      case tag of
+        GrinConstructor name remaining -> mixText hash name `mixHash` remaining
+        GrinClosure _ layouts -> hash `mixHash` 101 `mixHash` length layouts
+        GrinThunk _ -> hash `mixHash` 102
+    update hash mode =
+      case mode of
+        EvalUpdate -> hash `mixHash` 0
+        EvalSingleEntry -> hash `mixHash` 1
+        EvalEnter _ -> hash `mixHash` 2
+    value hash v =
+      case v of
+        GrinVarValue _ -> hash `mixHash` 103
+        GrinGlobalValue name -> mixText hash name
+        GrinLitValue literal ->
+          case literal of
+            GrinLitInt _ number -> hash `mixHash` 104 `mixHash` fromInteger number
+            GrinLitChar _ char -> hash `mixHash` 105 `mixHash` fromEnum char
+            GrinLitAddr bytes -> BS.foldl' (\current byte -> mixHash current (fromIntegral byte)) hash bytes
+    expr hash expression =
+      case expression of
+        GrinConstant vs -> values (hash `mixHash` 0) vs
+        GrinBind bound rhs body -> expr (expr (hash `mixHash` 1 `mixHash` length bound) rhs) body
+        GrinStore n -> node (hash `mixHash` 2) n
+        GrinEnsureHeap required roots -> values (value (hash `mixHash` 3) required) roots
+        GrinAllocate required pinned roots -> values (value (value (hash `mixHash` 4) required) pinned) roots
+        GrinSafepoint top roots -> values (maybe id (flip value) top (hash `mixHash` 5)) roots
+        GrinStoreUnchecked n -> node (hash `mixHash` 6) n
+        GrinStoreRec entries body -> expr (bindings (hash `mixHash` 7) entries) body
+        GrinStoreRecUnchecked entries body -> expr (bindings (hash `mixHash` 8) entries) body
+        GrinUpdate pointer v -> value (value (hash `mixHash` 9) pointer) v
+        GrinEval mode _ v -> value (update (hash `mixHash` 10) mode) v
+        GrinCpsEval mode _ v continuation -> value (value (update (hash `mixHash` 11) mode) v) continuation
+        GrinFetch tag v -> value (nodeTag (hash `mixHash` 12) tag) v
+        GrinIfWhnf v ready slow -> expr (expr (value (hash `mixHash` 13) v) ready) slow
+        GrinCall _ _ arguments -> values (hash `mixHash` 14) arguments
+        GrinPrimitiveCall _ name arguments -> values (mixText (hash `mixHash` 15) name) arguments
+        GrinCpsPrimitiveCall _ name arguments continuation -> value (values (mixText (hash `mixHash` 16) name) arguments) continuation
+        GrinApply _ v groups -> List.foldl' values (value (hash `mixHash` 17) v) groups
+        GrinForward -> hash `mixHash` 18
+        GrinCpsApply _ v groups continuation -> value (List.foldl' values (value (hash `mixHash` 19) v) groups) continuation
+        GrinContinue continuation arguments -> values (value (hash `mixHash` 20) continuation) arguments
+        GrinCpsRaise exception continuation -> value (value (hash `mixHash` 21) exception) continuation
+        GrinUpdateBlackhole pointer v -> value (value (hash `mixHash` 22) pointer) v
+        GrinHalt vs -> values (hash `mixHash` 23) vs
+        GrinExit status -> value (hash `mixHash` 24) status
+        GrinCase scrutinee _ alternatives -> List.foldl' alternativeHash (value (hash `mixHash` 25) scrutinee `mixHash` length alternatives) alternatives
+        GrinThrow exception -> value (hash `mixHash` 26) exception
+        GrinCatch _ action handler state -> values (value (value (hash `mixHash` 27) action) handler) state
+        GrinForeignCallExpr _ arguments -> values (hash `mixHash` 28) arguments
+        GrinCpsUpdate _ place n -> node (values (hash `mixHash` 29) place) n
+    alternativeHash hash (GrinAlt con binders rhs) = expr (altCon hash con `mixHash` length binders) rhs
+    altCon hash con =
+      case con of
+        GrinDataAlt name _ -> mixText (hash `mixHash` 106) name
+        GrinLitAlt literal -> value (hash `mixHash` 107) (GrinLitValue literal)
+        GrinDefaultAlt -> hash `mixHash` 108
+        GrinTagAlt tag -> nodeTag (hash `mixHash` 109) tag
 
 -- | The number of each variable, in the order of its first occurrence.
 type KeyM = State (Map GrinVar Int)

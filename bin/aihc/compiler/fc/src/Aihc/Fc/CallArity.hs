@@ -16,6 +16,7 @@ where
 import Aihc.Fc.Name
 import Aihc.Fc.Syntax
 import Aihc.Fc.Views (coercionVariables, isConstructorName)
+import Control.DeepSeq (NFData (..))
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict (Map)
@@ -28,6 +29,10 @@ import Data.Set qualified as Set
 -- repeated lambdas above an occurrence. 'callArityAnalysis' reads the
 -- last two at the binder of the name; a caller reads the arguments.
 data Use = Use !Int !Int !Int
+
+-- | The fields are strict.
+instance NFData Use where
+  rnf use = use `seq` ()
 
 instance Semigroup Use where
   Use args1 count1 deepest1 <> Use args2 count2 deepest2 = Use (min args1 args2) (count1 + count2) (max deepest1 deepest2)

@@ -69,7 +69,7 @@ where
 
 import Aihc.Fc.CallArity (callArityAnalysis, localCredits, topCallAritiesFrom, topUsesOf)
 import Aihc.Fc.Demand (Signature (..), evaluateSignatures, isStrict, topLevelStrictness)
-import Aihc.Fc.Diverge (bottomAt, diverges, divergingValues, exprTypeVariables, floatBottoms)
+import Aihc.Fc.Diverge (bottomAt, bottomCandidates, diverges, divergingValues, exprTypeVariables, floatBottoms)
 import Aihc.Fc.Equivalence (alphaEquivalent)
 import Aihc.Fc.Facts qualified as Facts
 import Aihc.Fc.Facts (finiteValues, knownValue, possibleLiteral)
@@ -95,7 +95,7 @@ import Aihc.Fc.Simplify.Let (SinkMode (..), floatValueLets, letConstructorField,
 import Aihc.Fc.Size (exprSize, exprSizeAtMost, inlineSize, inlineTailLeaves, isLiftedBinder, isLiftedExpr, isLiftedType, isStrictBinder)
 import Aihc.Fc.Subst (substExpr, substTypeExpr)
 import Aihc.Fc.Syntax
-import Aihc.Fc.Tidy (tidyProgram)
+import Aihc.Fc.Tidy (tidyProgramImports, tidyRewritten)
 import Aihc.Fc.TypeOf (TypeEnv (..), caseResultType, coercionEndpoints, evaluateTypeEnv, exprType, exprTypeUnreduced, extendBinder, extendBinders, lookupHeaderType, reduceType, substType, typeEnvFromProgram, typeVariableNames, viewForAllUnreduced, viewFun)
 import Aihc.Fc.Views (Arg, coercionVariables, collectSpine, exprMentionsAny, exprValueNames, functionArity, isConstructorName, maxLocalUnique, ruleValueNames, spineHead)
 import Aihc.Fc.Wired (wiredGhcTypes)
@@ -164,7 +164,7 @@ simplifyProgramValues selected primPackage phase siteLimit program =
       -- One analysis of each body gives the uses of the top-level values
       -- and the credits of the local binders for a credit of zero. Most
       -- values have that credit.
-      analyses = Map.map (first topUsesOf . callArityAnalysis (not . isConstructorName) 0 False) bodies
+      analyses = Map.fromDistinctAscList (zip (Map.keys bodies) (parallelMap (first topUsesOf . callArityAnalysis (not . isConstructorName) 0 False) (Map.elems bodies)))
       callArities = topCallAritiesFrom escaping (map fst (Map.elems analyses))
       simplifyDecl decl =
         case decl of
@@ -182,14 +182,15 @@ simplifyProgramValues selected primPackage phase siteLimit program =
       supply = maxLocalUnique program + 1
       walk decl =
         let !(decl', final) = runState (simplifyDecl decl) (initialSimplState supply 0 unlimitedExemptAllowance)
-         in (decl', ssRulesFired final)
+            bottoms = bottomCandidates env diverging decl'
+         in -- A declaration without a diverging call to move is complete.
+            (if null bottoms then tidyRewritten decl decl' else decl', bottoms, ssRulesFired final)
       -- The threads share the facts of the program. They are evaluated
       -- first, so that no two threads evaluate the same fact.
       shared = evaluateTypeEnv env `seq` evaluateSignatures (spSignatures (spFixed simpl)) `seq` callArities `seq` diverging
       walked = shared `seq` parallelMap walk (programDecls program)
-      decls = map fst walked
-      result = tidyProgram (floatBottoms env diverging program {programDecls = decls})
-   in (result, SimplifyReport (sum (map snd walked)))
+      result = tidyProgramImports program {programDecls = floatBottoms env diverging [(decl, bottoms) | (decl, bottoms, _) <- walked]}
+   in (result, SimplifyReport (sum [fired | (_, _, fired) <- walked]))
 
 -- | A constructor application under lambdas and casts. A case can select
 -- its cheap fields even when other fields are costly. The selection must

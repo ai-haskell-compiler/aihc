@@ -65,7 +65,9 @@ compileExpr ctx env expression =
       case value of
         GrinEnsureHeap {} -> modify' (\state -> state {stateStackWanted = if isJust (stateReplay state) then pushedFrameWords (ctxEnv ctx) body else 0})
         _ -> pure ()
-      env' <- compileBinding ctx liveEnv vars value
+      env' <- case value of
+        GrinFetch tag object -> compileFetch ctx env (freeExprVars body) vars tag object
+        _ -> compileBinding ctx liveEnv vars value
       compileExpr ctx env' body
     GrinStoreRec {} -> unsupported "store-rec without a heap reservation"
     GrinStoreRecUnchecked bindings body -> do
@@ -426,6 +428,20 @@ compileForce ctx env var update node ready =
             words' <- mapM (helperWord target) fields
             terminate (TailCall helper (contextOperands context <> (object : typedOperand info : words')))
 
+-- | Load the fields of a node that the code after the fetch reads. The set
+-- has the free variables of that code. At -O0 no later pass drops a load
+-- that nothing reads, and a selector of a record reads only one field.
+compileFetch :: FunctionCtx -> ValueEnv -> Set.Set GrinVar -> [GrinVar] -> GrinNodeTag -> GrinValue -> LowerM ValueEnv
+compileFetch ctx env live vars tag value = do
+  object <- pointerValue ctx env value
+  -- The fields start where 'initializeFields' writes them.
+  let payloadShift = nodePayloadShift (envThunkLayout (ctxEnv ctx)) tag (length vars)
+  pointerTag <- nodePointerTag (ctxEnv ctx) (GrinNode tag [])
+  fields <- forM [field | field@(_, var) <- zip [0 :: Int ..] vars, var `Set.member` live] $ \(index, var) -> do
+    typed <- loadField (nodeRegion (ctxEnv ctx) (GrinNode tag [])) (varBase var) (grinVarRuntimeRep var) object (toInteger (8 * (index + 1 + payloadShift)) - pointerTag)
+    pure (var, typed)
+  pure (Map.fromList fields `Map.union` env)
+
 compileBinding :: FunctionCtx -> ValueEnv -> [GrinVar] -> GrinExpr -> LowerM ValueEnv
 compileBinding ctx env vars expression =
   case expression of
@@ -523,15 +539,6 @@ compileBinding ctx env vars expression =
     GrinForeignCallExpr foreignCall arguments -> do
       (results, relocated) <- protectedForeignCall ctx env foreignCall arguments
       bindVars relocated vars results
-    GrinFetch tag value -> do
-      object <- pointerValue ctx env value
-      -- The fields start where 'initializeFields' writes them.
-      let payloadShift = nodePayloadShift (envThunkLayout (ctxEnv ctx)) tag (length vars)
-      pointerTag <- nodePointerTag (ctxEnv ctx) (GrinNode tag [])
-      fields <- forM (zip [0 :: Int ..] vars) $ \(index, var) -> do
-        typed <- loadField (nodeRegion (ctxEnv ctx) (GrinNode tag [])) (varBase var) (grinVarRuntimeRep var) object (toInteger (8 * (index + 1 + payloadShift)) - pointerTag)
-        pure (var, typed)
-      pure (Map.fromList fields `Map.union` env)
     _ -> failWith (LowerUnsupportedExpression "non-direct expression remained in a CPS bind")
   where
     -- An update neither allocates nor reads the stack pointer, so the

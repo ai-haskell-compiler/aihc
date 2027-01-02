@@ -298,6 +298,7 @@ module GHC.Prim
     keepAlive#,
     seq#,
     spark#,
+    aihcSpark#,
     readWordArray#,
     realWorld#,
     readMVar#,
@@ -866,9 +867,15 @@ foreign import prim keepAlive# :: forall (q :: RuntimeRep) (a :: TYPE q) (r :: R
 -- | Force the first argument, sequenced against the state token.
 foreign import prim seq# :: forall a d. a -> State# d -> (# State# d, a #)
 
--- | Return the state and value without a parallel spark.
+-- | Make a spark: a thunk that another capability can evaluate when it has
+-- no other work. The result is the same value.
 spark# :: a -> State# d -> (# State# d, a #)
-spark# value state = (# state, value #)
+spark# value state = case aihcSpark# value state of
+  next -> (# next, value #)
+
+-- | Put a value into the spark pool of this capability. The call evaluates
+-- nothing. With one capability it does nothing.
+foreign import prim aihcSpark# :: a -> State# d -> State# d
 
 foreign import prim noDuplicate# :: State# d -> State# d
 

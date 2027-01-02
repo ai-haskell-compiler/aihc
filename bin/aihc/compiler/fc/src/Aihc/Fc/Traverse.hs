@@ -10,6 +10,7 @@ module Aihc.Fc.Traverse
     anySubexpression,
     foldMapSubexpressions,
     foldlSubexpressions,
+    keepUnchanged,
   )
 where
 
@@ -41,6 +42,21 @@ traverseSubexpressions action expr =
     onBind bind = (\rhs -> bind {bindRhs = rhs}) <$> action (bindRhs bind)
     onAlternative alternative = (\rhs -> alternative {altRhs = rhs}) <$> action (altRhs alternative)
 {-# INLINE traverseSubexpressions #-}
+
+-- | Rewrite a part of a program, and give the old object back when the
+-- rewrite changed nothing. The first action gives a count that is different
+-- after each change.
+--
+-- A walk builds its result again, also when it changes nothing. With the
+-- old object, a pass does not put one more copy of the whole program in
+-- the heap, and the next passes see that the part is the same.
+keepUnchanged :: (Monad m, Eq count) => m count -> (part -> m part) -> part -> m part
+keepUnchanged count rewrite old = do
+  before <- count
+  new <- rewrite old
+  after <- count
+  pure (if before == after then old else new)
+{-# INLINE keepUnchanged #-}
 
 -- | Rebuild an expression with a function on each direct subexpression.
 mapSubexpressions :: (Expr -> Expr) -> Expr -> Expr

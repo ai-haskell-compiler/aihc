@@ -1,0 +1,41 @@
+reason: makes the thunk of a saturated call of an imported function a node of the public entry, so the evaluation needs no unknown call and the node has no field for the function
+level: "0"
+extensions:
+- MagicHash
+modules:
+- |
+  module Dependency where
+  import GHC.Prim
+  data Box = Box Int#
+  first :: Box -> Box -> Box
+  first x _ = x
+- |
+  module Target where
+  import Dependency
+  data Lazy = Lazy Box
+  suspended :: Box -> Box -> Lazy
+  suspended x y = Lazy (first x y)
+expected: |-
+  scope 1 = "" Dependency
+
+  pub constructor 1.Box [IntRep]
+
+  pub global 1.first = (P1.$first$p_p$p/2)
+
+  pub 1.$first$p_p$p (x :: BoxedRep Lifted) (y :: BoxedRep Lifted) -> BoxedRep Lifted =
+    eval @(BoxedRep Lifted) (x :: BoxedRep Lifted)
+  scope 1 = "" Dependency
+
+  scope 2 = "" Target
+
+  pub constructor 2.Lazy [BoxedRep Lifted]
+
+  extern 1.$first$p_p$p [BoxedRep Lifted, BoxedRep Lifted] -> BoxedRep Lifted for 1.first
+
+  pub global 2.suspended = (P2.$suspended$p_p$p/2)
+
+  pub 2.$suspended$p_p$p (x :: BoxedRep Lifted) (y :: BoxedRep Lifted) -> BoxedRep Lifted =
+    argument :: BoxedRep Lifted <-
+      store (F1.$first$p_p$p (x :: BoxedRep Lifted) (y :: BoxedRep Lifted))
+    store (C2.Lazy (argument :: BoxedRep Lifted))
+status: pass

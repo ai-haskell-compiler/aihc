@@ -13,7 +13,7 @@ where
 import Aihc.Fc qualified as Fc
 import Aihc.Fc.Simplify (safePrimitiveCall)
 import Aihc.Fc.TypeOf qualified as TypeOf
-import Aihc.Grin.Anf (normalizeGrinProgram)
+import Aihc.Grin.Anf (normalizeGrinFunction, normalizeGrinProgram)
 import Aihc.Grin.Dce (sweptGrinProgram)
 import Aihc.Grin.Lint (GrinLintError (..), lintNodeArities)
 import Aihc.Grin.Lower.Env (FunctionSource (..), LocalFunction (..), LoopEnvironment (..), LowerEnv (..), LowerM, LowerState (..), PublicEntry (..), applyArgumentGroups, applySubstitution, bindLocal, collectApplications, constructorTag, declarePrimitive, emitApplication, emitFunction, emitFunctionAt, emitGlobalApplication, extendTermBinder, extendTypeBinder, freshFunction, freshVar, freshVars, hasValueGlobal, isNullaryConstructor, lambdaSourced, liftEither, localFunctionArity, lookupGlobalName, lookupNameType, partialConstructorArity, privateFunctionNode, reduce, sourcedBy, stableGlobalName, stripValueWrappers, substituteTypeBinder, throwLower, valueGlobalName)
@@ -21,9 +21,10 @@ import Aihc.Grin.Lower.Representation (binderRep, constructorArgumentTypes, cons
 import Aihc.Grin.Lower.Foreign (foreignDependencies, foreignFunction, lowerForeignCallBody, lowerForeignExport, lowerRunRW, splitForAlls, splitOperationalArrows, splitOperationalFunctionType)
 import Aihc.Grin.Simplify (simplifyGrinProgram)
 import Aihc.Grin.Syntax
-import Aihc.Grin.Tidy (tidyGrinProgram)
+import Aihc.Grin.Tidy (tidyGrinProgramWith)
 import Aihc.Resolve (PackageId (..))
 import Aihc.Tc.Types (Unique (..))
+import Control.DeepSeq (rnf)
 import Control.Monad (foldM, forM, forM_, when, zipWithM)
 import Control.Monad.Trans.State.Strict (get, gets, mapStateT, modify', put, runStateT)
 import Data.IntSet qualified as IntSet
@@ -89,31 +90,36 @@ lowerProgramWith compact primPackage program = do
     valueGlobals <- valueGlobalNames env [declaration | Fc.DeclVal declaration <- Fc.programDecls program]
     modify' (\state -> state {lowerValueGlobalNames = valueGlobals})
     mconcat <$> mapM (lowerDecl env) (Fc.programDecls program)
-  finishGrinProgram
-    GrinProgram
-      { grinConstructors = topConstructors parts <> reverse (lowerEnvironmentConstructorsRev finalState),
-        grinPrimitives = Map.elems (lowerPrimitives finalState),
-        grinForeignCalls = Map.elems (lowerForeignCalls finalState),
-        grinGlobals =
-          topGlobals parts
-            -- A static closure exists only because a private
-            -- function of this module is used as a value, so no
-            -- other module can name it.
-            <> [GrinGlobal name node GrinPrivate | (name, node) <- Map.toList (lowerValueGlobals finalState)]
-            -- C code calls a foreign export through its global, so the
-            -- global is a root of reachability.
-            <> [GrinGlobal name node GrinPub | (name, node) <- Map.toList (lowerExportGlobals finalState)],
-        grinFunctions = reverse (lowerFunctionsRev finalState),
-        grinExternFunctions = Map.elems (lowerExternFunctions finalState),
-        grinExportedFunctions = map publicEntryName (Map.elems publicEntries),
-        grinSourceLocations = sourceLocations program (lowerFunctionValuesRev finalState),
-        grinImportedConstructors =
-          Map.fromList
-            [ (constructorTag name, index)
-            | (name, index) <- Map.toList (constructorIndexTable types),
-              name `Set.notMember` declaredConstructors
-            ]
-      }
+  -- The passes that follow give the functions of a whole program to other
+  -- threads. The evaluation of shared lazy data is costly, so this thread
+  -- does it.
+  let functions = reverse (lowerFunctionsRev finalState)
+  rnf functions `seq`
+    finishGrinProgram
+      GrinProgram
+        { grinConstructors = topConstructors parts <> reverse (lowerEnvironmentConstructorsRev finalState),
+          grinPrimitives = Map.elems (lowerPrimitives finalState),
+          grinForeignCalls = Map.elems (lowerForeignCalls finalState),
+          grinGlobals =
+            topGlobals parts
+              -- A static closure exists only because a private
+              -- function of this module is used as a value, so no
+              -- other module can name it.
+              <> [GrinGlobal name node GrinPrivate | (name, node) <- Map.toList (lowerValueGlobals finalState)]
+              -- C code calls a foreign export through its global, so the
+              -- global is a root of reachability.
+              <> [GrinGlobal name node GrinPub | (name, node) <- Map.toList (lowerExportGlobals finalState)],
+          grinFunctions = functions,
+          grinExternFunctions = Map.elems (lowerExternFunctions finalState),
+          grinExportedFunctions = map publicEntryName (Map.elems publicEntries),
+          grinSourceLocations = sourceLocations program (lowerFunctionValuesRev finalState),
+          grinImportedConstructors =
+            Map.fromList
+              [ (constructorTag name, index)
+              | (name, index) <- Map.toList (constructorIndexTable types),
+                name `Set.notMember` declaredConstructors
+              ]
+        }
 
 -- | The source locations of the functions and the constructors of a
 -- program. See 'grinSourceLocations'.
@@ -152,7 +158,7 @@ sourceLocations program functionValues =
 -- Normalizing first gives the simplifier flat bind spines, and normalizing
 -- again folds the copy binds it leaves behind. Sweeping between the two
 -- drops what simplification orphaned, so the rest of the pipeline never
--- sees it and 'tidyGrinProgram' renumbers only what survives.
+-- sees it and 'tidyGrinProgramWith' renumbers only what survives.
 --
 -- The finished program must build each thunk and closure node with the
 -- fields its function takes. The full lint is opt-in, but this check is
@@ -161,7 +167,7 @@ sourceLocations program functionValues =
 finishGrinProgram :: GrinProgram -> Either String GrinProgram
 finishGrinProgram program = do
   swept <- sweptGrinProgram (simplifyGrinProgram (normalizeGrinProgram program))
-  let finished = tidyGrinProgram (normalizeGrinProgram swept)
+  let finished = tidyGrinProgramWith normalizeGrinFunction swept
   case lintNodeArities finished of
     [] -> pure finished
     errors -> Left ("GRIN node arity check failed: " <> List.intercalate "; " (map renderNodeArityError errors))
@@ -203,7 +209,7 @@ withCurrentValue name action = do
 -- ever a node built where it is used, saturated or partial, exactly like the
 -- partial application of a function next to it, so a global holding the same
 -- node would never be referred to. A nullary one is a shared value, but its
--- layout already says so: 'programStaticObjects' and the interpreter both
+-- layout already says so: 'staticReferenceObjects' and the interpreter both
 -- give a constructor with no fields one object that every use of the name
 -- refers to, so that @casMutVar#@ and pointer equality see one identity.
 lowerTypeDecl :: LowerEnv -> Fc.TypeDecl -> LowerM TopParts
@@ -1406,7 +1412,8 @@ stripLazyWrappers env expression =
 -- with the operands that fill its fields: a constructor application, a
 -- saturated call of a known function with a lifted result, or a partial
 -- application of a known function. A partial application of an imported
--- function is a call of its 'partialApplier'.
+-- function is a call of its 'partialApplier'. A saturated call of an
+-- imported function is a node of its 'PublicEntry'.
 lazyNodeShape :: LowerEnv -> Fc.Expr -> LowerM (Maybe (GrinNodeTag, [(Bool, Fc.Expr)]))
 lazyNodeShape env expression =
   case collectApplications expression of
@@ -1448,6 +1455,17 @@ lazyNodeShape env expression =
         all (== [liftedGrinRep]) (take count (publicEntryLayouts entry)) -> do
           (applier, function) <- partialApplier env name entry count
           pure (Just (GrinThunk applier, map lazy (maybe id ((:) . Fc.ExVar) function arguments)))
+      -- A node of the public entry has no field for the function, and its
+      -- evaluation is not an unknown call. A program that is not compact
+      -- has a named function for the thunk.
+      | Just entry <- importedEntry env name,
+        lowerCompact env,
+        length arguments == length (publicEntryLayouts entry),
+        publicEntryResultRep entry == liftedResultRep,
+        all (isJust . singleLayout) (publicEntryLayouts entry),
+        isSmallApplication expression -> do
+          declareImportedEntry env name entry
+          pure (Just (GrinThunk (publicEntryName entry), map lazy arguments))
       | Map.member name (lowerLocals env) || (Fc.isTopName name && hasValueGlobal env name) -> compactApplication name arguments
     _ -> pure Nothing
   where
@@ -1496,7 +1514,7 @@ classifyOperand env (_, Fc.ExVar name)
 classifyOperand env (strict, expression) = do
   representation <- expressionRuntimeRep env expression
   case stripValueWrappers expression of
-    _ | null (runtimeRepComponents representation) -> pure (Just (SettledOperand []))
+    _ | null (runtimeRepComponents representation) -> pure (if operandDoesNoWork env expression then Just (SettledOperand []) else Nothing)
     _
       | strict,
         isLiftedRuntimeRep representation ->
@@ -1515,6 +1533,21 @@ classifyOperand env (strict, expression) = do
       | isLiftedRuntimeRep representation -> pure (Just (LazyOperand expression))
       | isJust (safePrimitiveCall (lowerTypes env) expression) -> pure (Just (EagerOperand expression))
       | otherwise -> pure Nothing
+
+-- | Whether an operand without a run-time representation has no work to do,
+-- and thus needs no code. Any other operand can fail, for example a call
+-- with the result @(# #)@, or a proof below a strict let. Such an operand
+-- must run before the node exists.
+operandDoesNoWork :: LowerEnv -> Fc.Expr -> Bool
+operandDoesNoWork env expression =
+  case stripValueWrappers expression of
+    Fc.ExVar {} -> True
+    Fc.ExCoercion {} -> True
+    operand
+      | (Fc.ExVar name, arguments) <- collectApplications operand,
+        isUnboxedConstructor env name ->
+          all (operandDoesNoWork env) arguments
+      | otherwise -> isJust (safePrimitiveCall (lowerTypes env) operand)
 
 lowerLazyOperands :: LowerEnv -> [LazyOperand] -> ([GrinValue] -> LowerM GrinExpr) -> LowerM GrinExpr
 lowerLazyOperands env = go []

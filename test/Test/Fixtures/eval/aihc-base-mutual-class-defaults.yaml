@@ -1,0 +1,40 @@
+extensions: []
+modules:
+  - |
+    module Test where
+
+    import Control.Applicative (Applicative (..))
+    import Data.List.NonEmpty (NonEmpty (..))
+    import Data.Semigroup (Semigroup (..))
+
+    newtype Box a = Box a
+
+    instance Functor Box where
+      fmap f (Box a) = Box (f a)
+
+    instance Applicative Box where
+      pure = Box
+      liftA2 f (Box a) (Box b) = Box (f a b)
+
+    newtype Items = Items [Int]
+
+    instance Semigroup Items where
+      sconcat (Items first :| rest) = Items (first ++ concat [items | Items items <- rest])
+
+    instance Monoid Items where
+      mconcat values = Items (concat [items | Items items <- values])
+
+    main :: IO ()
+    main = do
+      case Box (+ 1) <*> Box (2 :: Int) of
+        Box value -> print value
+      case Items [1] <> mempty <> Items [2] of
+        Items items -> print items
+stdout: |
+  3
+  [1,2]
+output: |
+  ()
+expression: main
+status: pass
+reason: An instance can define liftA2, sconcat, or mconcat only. The class defaults give <*>, <>, and mempty. The package djot defines only pure and liftA2, so the Djot reader of pandoc failed.

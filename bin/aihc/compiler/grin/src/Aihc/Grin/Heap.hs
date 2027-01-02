@@ -4,6 +4,7 @@ module Aihc.Grin.Heap
   )
 where
 
+import Aihc.Grin.Parallel (mapFunctions, overFunctions)
 import Aihc.Grin.Primitive (primitiveAllocates, primitiveInitializes)
 import Aihc.Grin.Syntax
 import Data.Graph (SCC (..), stronglyConnComp)
@@ -12,8 +13,9 @@ import Data.Set (Set)
 import Data.Set qualified as Set
 
 normalizeHeapReservations :: GrinProgram -> GrinProgram
-normalizeHeapReservations program =
-  program {grinFunctions = map (normalizeFunction (checkedFunctions program)) (grinFunctions program)}
+normalizeHeapReservations program = checked `seq` mapFunctions (normalizeFunction checked) program
+  where
+    checked = checkedFunctions program
 
 normalizeFunction :: Set FunctionName -> GrinFunction -> GrinFunction
 normalizeFunction checked function =
@@ -26,7 +28,8 @@ normalizeFunction checked function =
 checkedFunctions :: GrinProgram -> Set FunctionName
 checkedFunctions program = foldl' addGroup Set.empty (stronglyConnComp [(node, name, Set.toList callees) | node@(name, callees) <- calls])
   where
-    calls = [(grinFunctionName function, callees) | function <- grinFunctions program, Just callees <- [uncheckedCalls (grinFunctionBody function)]]
+    calls = [(grinFunctionName function, callees) | (function, Just callees) <- zip functions (overFunctions (uncheckedCalls . grinFunctionBody) functions)]
+    functions = grinFunctions program
     addGroup checked group =
       case group of
         AcyclicSCC (name, callees) | callees `Set.isSubsetOf` checked -> Set.insert name checked

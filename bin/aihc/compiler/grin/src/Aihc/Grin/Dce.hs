@@ -24,10 +24,14 @@ module Aihc.Grin.Dce
 where
 
 import Aihc.Grin.Analysis (freeExprVars)
+import Aihc.Grin.Parallel (overFunctions)
 import Aihc.Grin.Syntax
+import Control.DeepSeq (NFData (..))
+import Data.IntMap.Strict qualified as IntMap
+import Data.IntSet qualified as IntSet
 import Data.List (sort)
-import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (mapMaybe)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -40,6 +44,9 @@ data Key
   | FunctionKey !FunctionName
   | ConstructorKey !Text
   deriving (Eq, Ord, Show)
+
+instance NFData Key where
+  rnf key = key `seq` ()
 
 -- | Sweep a program and check the result: no definition that survives may
 -- name one that did not.
@@ -60,83 +67,95 @@ sweptGrinProgram program
             <> T.unpack (T.intercalate ", " dangling)
         )
   where
-    swept = dceGrinProgram program
-    droppedGlobals = Set.difference (definedGlobals program) (definedGlobals swept)
-    droppedConstructors = Set.difference (definedConstructors program) (definedConstructors swept)
-    definedGlobals = Set.fromList . map grinGlobalName . grinGlobals
-    definedConstructors = Set.fromList . map grinConstructorName . grinConstructors
-    droppedFunctions = Set.difference (definedFunctions program) (definedFunctions swept)
-    definedFunctions = Set.fromList . map grinFunctionName . grinFunctions
-    dangling =
-      sort
-        ( Set.toList (Set.intersection droppedGlobals (Set.fromList (grinProgramGlobalReferences swept)))
-            <> Set.toList (Set.intersection droppedConstructors (Set.fromList (referencedConstructors <> grinProgramGlobalReferences swept)))
-            <> map unFunctionName (Set.toList (Set.intersection droppedFunctions (Set.fromList referencedFunctions)))
-        )
-    referencedConstructors =
-      concatMap (grinNodeConstructorTags . grinGlobalNode) (grinGlobals swept)
-        <> concatMap (grinExprConstructorTags . grinFunctionBody) (grinFunctions swept)
-    referencedFunctions =
-      concatMap (grinNodeFunctionNames . grinGlobalNode) (grinGlobals swept)
-        <> concatMap (grinExprFunctionNames . grinFunctionBody) (grinFunctions swept)
+    (swept, dropped) = sweep program
+    dangling
+      | Set.null dropped = []
+      | otherwise = sort (map keyName (Set.toList (Set.fromList (concatMap (nodeDangling . grinGlobalNode) (grinGlobals swept) <> concat inFunctions))))
+    inFunctions = overFunctions (exprDangling . grinFunctionBody) (grinFunctions swept)
+    nodeDangling node = lost (grinNodeGlobalReferences node) (grinNodeConstructorTags node) (grinNodeFunctionNames node)
+    exprDangling body = lost (grinExprGlobalReferences body) (grinExprConstructorTags body) (grinExprFunctionNames body)
+    lost globals constructors functions =
+      filter (`Set.member` dropped) (concatMap staticKeys globals <> map ConstructorKey constructors <> map FunctionKey functions)
+    keyName key =
+      case key of
+        GlobalKey name -> name
+        ConstructorKey name -> name
+        FunctionKey name -> unFunctionName name
+
+-- | The definitions of a program.
+definitions :: GrinProgram -> [Key]
+definitions program =
+  map (GlobalKey . grinGlobalName) (grinGlobals program)
+    <> map (FunctionKey . grinFunctionName) (grinFunctions program)
+    <> map (ConstructorKey . grinConstructorName) (grinConstructors program)
+    <> map (FunctionKey . grinExternName) (grinExternFunctions program)
+
+-- | The definitions that a global-table reference can name.
+--
+-- A global-table reference names a static object, and a nullary
+-- constructor has one without declaring a global: the backends give the
+-- constructor a shared object that stands for every value of it. Such a
+-- reference therefore reaches whichever of the two the program has.
+staticKeys :: Text -> [Key]
+staticKeys name = [GlobalKey name, ConstructorKey name]
 
 -- | Keep the definitions that a public global or an exported function
 -- reaches, and drop the rest.
 dceGrinProgram :: GrinProgram -> GrinProgram
-dceGrinProgram program =
-  program
-    { grinGlobals = filter (reaches . GlobalKey . grinGlobalName) (grinGlobals program),
-      grinFunctions = filter (reaches . FunctionKey . grinFunctionName) (grinFunctions program),
-      grinConstructors = filter (reaches . ConstructorKey . grinConstructorName) (grinConstructors program),
-      grinExternFunctions = filter (reaches . FunctionKey . grinExternName) (grinExternFunctions program)
-    }
+dceGrinProgram = fst . sweep
+
+-- | The program without the definitions that nothing reaches, and these
+-- definitions.
+sweep :: GrinProgram -> (GrinProgram, Set Key)
+sweep program
+  | Set.null dropped = (program, dropped)
+  | otherwise =
+      ( program
+          { grinGlobals = filter (kept . GlobalKey . grinGlobalName) (grinGlobals program),
+            grinFunctions = filter (kept . FunctionKey . grinFunctionName) (grinFunctions program),
+            grinConstructors = filter (kept . ConstructorKey . grinConstructorName) (grinConstructors program),
+            grinExternFunctions = filter (kept . FunctionKey . grinExternName) (grinExternFunctions program)
+          },
+        dropped
+      )
   where
-    reaches key = Set.member key reachable
+    kept key = Set.notMember key dropped
+    dropped = Map.keysSet (Map.filter (`IntSet.notMember` reachable) numbers)
+    -- A number for each definition, so that the threads make small sets of
+    -- what each function names.
+    numbers = Map.fromList (zip (definitions program) [0 ..])
+    numbered keys = IntSet.fromList (mapMaybe (`Map.lookup` numbers) keys)
     reachable =
       close
-        Set.empty
-        ( map GlobalKey (grinGlobalRoots program)
-            <> map ConstructorKey (grinConstructorRoots program)
-            <> map FunctionKey (grinExportedFunctions program)
+        IntSet.empty
+        ( numbered
+            ( map GlobalKey (grinGlobalRoots program)
+                <> map ConstructorKey (grinConstructorRoots program)
+                <> map FunctionKey (grinExportedFunctions program)
+            )
         )
-    close :: Set Key -> [Key] -> Set Key
-    close visited pending =
-      case pending of
-        [] -> visited
-        key : rest
-          | Set.member key visited -> close visited rest
-          | otherwise ->
-              close
-                (Set.insert key visited)
-                (Map.findWithDefault [] key references <> rest)
+    -- Add the pending definitions, and then all that they name.
+    close visited pending
+      | IntSet.null new = visited
+      | otherwise = close (IntSet.union visited new) (IntSet.unions [IntMap.findWithDefault IntSet.empty key references | key <- IntSet.toList new])
+      where
+        new = IntSet.difference pending visited
     -- What each definition names. A constructor names nothing: its layout
     -- holds runtime representations, not names.
-    references :: Map Key [Key]
     references =
-      Map.fromListWith
-        (<>)
-        ( [ ( GlobalKey (grinGlobalName global),
-              concatMap staticKeys (grinNodeGlobalReferences node)
-                <> map FunctionKey (grinNodeFunctionNames node)
-                <> map ConstructorKey (grinNodeConstructorTags node)
-            )
+      IntMap.fromListWith
+        IntSet.union
+        ( [ (numbers Map.! GlobalKey (grinGlobalName global), numbered (concatMap staticKeys (grinNodeGlobalReferences node) <> map FunctionKey (grinNodeFunctionNames node) <> map ConstructorKey (grinNodeConstructorTags node)))
           | global <- grinGlobals program,
             let node = grinGlobalNode global
           ]
-            <> [ ( FunctionKey (grinFunctionName function),
-                   concatMap staticKeys (bodyGlobals function)
-                     <> map FunctionKey (grinExprFunctionNames body)
-                     <> map ConstructorKey (grinExprConstructorTags body)
-                 )
-               | function <- grinFunctions program,
-                 let body = grinFunctionBody function
-               ]
+            <> zip (map ((numbers Map.!) . FunctionKey . grinFunctionName) functions) (numbers `seq` overFunctions bodyReferences functions)
         )
-    -- A global-table reference names a static object, and a nullary
-    -- constructor has one without declaring a global: the backends give the
-    -- constructor a shared object that stands for every value of it. Such a
-    -- reference therefore reaches whichever of the two the program has.
-    staticKeys name = [GlobalKey name, ConstructorKey name]
+    functions = grinFunctions program
+    bodyReferences function =
+      numbered (concatMap staticKeys (bodyGlobals function) <> map FunctionKey (grinExprFunctionNames body) <> map ConstructorKey (grinExprConstructorTags body))
+      where
+        body = grinFunctionBody function
     -- A body names a global either as an explicit global-table reference or,
     -- where lowering left one behind, as a free variable. Reading both is
     -- what 'Aihc.Grin.Srt' does to find the static objects of a function,

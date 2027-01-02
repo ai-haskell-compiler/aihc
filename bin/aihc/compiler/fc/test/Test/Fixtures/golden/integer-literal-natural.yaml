@@ -1,0 +1,53 @@
+---
+extensions:
+- FlexibleContexts
+modules:
+- |
+  module Main where
+  import GHC.Prim.Natural (Natural)
+  import GHC.Prim.Num (Num)
+  small, large :: Num Natural => Natural
+  small = 1
+  large = 18446744073709551616
+expected: |-
+  scope 1 = "" Main
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Prim.Integer
+  scope 4 = "aihc-prim" GHC.Prim.Natural
+  scope 5 = "aihc-prim" GHC.Prim.Num
+  scope 6 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [5.c$Dict$Num] 5.t$Dict$Num :: ∀(a : sType). sType;
+    2.tAddr# :: tTYPE cAddrRep;
+    2.tInt# :: tTYPE cIntRep;
+    constructors [3.cIS, 3.cIP, 3.cIN] 3.tInteger :: sType;
+    constructors [6.cLifted, 6.cUnlifted] 6.tLevity :: sType;
+    6.sLiftedRep :: tRuntimeRep;
+    constructors [4.cNS, 4.cNB] 4.tNatural :: sType;
+    constructors [6.cVecRep, 6.cTupleRep, 6.cSumRep, 6.cBoxedRep, 6.cIntRep, 6.cInt8Rep, 6.cInt16Rep, 6.cInt32Rep, 6.cInt64Rep, 6.cWordRep, 6.cWord8Rep, 6.cWord16Rep, 6.cWord32Rep, 6.cWord64Rep, 6.cAddrRep, 6.cFloatRep, 6.cDoubleRep] 6.tRuntimeRep :: sType;
+    6.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    6.sType :: sType;
+    2.tWord# :: tTYPE cWordRep;
+    6.cAddrRep :: tRuntimeRep;
+    6.cBoxedRep :: tLevity → tRuntimeRep;
+    6.cIntRep :: tRuntimeRep;
+    6.cLifted :: tLevity;
+    4.cNS :: FUN @cWordRep @sLiftedRep tWord# tNatural;
+    6.cWordRep :: tRuntimeRep;
+    5.vfromInteger :: ∀(a : sType). t$Dict$Num a → tInteger → a;
+    3.vintegerFromLimbs# :: FUN @cIntRep @sLiftedRep tInt# (FUN @cAddrRep @sLiftedRep tAddr# (FUN @cIntRep @sLiftedRep tInt# tInteger))
+
+  import synonyms
+    6.sLiftedRep = cBoxedRep cLifted;
+    6.sType = tTYPE sLiftedRep
+
+  pub val 1.vsmall :: t$Dict$Num tNatural → tNatural
+    = λ(unused $dNum : t$Dict$Num tNatural).
+      cNS lit (1#cWordRep) :: tWord#
+
+  pub val 1.vlarge :: t$Dict$Num tNatural → tNatural
+    = λ($dNum : t$Dict$Num tNatural).
+      vfromInteger @tNatural $dNum (vintegerFromLimbs# lit (1#cIntRep) :: tInt# lit ("\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00"#cAddrRep) :: tAddr# lit (2#cIntRep) :: tInt#)
+status: pass
+reason: A literal at Natural in the range of a word is the constructor NS, with no fromInteger call. A literal above that range keeps the call.

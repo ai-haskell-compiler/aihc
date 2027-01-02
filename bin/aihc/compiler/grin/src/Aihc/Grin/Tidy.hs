@@ -15,9 +15,11 @@
 -- not merely distinctness per scope.
 module Aihc.Grin.Tidy
   ( tidyGrinProgram,
+    tidyGrinProgramWith,
   )
 where
 
+import Aihc.Grin.Parallel (mapFunctions)
 import Aihc.Grin.Syntax
 import Control.Monad.Trans.State.Strict (State, evalState, get, gets, put)
 import Data.Map.Strict (Map)
@@ -33,11 +35,12 @@ type TidyM = State TidyState
 
 -- | Renumber the local variables of every function.
 tidyGrinProgram :: GrinProgram -> GrinProgram
-tidyGrinProgram program =
-  program
-    { grinPrimitives = map tidyPrimitive (grinPrimitives program),
-      grinFunctions = map tidyFunction (grinFunctions program)
-    }
+tidyGrinProgram = tidyGrinProgramWith id
+
+-- | Apply a change to each function, and then renumber its variables.
+tidyGrinProgramWith :: (GrinFunction -> GrinFunction) -> GrinProgram -> GrinProgram
+tidyGrinProgramWith change program =
+  mapFunctions (tidyFunction . change) program {grinPrimitives = map tidyPrimitive (grinPrimitives program)}
 
 -- | A primitive declaration only carries a name and a result representation;
 -- nothing refers to it as a variable, so it needs no number at all.

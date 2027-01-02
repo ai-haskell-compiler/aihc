@@ -102,7 +102,11 @@ pause term. The count rule bounds that term by the survivors of `-B`
 collections.
 
 A gen2 cycle starts at a minor collection that empties gen1. It starts when
-gen2 is above `-F` times the live gen2 bytes after the last cycle.
+gen2 is above `-F` times the live gen2 bytes after the last cycle. With
+several capabilities, the limit also includes the bytes of each gen1. The
+start of a cycle copies each gen1, so the cost of a cycle grows with them.
+Without this term, a program with a large gen1 and a small gen2 starts a cycle
+after each few megabytes of promotions, and each start copies the large gen1.
 
 A fixed block is a large object or a pinned block. A fixed block never moves,
 but it has a generation. A new fixed block is young. A fixed block that

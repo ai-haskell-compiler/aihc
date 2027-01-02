@@ -1,0 +1,91 @@
+target: linux-amd64
+check-data-references: true
+enumerated: true
+program: |
+  constructor I/1 [IntRep]
+  global problem = (CI (2 :: IntRep))
+  pub global entry = (F$entry)
+
+  $boom -> TupleRep [] =
+    throw global-ref problem
+
+  $lazy (x :: IntRep) -> BoxedRep Lifted =
+    store (CI (x :: IntRep))
+
+  $entry -> BoxedRep Lifted =
+    () <-
+      call @(TupleRep []) $boom
+    store (F$lazy (3 :: IntRep))
+function: aihc_f_aihc_entry___seval__uall
+expected: |
+  func @aihc_f_aihc_entry___seval__uall(%hp_25: ptr, %sp_26: ptr, %base_27: ptr, %$thunk_28: ptr, %$cps_return_29: ptr) {
+  entry:
+    %hp_limit_36 = load ptr [%base_27 + 24] align 1 word
+    %heap_fits_37 = le.u ptr %hp_25, %hp_limit_36
+    br %heap_fits_37, enter_run_32, enter_pause_33
+
+  cold enter_pause_33:
+    tailcall @aihc_lir_eval_slow(%hp_25, %sp_26, %base_27, %$thunk_28, %$cps_return_29)
+
+  enter_run_32:
+    %header_word_38 = load.dependent i64 [%$thunk_28] region heap
+    %header_form_39 = and i64 %header_word_38, 55
+    %unclaimed_40 = eq i64 %header_form_39, 36
+    br %unclaimed_40, enter_thunk_34, enter_other_35
+
+  enter_other_35:
+    %evaluated_47 = eq i64 %header_form_39, 37
+    br %evaluated_47, eval_follow_41, eval_plain_42
+
+  eval_follow_41:
+    fence acquire
+    %word_48 = load.dependent ptr [%$thunk_28 + 8] region heap
+    %pointer_word_50 = ptr.to_int %word_48
+    %pointer_tag_51 = and i64 %pointer_word_50, 7
+    %tagged_52 = ne i64 %pointer_tag_51, 0
+    br %tagged_52, eval_value_49, eval_other_44
+
+  eval_value_49:
+    %entry_53 = load code [%$cps_return_29] align 8 region stack
+    tailcall.indirect %entry_53(%hp_25, %$cps_return_29, %base_27, %$cps_return_29, %word_48) : (ptr, ptr, ptr, ptr, ptr)
+
+  eval_plain_42:
+    %plain_54 = eq i64 %header_form_39, 4
+    br %plain_54, eval_retag_43, eval_address_45
+
+  eval_retag_43:
+    %tag_shifted_55 = shr.u i64 %header_word_38, 15
+    %tag_56 = and i64 %tag_shifted_55, 7
+    %tagged_57 = ptr.add %$thunk_28, %tag_56
+    %entry_58 = load code [%$cps_return_29] align 8 region stack
+    tailcall.indirect %entry_58(%hp_25, %$cps_return_29, %base_27, %$cps_return_29, %tagged_57) : (ptr, ptr, ptr, ptr, ptr)
+
+  eval_address_45:
+    %tag_word_bit_59 = and i64 %header_word_38, 4
+    %tag_word_60 = ne i64 %tag_word_bit_59, 0
+    br %tag_word_60, eval_other_44, eval_table_46
+
+  eval_table_46:
+    %header_61 = ptr.from_int %header_word_38
+    %needs_eval_62 = load.invariant i8 [%header_61 + 36] align 1
+    %follows_64 = eq i8 %needs_eval_62, 2
+    br %follows_64, eval_follow_41, eval_other_44
+
+  cold eval_other_44:
+    tailcall @aihc_lir_eval_slow(%hp_25, %sp_26, %base_27, %$thunk_28, %$cps_return_29)
+
+  enter_thunk_34:
+    %matches_65 = eq i64 %header_word_38, 32940
+    br %matches_65, alt_30, alt_31
+
+  alt_30:
+    tailcall @aihc_f_aihc_entry___sentry(%hp_25, %sp_26, %base_27, %$thunk_28, %$cps_return_29)
+
+  alt_31:
+    tailcall @aihc_lir_evaluated(%hp_25, %sp_26, %base_27, %$thunk_28, %$cps_return_29)
+  }
+status: pass
+reason: |
+  Only the dead code after the call makes a thunk of the lazy function. The
+  function that enters the thunks must not name the entry of that thunk, which
+  goes with the dead code.

@@ -130,6 +130,13 @@ library
     Aihc.Tc.Solve.Canonicalize
     Aihc.Tc.Solve.Coercible
     Aihc.Tc.Solve.Congruence
+    Aihc.Tc.Solve.Congruence.Given
+    Aihc.Tc.Solve.Congruence.Graph
+    Aihc.Tc.Solve.Congruence.Kind
+    Aihc.Tc.Solve.Congruence.Reduce
+    Aihc.Tc.Solve.Congruence.Substitution
+    Aihc.Tc.Solve.Congruence.SuperClass
+    Aihc.Tc.Solve.Congruence.Type
     Aihc.Tc.Solve.Decompose
     Aihc.Tc.Solve.Defaulting
     Aihc.Tc.Solve.Dict

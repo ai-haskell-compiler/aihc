@@ -6,7 +6,8 @@ module Aihc.Grin.Allocation
   )
 where
 
-import Aihc.Grin.Analysis (freeExprVars, freeNodeVars, freeValueVars, maximumProgramVarUnique)
+import Aihc.Grin.Analysis (freeExprVars, freeNodeVars, freeValueVars, maximumFunctionVarUnique)
+import Aihc.Grin.Parallel (mapFunctions, overFunctions)
 import Aihc.Grin.Syntax
 import Aihc.Util.Occurrences qualified as Occurrences
 import Control.Monad.Trans.State.Strict (evalState, state)
@@ -27,9 +28,8 @@ import Data.Set qualified as Set
 -- Each selected path retains one shared object. Recursive groups stay intact.
 placeGrinAllocations :: GrinProgram -> GrinProgram
 placeGrinAllocations program0 =
-  program {grinFunctions = map placeFunction (grinFunctions program)}
+  mapFunctions placeFunction (storeArguments program0)
   where
-    program = storeArguments program0
     placeFunction function = function {grinFunctionBody = fromPlaced (place (grinFunctionBody function))}
     place expression =
       case expression of
@@ -258,16 +258,19 @@ move pointer node = go
 storeArguments :: GrinProgram -> GrinProgram
 storeArguments program
   | MonoidMap.null positions = program
-  | otherwise = program {grinFunctions = evalState (mapM rewriteFunction (grinFunctions program)) (1 + maximumProgramVarUnique program)}
+  | otherwise = calls `seq` mapFunctions (\function -> evalState (rewriteFunction function) (1 + maximumFunctionVarUnique function)) program
   where
     functions = grinFunctions program
     named =
       Set.fromList (grinExportedFunctions program)
-        <> Set.fromList (concatMap grinNodeFunctionNames (map grinGlobalNode (grinGlobals program) <> concatMap (grinExprNodes . grinFunctionBody) functions))
+        <> Set.fromList (concatMap (grinNodeFunctionNames . grinGlobalNode) (grinGlobals program) <> concatMap fst facts)
+    -- The functions that the nodes of each function name, and its calls.
+    facts = overFunctions (\function -> (nub' (concatMap grinNodeFunctionNames (grinExprNodes (grinFunctionBody function))), functionCalls function)) functions
+    nub' = Set.toList . Set.fromList
     -- Each call of each function, with what each argument is: a node that
     -- the caller stores for this argument alone, or nothing.
     calls :: MonoidMap FunctionName [[Maybe GrinNode]]
-    calls = MonoidMap.fromListWith (flip (<>)) [(callee, [arguments]) | function <- functions, (callee, arguments) <- functionCalls function]
+    calls = MonoidMap.fromListWith (flip (<>)) [(callee, [arguments]) | (_, found) <- facts, (callee, arguments) <- found]
     positions :: MonoidMap FunctionName (Map Int GrinNodeTag)
     positions =
       MonoidMap.fromList

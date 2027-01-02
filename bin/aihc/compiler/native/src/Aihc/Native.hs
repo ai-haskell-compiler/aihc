@@ -822,6 +822,9 @@ nativeRuntimePrimitiveCalls =
     -- The thread that runs now is a field of the machine, so this call takes
     -- the machine. It only reads that field, and it allocates nothing.
     machineCall "myThreadId#" "aihc_my_thread_id" [] GrinForeignAddr,
+    -- The spark pool is a field of the capability, so this call takes the
+    -- machine. It allocates nothing on the heap.
+    machineProcedure "aihcSpark#" "aihc_spark_new" [GrinForeignAddr] GrinForeignWord64,
     -- The call reads the wait fields of a thread record under the object
     -- lock, so it takes the machine. It allocates nothing.
     machineCall "aihcThreadStatus#" "aihc_thread_status" [GrinForeignAddr] GrinForeignInt64,

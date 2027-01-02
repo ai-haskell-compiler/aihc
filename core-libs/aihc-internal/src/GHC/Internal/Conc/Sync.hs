@@ -86,13 +86,22 @@ import GHC.Types (Int (I#))
 
 infixr 0 `par`, `pseq`
 
--- | Return the second argument without a parallel spark.
+-- | Make a spark for the first argument and give the second argument. Another
+-- capability can evaluate the spark when it has no other work.
+--
+-- The compiler knows no effect of the primitive, thus it does not evaluate
+-- the second argument before the call.
 par :: a -> b -> b
-par _ result = result
+par value result = case aihcSpark# value realWorld# of
+  _ -> result
 
--- | Evaluate the first argument before the result.
+-- | Evaluate the first argument before the second argument.
+--
+-- The compiler can change the order of a 'seq' when the second argument is
+-- strict in the first. It does not change the order of 'seq#'.
 pseq :: a -> b -> b
-pseq = seq
+pseq value result = case seq# value realWorld# of
+  (# _, _ #) -> result
 
 -- | An opaque green-thread identifier.
 data ThreadId = ThreadId ThreadId#

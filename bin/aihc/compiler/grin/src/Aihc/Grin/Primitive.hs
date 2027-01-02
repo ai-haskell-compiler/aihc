@@ -181,6 +181,10 @@ concurrencyPrimitives =
     -- myThreadId# only reads a field of the machine. It is here because it
     -- takes the machine, which is the rule this list must agree with.
     "myThreadId#",
+    -- aihcSpark# uses the spark pool, which is a field of the capability. It
+    -- can also request a heap check, and the next reservation then shares a
+    -- spark.
+    "aihcSpark#",
     "yield#",
     "noDuplicate#",
     "awaitIO#",

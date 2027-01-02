@@ -137,7 +137,7 @@ restoreMetaSolutions (TcSnapshot saved) =
     current
       { tcsMetaSolutions = tcsMetaSolutions saved,
         tcsLowestSolvedMeta = tcsLowestSolvedMeta saved,
-        tcsMetaLevels = IntMap.union (tcsMetaLevels saved) (tcsMetaLevels current),
+        tcsMetas = IntMap.union (tcsMetas saved) (tcsMetas current),
         tcsEscapedSkolems = tcsEscapedSkolems saved
       }
 

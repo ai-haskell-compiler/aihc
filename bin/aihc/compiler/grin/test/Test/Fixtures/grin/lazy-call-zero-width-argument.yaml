@@ -1,0 +1,52 @@
+extensions:
+  - MagicHash
+  - UnboxedTuples
+source: |
+  module Test where
+  import GHC.Prim
+  data P = P Int#
+  data Q = Q P
+  check :: Int# -> (# #)
+  check n = check n
+  use :: Int# -> (# #) -> P
+  use n _ = P n
+  runs, settled :: Int# -> Q
+  runs n = Q (use n (check n))
+  settled n = Q (use n (# #))
+expected: |-
+  scope 1 = "" Test
+
+  pub constructor 1.P [IntRep]
+
+  pub constructor 1.Q [BoxedRep Lifted]
+
+  pub global 1.check = (P1.$check$i$te/[[IntRep]])
+
+  pub global 1.use = (P1.$use$i_$p/[[IntRep], []])
+
+  pub global 1.runs = (P1.$runs$i$p/[[IntRep]])
+
+  pub global 1.settled = (P1.$settled$i$p/[[IntRep]])
+
+  pub 1.$check$i$te (x :: IntRep) -> TupleRep [] =
+    call @(TupleRep []) 1.$check$i$te (x :: IntRep)
+
+  pub 1.$use$i_$p (x :: IntRep) -> BoxedRep Lifted =
+    store (C1.P (x :: IntRep))
+
+  1.$runs_argument_thunk (x :: IntRep) -> BoxedRep Lifted =
+    () <-
+      call @(TupleRep []) 1.$check$i$te (x :: IntRep)
+    store (C1.P (x :: IntRep))
+
+  pub 1.$runs$i$p (x :: IntRep) -> BoxedRep Lifted =
+    argument :: BoxedRep Lifted <-
+      store (F1.$runs_argument_thunk (x :: IntRep))
+    store (C1.Q (argument :: BoxedRep Lifted))
+
+  pub 1.$settled$i$p (x :: IntRep) -> BoxedRep Lifted =
+    argument :: BoxedRep Lifted <-
+      store (F1.$use$i_$p (x :: IntRep))
+    store (C1.Q (argument :: BoxedRep Lifted))
+status: pass
+reason: a call in a lazy position keeps an argument that has no run-time value when the argument makes a call, because that call can fail; an empty tuple needs no code

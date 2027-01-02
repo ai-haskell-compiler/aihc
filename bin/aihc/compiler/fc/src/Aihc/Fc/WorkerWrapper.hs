@@ -130,7 +130,7 @@ import Aihc.Fc.Simplify (isDictionaryValueBody, isTrivial, safePrimitiveCall)
 import Aihc.Fc.Size (isLiftedType)
 import Aihc.Fc.Subst (freshenExprFrom, substExpr)
 import Aihc.Fc.Syntax
-import Aihc.Fc.Tidy (tidyProgram)
+import Aihc.Fc.Tidy (tidyDeclaration, tidyProgramImports)
 import Aihc.Fc.Traverse (anySubexpression, foldMapSubexpressions, mapSubexpressions, traverseSubexpressions)
 import Aihc.Fc.TypeOf (TypeEnv (..), coercionEndpoints, evaluateTypeEnv, extendBinder, lookupHeaderType, reduceType, repOf, retypeResult, substType, typeEnvFromProgram, viewForAll, viewFun, withUnboxedTuples)
 import Aihc.Fc.Views (castedSpine, coercionVariables, collectSpine, exprValueNames, maxLocalUnique, ruleValueNames, valueLambdas)
@@ -392,7 +392,7 @@ workerWrapperProgram primPackage home scope sumResults whole program =
          in if isWrapper || isDictionaryValueBody (valBody declaration) || Map.null others
               then pure declaration
               else (\body -> declaration {valBody = body}) <$> replaceCallsOf others (valBody declaration)
-      rewritten = parallelMap id [case decl of DeclVal declaration -> DeclVal (evalState (groupCalls declaration) supply1); _ -> decl | decl <- concat splits]
+      rewritten = parallelMap tidyDeclaration [case decl of DeclVal declaration -> DeclVal (evalState (groupCalls declaration) supply1); _ -> decl | decl <- concat splits]
    in -- A pass that splits nothing leaves each body as it is, so it does
       -- not tidy the program again.
       if reportWorkers final == 0
@@ -400,7 +400,7 @@ workerWrapperProgram primPackage home scope sumResults whole program =
         else
           -- A worker has the location of its original.
           let locations = inheritLocations workers (programLocations program)
-           in (tidyProgram (addTupleImports program {programDecls = rewritten, programLocations = locations}), final)
+           in (tidyProgramImports (addTupleImports program {programDecls = rewritten, programLocations = locations}), final)
 
 addReports :: WorkerWrapperReport -> WorkerWrapperReport -> WorkerWrapperReport
 addReports a b =
