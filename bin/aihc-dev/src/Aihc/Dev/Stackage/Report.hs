@@ -1,9 +1,15 @@
 -- | The results of a run of @aihc-dev stackage@, as text.
 module Aihc.Dev.Stackage.Report
   ( Coverage (..),
+    Tally,
+    emptyTally,
+    addEvent,
+    tallyCoverage,
     summarizeEvents,
     renderReport,
+    renderProgress,
     corpusLines,
+    corpusSize,
     decimals,
     count,
   )
@@ -46,24 +52,33 @@ data Coverage = Coverage
   }
   deriving (Eq, Show)
 
--- | Add the events of a run. The process can start a package again. Then
--- only the events after the last start of the package count.
-summarizeEvents :: [Event] -> Coverage
-summarizeEvents events = foldl' add (Coverage 0 0 0 0 mempty 0 mempty Map.empty []) (concatMap reverse (Map.elems byPackage))
+-- | The results of a run that can still get events.
+data Tally = Tally
+  { -- | What the complete packages did.
+    tallyClosed :: !Coverage,
+    -- | The events of the package that is not complete, the last one first.
+    -- The process can start this package again. Then only the events after
+    -- its last start count.
+    tallyOpen :: ![Event]
+  }
+
+emptyTally :: Tally
+emptyTally = Tally (Coverage 0 0 0 0 mempty 0 mempty Map.empty []) []
+
+-- | Add the next event of a run.
+addEvent :: Tally -> Event -> Tally
+addEvent tally event =
+  case event of
+    PackageStarted _ -> tally {tallyOpen = []}
+    PackageFinished {} -> Tally (tallyCoverage next) []
+    _ -> next
   where
-    byPackage = foldl' collect Map.empty events
-    collect found event =
-      case event of
-        PackageStarted package -> Map.insert package [] found
-        UnitStarted {} -> found
-        UnitFinished package _ _ _ _ _ -> keep package
-        UnitFailed package _ _ _ -> keep package
-        UnitSkipped package _ _ -> keep package
-        PackagePrepared package _ -> keep package
-        PackageFinished package _ -> keep package
-        RunFinished -> found
-      where
-        keep package = Map.insertWith (<>) package [event] found
+    next = tally {tallyOpen = event : tallyOpen tally}
+
+-- | What the run did until now.
+tallyCoverage :: Tally -> Coverage
+tallyCoverage (Tally closed open) = foldl' add closed (reverse open)
+  where
     add coverage event =
       case event of
         UnitFinished package unit modules bytes tokens cost ->
@@ -82,6 +97,10 @@ summarizeEvents events = foldl' add (Coverage 0 0 0 0 mempty 0 mempty Map.empty 
         UnitStarted {} -> coverage
         RunFinished -> coverage
 
+-- | What the events of a run did.
+summarizeEvents :: [Event] -> Coverage
+summarizeEvents = tallyCoverage . foldl' addEvent emptyTally
+
 renderReport :: Phase -> [CorpusPackage] -> Coverage -> Double -> Int -> [Text]
 renderReport phase corpus coverage elapsed slowest =
   [ "",
@@ -91,21 +110,47 @@ renderReport phase corpus coverage elapsed slowest =
     <> ["  left out, " <> reason <> ": " <> count number | (reason, number) <- Map.toList (coverageSkipped coverage)]
     <> [ "Size:     " <> megabytes (coverageBytes coverage) <> " MB, " <> count (coverageTokens coverage) <> " tokens",
          "Time:     " <> decimals 1 elapsed <> " s elapsed, " <> decimals 1 (seconds (totalCost (coverageFailedCost coverage))) <> " s CPU in modules that failed",
-         "",
-         row "phase" ["CPU s", "MB/s", "toks/s"]
+         ""
        ]
-    -- A row that starts with spaces is a part of the row of its phase.
-    <> map phaseRow (concat [rows | (first, rows) <- phaseRows, phase >= first])
-    <> [phaseRow ("all", totalCost) | phase > PhaseParse]
+    <> phaseTable phase coverage
     <> concat
       [ "" : "The slowest module groups:" : [decimals 2 (seconds (totalCost cost)) <> " s  " <> package <> " " <> unit | (package, unit, cost) <- take slowest (sortOn (\(_, _, cost) -> Down (totalCost cost)) (coverageUnits coverage))]
       | slowest > 0
       ]
   where
-    total = sum [length (corpusModules package) + length [() | CorpusProblem (Just _) _ <- corpusProblems package] | package <- corpus]
-    seconds :: Word64 -> Double
-    seconds time = fromIntegral time / 1e9
-    totalCost cost = sum (map ($ cost) [costParse, costResolve, costTypecheck, costDesugar, costOptimize, costCodegen])
+    total = corpusSize corpus
+
+-- | The lines that a run shows while it operates: what is complete, the
+-- time of each phase until now, and the work of this moment with its time.
+renderProgress :: Phase -> Int -> Coverage -> Double -> Maybe (Phase, Text, Double) -> [Text]
+renderProgress phase total coverage elapsed work =
+  [ "Modules:  " <> count reached <> " of " <> count total <> " (" <> decimals 1 (100 * fromIntegral reached / fromIntegral (max 1 total)) <> "%), " <> count (coverageFailed coverage) <> " failed, " <> decimals 0 elapsed <> " s elapsed",
+    ""
+  ]
+    <> filter (not . T.isPrefixOf " ") (phaseTable phase coverage)
+    <> ["", maybe "" (\(at, name, time) -> "now: " <> phaseName at <> ", " <> decimals 0 time <> " s: " <> name) work]
+  where
+    reached = coverageModules coverage + coverageFailed coverage + sum (coverageSkipped coverage)
+
+-- | The number of the modules of a corpus, with the modules that the
+-- preparation left out.
+corpusSize :: [CorpusPackage] -> Int
+corpusSize corpus = sum [length (corpusModules package) + length [() | CorpusProblem (Just _) _ <- corpusProblems package] | package <- corpus]
+
+seconds :: Word64 -> Double
+seconds time = fromIntegral time / 1e9
+
+totalCost :: UnitCost -> Word64
+totalCost cost = sum (map ($ cost) [costParse, costResolve, costTypecheck, costDesugar, costOptimize, costCodegen])
+
+-- | The time and the speed of each phase. A row that starts with spaces is a
+-- part of the row of its phase.
+phaseTable :: Phase -> Coverage -> [Text]
+phaseTable phase coverage =
+  row "phase" ["CPU s", "MB/s", "toks/s"]
+    : map phaseRow (concat [rows | (first, rows) <- phaseRows, phase >= first])
+      <> [phaseRow ("all", totalCost) | phase > PhaseParse]
+  where
     phaseRows =
       [ (PhaseParse, [("parse", costParse)]),
         ( PhaseResolve,
