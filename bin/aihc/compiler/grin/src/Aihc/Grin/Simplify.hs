@@ -64,11 +64,13 @@ module Aihc.Grin.Simplify
 where
 
 import Aihc.Grin.Allocation (placeGrinAllocations)
-import Aihc.Grin.Analysis (freeExprVars, freeNodeVars, freeValueVars, maximumProgramVarUnique, programVarUniqueRange)
+import Aihc.Grin.Analysis (freeExprVars, freeNodeVars, freeValueVars, functionVarUniqueRange, maximumFunctionVarUnique)
 import Aihc.Grin.Gc (substituteExpr)
+import Aihc.Grin.Parallel (mapFunctions)
 import Aihc.Grin.Primitive (primitiveAllocates, primitiveInitializes)
 import Aihc.Grin.Syntax
 import Control.Applicative ((<|>))
+import Control.DeepSeq (rnf)
 import Control.Monad.Trans.State.Strict (State, evalState, state)
 import Data.Bifunctor (first)
 import Data.Graph (SCC (..), stronglyConnComp)
@@ -110,17 +112,24 @@ data Env = Env
     envDiverging :: !(Set FunctionName),
     -- | The amount that 'unboxedCall' and 'fieldTails' add to the unique
     -- of a variable, to give a new variable a unique of its own. The sum
-    -- is larger than each unique of the program.
-    envUniqueOffset :: !Int
+    -- is larger than each unique of the function. The field is lazy,
+    -- because few functions get such a variable.
+    envUniqueOffset :: Int
   }
 
 -- | Simplify every function body of a program.
 simplifyGrinProgram :: GrinProgram -> GrinProgram
 simplifyGrinProgram program00 =
-  placeGrinAllocations program {grinFunctions = map simplifyFunction (grinFunctions program)}
+  placeGrinAllocations (evaluateEnv env `seq` mapFunctions simplifyFunction program)
   where
-    program0 = distributeKnownCases (inlineLeafCalls program00)
-    workers = boxWorkers program0
+    program0 = evaluateLeaves leaves `seq` nullary `seq` mapFunctions (distributeKnownCases nullary . inlineLeafCalls leaves) program00
+    leaves = leafFunctions diverging00 program00
+    nullary = Set.fromList [grinConstructorName c | c <- grinConstructors program00, null (grinConstructorLayouts c)]
+    diverging00 = divergingFunctions Set.empty program00
+    -- A function that never returns does not return after the change. The
+    -- workers return.
+    diverging = divergingFunctions diverging00 program0
+    workers = boxWorkers diverging program0
     -- The new workers join the program. A worker that no call names goes
     -- in the sweep that follows.
     existing = Set.fromList (map grinFunctionName (grinFunctions program0))
@@ -150,12 +159,19 @@ simplifyGrinProgram program00 =
           envPointers = Map.empty,
           envPointerVars = Set.empty,
           envBoxWorkers = workers,
-          envDiverging = divergingFunctions program,
-          envUniqueOffset = 1 + largestUnique - smallestUnique
+          envDiverging = diverging,
+          envUniqueOffset = 0
         }
-    (smallestUnique, largestUnique) = programVarUniqueRange program
     simplifyFunction function =
-      function {grinFunctionBody = fst (simplifyExpr env (grinFunctionBody function))}
+      function {grinFunctionBody = fst (simplifyExpr env {envUniqueOffset = uniqueOffset function} (grinFunctionBody function))}
+    uniqueOffset function =
+      let (smallest, largest) = functionVarUniqueRange function
+       in 1 + largest - smallest
+
+-- | Evaluate the facts of the program, before more than one thread reads
+-- them.
+evaluateEnv :: Env -> ()
+evaluateEnv env = rnf (envFunctions env) `seq` rnf (envConstructors env)
 
 -- | The node a value points at, when it is known.
 knownNode :: Env -> GrinValue -> Maybe GrinNode
@@ -464,8 +480,10 @@ fieldTails env constructor var expression0 = fst <$> go (envKnown env) (0 :: Int
 -- of GRIN removes an @eval@ of a parameter when each of these calls gives a
 -- value. A new call of the function can give a thunk. Thus a new worker
 -- gets a name that no function has.
-boxWorkers :: GrinProgram -> Map FunctionName BoxWorker
-boxWorkers program =
+--
+-- The set has the functions that never return.
+boxWorkers :: Set FunctionName -> GrinProgram -> Map FunctionName BoxWorker
+boxWorkers diverging program =
   Map.fromList
     [ (grinFunctionName function, worker)
     | function <- grinFunctions program,
@@ -479,13 +497,11 @@ boxWorkers program =
                   function
                     { grinFunctionName = workerName function,
                       grinFunctionResultRep = ResultRep fieldRep,
-                      grinFunctionBody = unboxTails constructor nextUnique (grinFunctionBody function)
+                      grinFunctionBody = unboxTails constructor (maximumFunctionVarUnique function + 1) (grinFunctionBody function)
                     }
               }
     ]
   where
-    -- One walk of the program gives the first free unique of all workers.
-    nextUnique = maximumProgramVarUnique program + 1
     names = Set.fromList (map grinFunctionName (grinFunctions program))
     -- A candidate name is the name of the function, then "_unboxed", and
     -- then a number or nothing. Thus two workers do not get the same name.
@@ -494,7 +510,6 @@ boxWorkers program =
           candidate i = FunctionName (if i == 1 then base else base <> Text.show i)
        in candidate (until (\i -> Set.notMember (candidate i) names) (+ 1) (1 :: Int))
     layouts = Map.fromList [(grinConstructorName c, grinConstructorLayouts c) | c <- grinConstructors program]
-    diverging = divergingFunctions program
     -- The constructor and the field representation of the boxes the body
     -- returns, when every path returns one or does not return.
     boxResult body = do
@@ -539,9 +554,10 @@ unboxTails constructor firstUnique = fst . go firstUnique
         _ -> (expression, next)
 
 -- | The functions that never return: each path throws, exits, fails to
--- match, or calls such a function.
-divergingFunctions :: GrinProgram -> Set FunctionName
-divergingFunctions program = grow Set.empty
+-- match, or calls such a function. The set has functions that are known to
+-- never return.
+divergingFunctions :: Set FunctionName -> GrinProgram -> Set FunctionName
+divergingFunctions start program = grow start
   where
     grow known =
       let known' = Set.fromList [grinFunctionName function | function <- grinFunctions program, doesNotReturn known (grinFunctionBody function)]
@@ -799,30 +815,11 @@ simplifyStoreRec env bindings body = allocate (forget (map fst bindings) env) co
 --
 -- The copy gets fresh names for the binders of the body. A body with more
 -- than 'leafInlineSize' nodes stays a call.
-inlineLeafCalls :: GrinProgram -> GrinProgram
-inlineLeafCalls program
-  | Map.null leaves = program
-  | otherwise = program {grinFunctions = evalState (mapM inlineFunction (grinFunctions program)) (1 + maximumProgramVarUnique program)}
+inlineLeafCalls :: Leaves -> GrinFunction -> GrinFunction
+inlineLeafCalls leaves function0
+  | Map.null leaves = function0
+  | otherwise = function0 {grinFunctionBody = evalState (inlineExpr (grinFunctionBody function0)) (1 + maximumFunctionVarUnique function0)}
   where
-    diverging = divergingFunctions program
-    -- The leaves, as a fixpoint: a call of another leaf is allowed, and
-    -- its copy is part of the copy. The size counts the copies of the
-    -- leaves that a body calls.
-    leaves = grow Map.empty
-    grow known =
-      let known' =
-            Map.fromList
-              [ (grinFunctionName function, (function, size))
-              | function <- grinFunctions program,
-                grinFunctionResultRep function /= ResultForwarded,
-                leafExpr diverging (Map.keysSet known) (grinFunctionName function) (grinFunctionBody function),
-                let size = leafSize known (grinFunctionBody function),
-                size <= leafInlineSize
-              ]
-       in if Map.keysSet known' == Map.keysSet known then known' else grow known'
-    inlineFunction function = do
-      body <- inlineExpr (grinFunctionBody function)
-      pure function {grinFunctionBody = body}
     inlineExpr expression =
       case expression of
         GrinBind vars (GrinCall rep callee arguments) body
@@ -849,6 +846,31 @@ inlineLeafCalls program
 leafInlineSize :: Int
 leafInlineSize = 100
 
+-- | The leaf functions of a program, with their sizes.
+type Leaves = Map FunctionName (GrinFunction, Int)
+
+-- | The leaves, as a fixpoint: a call of another leaf is allowed, and its
+-- copy is part of the copy. The size counts the copies of the leaves that a
+-- body calls. The set has the functions that never return.
+leafFunctions :: Set FunctionName -> GrinProgram -> Leaves
+leafFunctions diverging program = grow Map.empty
+  where
+    grow known =
+      let known' =
+            Map.fromList
+              [ (grinFunctionName function, (function, size))
+              | function <- grinFunctions program,
+                grinFunctionResultRep function /= ResultForwarded,
+                leafExpr diverging (Map.keysSet known) (grinFunctionName function) (grinFunctionBody function),
+                let size = leafSize known (grinFunctionBody function),
+                size <= leafInlineSize
+              ]
+       in if Map.keysSet known' == Map.keysSet known then known' else grow known'
+
+-- | Evaluate the size of each leaf.
+evaluateLeaves :: Leaves -> ()
+evaluateLeaves = Map.foldl' (\_ (_, size) -> size `seq` ()) ()
+
 leafExpr :: Set FunctionName -> Set FunctionName -> FunctionName -> GrinExpr -> Bool
 leafExpr diverging known self expression =
   case expression of
@@ -869,7 +891,7 @@ leafExpr diverging known self expression =
       name `elem` ["awaitIO#", "fork#", "newMVar#", "putMVar#", "readMVar#", "takeMVar#", "yield#", "noDuplicate#", "prompt#", "aihcControl0#", "aihcResume#", "maskAsyncExceptions#", "maskUninterruptible#", "unmaskAsyncExceptions#", "killThread#", "raise#", "raiseIO#", "catch#"]
 
 -- | The nodes of a leaf body, with the copies of the leaves it calls.
-leafSize :: Map FunctionName (GrinFunction, Int) -> GrinExpr -> Int
+leafSize :: Leaves -> GrinExpr -> Int
 leafSize known expression =
   case expression of
     GrinBind _ value body -> 1 + leafSize known value + leafSize known body
@@ -925,15 +947,12 @@ copyLeaf leafCall substitution expression =
 --
 -- The case must have at most 'knownCaseSize' nodes, and the copies at
 -- most 'knownCaseCopies' nodes. The copies get fresh names for their
--- binders. A tail that fails to match stays.
-distributeKnownCases :: GrinProgram -> GrinProgram
-distributeKnownCases program =
-  program {grinFunctions = evalState (mapM distributeFunction (grinFunctions program)) (1 + maximumProgramVarUnique program)}
+-- binders. A tail that fails to match stays. The set has the nullary
+-- constructors.
+distributeKnownCases :: Set Text -> GrinFunction -> GrinFunction
+distributeKnownCases nullary function =
+  function {grinFunctionBody = evalState (distribute (grinFunctionBody function)) (1 + maximumFunctionVarUnique function)}
   where
-    nullary = Set.fromList [grinConstructorName c | c <- grinConstructors program, null (grinConstructorLayouts c)]
-    distributeFunction function = do
-      body <- distribute (grinFunctionBody function)
-      pure function {grinFunctionBody = body}
     distribute expression =
       case expression of
         GrinBind [var] value (GrinCase (GrinVarValue scrutinee) binder alternatives)

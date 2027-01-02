@@ -30,14 +30,14 @@ import Aihc.Fc.Name (Name (..), Origin (..))
 import Aihc.Fc.Simplify (isTrivial)
 import Aihc.Fc.Subst (freshenExprFrom, substExpr)
 import Aihc.Fc.Syntax
-import Aihc.Fc.Traverse (mapSubexpressions, traverseSubexpressions)
+import Aihc.Fc.Traverse (keepUnchanged, mapSubexpressions, traverseSubexpressions)
 import Aihc.Fc.TypeOf (TypeEnv, typeEnvFromProgram)
 import Aihc.Fc.Views (collectSpine, exprValueNames, expressionNodes, isConstructorName, maxLocalUnique, valueLambdas)
 import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types (Unique (..))
 import Control.Monad (guard, unless)
 import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.State.Strict (State, StateT, get, put, runState, runStateT)
+import Control.Monad.Trans.State.Strict (State, StateT, get, gets, put, runState, runStateT)
 import Data.Either (rights)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.List.NonEmpty qualified as NE
@@ -70,7 +70,7 @@ unrollProgram primPackage program =
   let env = typeEnvFromProgram primPackage program
       initial = UnrollState (maxLocalUnique program + 1) (UnrollReport 0 0)
       loops = topLevelLoops (programDecls program)
-      (decls, final) = runState (mapM (unrollDecl env loops) (programDecls program)) initial
+      (decls, final) = runState (mapM (keepUnchanged (gets unrollReport) (unrollDecl env loops)) (programDecls program)) initial
    in (program {programDecls = decls}, unrollReport final)
 
 unrollDecl :: TypeEnv -> Map.Map Name Loop -> Decl -> State UnrollState Decl

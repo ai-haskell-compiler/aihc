@@ -72,7 +72,7 @@ import Aihc.Fc.Simplify (isTrivial, safePrimitiveCall, simplifyProgramValues)
 import Aihc.Fc.Size (isLiftedBinder, isLiftedExpr, isLiftedType)
 import Aihc.Fc.Subst (freshenExprFrom, substExpr)
 import Aihc.Fc.Syntax
-import Aihc.Fc.Tidy (tidyProgram)
+import Aihc.Fc.Tidy (tidyDeclaration, tidyProgramImports, tidyRewritten)
 import Aihc.Fc.TypeOf (TypeEnv (..), evaluateTypeEnv, extendBinder, repOf, substType, typeEnvFromProgram)
 import Aihc.Fc.Views (collectSpine, exprMentionsAny, isConstructorName, maxLocalUnique)
 import Aihc.Fc.WorkerWrapper (Parameter (..), instantiate, splitLambdas, takeApart, takeArrows, workerType)
@@ -151,8 +151,8 @@ specialiseRound selected primPackage program =
         case decl of
           DeclVal declaration | selected (valName declaration) ->
             let (body, counts) = evalState (walk types Map.empty (valBody declaration)) supply
-             in (DeclVal declaration {valBody = body}, counts)
-          _ -> (decl, (0, 0))
+             in (tidyRewritten decl (DeclVal declaration {valBody = body}), counts)
+          _ -> (tidyDeclaration decl, (0, 0))
       -- The threads share the environment, so it is evaluated first.
       results = evaluateTypeEnv types `seq` parallelMap step (programDecls program)
       loops = sum (map (fst . snd) results)
@@ -160,7 +160,7 @@ specialiseRound selected primPackage program =
       changed = Set.fromList [valName declaration | (DeclVal declaration, (count, _)) <- results, count > 0]
    in if loops == 0
         then (program, 0, 0, changed)
-        else (tidyProgram program {programDecls = map fst results}, loops, calls, changed)
+        else (tidyProgramImports program {programDecls = map fst results}, loops, calls, changed)
 
 -- | Specialise the loops of an expression, inner loops first. The map
 -- holds the lazy lets in scope whose right-hand side is a constructor of

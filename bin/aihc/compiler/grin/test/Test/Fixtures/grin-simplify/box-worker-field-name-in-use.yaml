@@ -40,11 +40,11 @@ expected: |-
         store (CBox (index :: IntRep))
 
   $entry (index :: IntRep) (exception :: BoxedRep Lifted) -> IntRep =
-    boxed_field%2 :: IntRep <-
+    boxed_field%1 :: IntRep <-
       call @IntRep $box_unboxed (index :: IntRep) (exception :: BoxedRep Lifted)
     boxed_field :: IntRep <-
       primitive-call @IntRep +# (index :: IntRep) (1 :: IntRep)
-    primitive-call @IntRep -# (boxed_field%2 :: IntRep) (boxed_field :: IntRep)
+    primitive-call @IntRep -# (boxed_field%1 :: IntRep) (boxed_field :: IntRep)
 
   $box_unboxed (index :: IntRep) (exception :: BoxedRep Lifted) -> IntRep =
     case (index :: IntRep) as checked :: IntRep of

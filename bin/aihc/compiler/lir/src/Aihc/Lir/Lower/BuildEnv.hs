@@ -13,6 +13,7 @@ where
 import Aihc.Grin.Analysis (freeExprVars)
 import Aihc.Grin.Cps (ContinuationFrameKind (..))
 import Aihc.Grin.Gc (GcGrinProgram, gcContinuationFrames, gcContinuationFunctions, gcEnumeration, gcFunctionContinuations, gcGrinProgram, gcThunkLayout, gcUpdatingThunks, nodeWords, thunkOwnerWords)
+import Aihc.Grin.Parallel (evaluateFacts)
 import Aihc.Grin.Srt
 import Aihc.Grin.Syntax
 import Aihc.Lir.Lower.Options (FrameWord (..), LowerOptions (..), LowerTarget (..))
@@ -83,43 +84,60 @@ envSymbol env name = Map.findWithDefault (functionSymbol name) name (envFunction
 
 lowerEnvironment :: LowerOptions -> GcGrinProgram -> LowerEnv
 lowerEnvironment options gcProgram =
-  LowerEnv
-    { envOptions = options,
-      envFunctionSymbols = functionSymbols,
-      envFunctionParameters = functionParameters,
-      envParameterPositions = parameterPositions,
-      envContinuationFunctions = continuationFunctions,
-      envFrameEntries = frameEntries,
-      envThunkEntries = thunkEntries,
-      envUpdatingThunks = Map.fromList [(name, (symbol, nodeWords thunkLayout (GrinNode (GrinThunk name) [GrinLitValue (GrinLitInt rep 0) | rep <- fields]))) | (ThunkRuntimeInfo name fields, symbol) <- Map.toList infoSymbols, Set.member name updatingThunks],
-      envUnclaimedThunks =
-        Set.fromList
-          [ grinFunctionName function
-          | function <- grinFunctions program,
-            Set.member (grinFunctionName function) updatingThunks,
-            _ : self : _ <- [reverse (grinFunctionParameters function)],
-            Set.notMember self (freeExprVars (grinFunctionBody function))
-          ],
-      envThunkLayout = thunkLayout,
-      envStaticThunks = Set.fromList [globalSymbol (grinGlobalName global) | global <- grinGlobals program, GrinNode (GrinThunk _) _ <- [grinGlobalNode global]],
-      envFunctionContinuations = gcFunctionContinuations gcProgram,
-      envForwardingFunctions = forwardingFunctions,
-      envExportedFunctions = exportedFunctions,
-      envEnumeration = enumeration,
-      envTagInfos = tagInfos,
-      envHeaderWords = headerWords,
-      envFrameTargets = Map.fromList [(infoSymbol info, enterTarget enter) | (_, info) <- functionEntries, isJust (infoFrameKind info), Just enter <- [infoEnter info], enterDirect enter],
-      envNumberedInfos = Map.fromList [(number, symbol) | (symbol, number) <- Map.toList infoNumbers],
-      envInfoSymbols = Map.fromList [(key, infoSymbol info) | (key, info) <- infoEntries],
-      envConstructorIndices = constructorIndices <> grinImportedConstructors program,
-      envInfos = map (placeEnter . numberInfo . snd) infoEntries,
-      envEnterStubs = enterStubs,
-      envStaticReferences = staticReferences,
-      envSrtSymbols = srtSymbols,
-      envAddrLiterals = Map.fromList [(bytes, Symbol ("aihc_lir_addr_" <> T.show index)) | (index, (bytes, _)) <- zip [0 :: Int ..] (buildAddrLiteralPool program)]
-    }
+  evaluateFacts program facts $
+    LowerEnv
+      { envOptions = options,
+        envFunctionSymbols = functionSymbols,
+        envFunctionParameters = functionParameters,
+        envParameterPositions = parameterPositions,
+        envContinuationFunctions = continuationFunctions,
+        envFrameEntries = frameEntries,
+        envThunkEntries = thunkEntries,
+        envUpdatingThunks = Map.fromList [(name, (symbol, nodeWords thunkLayout (GrinNode (GrinThunk name) [GrinLitValue (GrinLitInt rep 0) | rep <- fields]))) | (ThunkRuntimeInfo name fields, symbol) <- Map.toList infoSymbols, Set.member name updatingThunks],
+        envUnclaimedThunks = unclaimedThunks,
+        envThunkLayout = thunkLayout,
+        envStaticThunks = Set.fromList [globalSymbol (grinGlobalName global) | global <- grinGlobals program, GrinNode (GrinThunk _) _ <- [grinGlobalNode global]],
+        envFunctionContinuations = gcFunctionContinuations gcProgram,
+        envForwardingFunctions = forwardingFunctions,
+        envExportedFunctions = exportedFunctions,
+        envEnumeration = enumeration,
+        envTagInfos = tagInfos,
+        envHeaderWords = headerWords,
+        envFrameTargets = Map.fromList [(infoSymbol info, enterTarget enter) | (_, info) <- functionEntries, isJust (infoFrameKind info), Just enter <- [infoEnter info], enterDirect enter],
+        envNumberedInfos = Map.fromList [(number, symbol) | (symbol, number) <- Map.toList infoNumbers],
+        envInfoSymbols = Map.fromList [(key, infoSymbol info) | (key, info) <- infoEntries],
+        envConstructorIndices = constructorIndices <> grinImportedConstructors program,
+        envInfos = map (placeEnter . numberInfo . snd) infoEntries,
+        envEnterStubs = enterStubs,
+        envStaticReferences = staticReferences,
+        envSrtSymbols = srtSymbols,
+        envAddrLiterals = addrLiterals
+      }
   where
     program = gcGrinProgram gcProgram
+    -- The facts that need a walk of the program. None of them reads a
+    -- later one.
+    facts =
+      [ staticReferences `seq` (),
+        infoSymbols `seq` (),
+        called `seq` (),
+        functionSymbols `seq` (),
+        functionParameters `seq` (),
+        unclaimedThunks `seq` (),
+        addrLiterals `seq` (),
+        infoNumbers `seq` (),
+        parameterPositions `seq` (),
+        requiredConstructorInfos `seq` ()
+      ]
+    unclaimedThunks =
+      Set.fromList
+        [ grinFunctionName function
+        | function <- grinFunctions program,
+          Set.member (grinFunctionName function) updatingThunks,
+          _ : self : _ <- [reverse (grinFunctionParameters function)],
+          Set.notMember self (freeExprVars (grinFunctionBody function))
+        ]
+    addrLiterals = Map.fromList [(bytes, Symbol ("aihc_lir_addr_" <> T.show index)) | (index, (bytes, _)) <- zip [0 :: Int ..] (buildAddrLiteralPool program)]
     updatingThunks = gcUpdatingThunks gcProgram
     thunkLayout = gcThunkLayout gcProgram
     enumeration = gcEnumeration gcProgram
@@ -218,7 +236,7 @@ lowerEnvironment options gcProgram =
     requiredConstructorInfos =
       Set.fromList
         ( concatMap declaredConstructorInfos constructorLayouts
-            <> concatMap (requiredNodeConstructorInfos . staticObjectNode) (programStaticObjects program)
+            <> concatMap (requiredNodeConstructorInfos . staticObjectNode) (staticReferenceObjects staticReferences)
             <> concatMap requiredNodeConstructorInfos nodes
             <> [ConstructorRuntimeInfo name SaturatedConstructor | not (lowerPointerTags (lowerTarget options)), name <- programIdentityCaseConstructors program]
         )

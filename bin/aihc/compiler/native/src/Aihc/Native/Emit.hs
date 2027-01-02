@@ -27,18 +27,20 @@ import Aihc.Native.Object (Image, Object, ObjectError, Template (..), captureTem
 import Aihc.Native.ObjectWriter (withObjectWriter, writeObjectBytes)
 import Aihc.Native.ObjectWriter qualified as ObjectWriter
 import Aihc.Native.Template (Compiled (..), Reference (..), TemplateCache, addTemplate, findTemplate)
+import Aihc.Util.Parallel (shareCells)
 import Control.Concurrent (forkIO)
-import Control.Concurrent.MVar (modifyMVar, modifyMVar_, newEmptyMVar, newMVar, putMVar, takeMVar)
+import Control.Concurrent.MVar (modifyMVar, modifyMVar_, newEmptyMVar, newMVar, putMVar, readMVar, swapMVar, takeMVar)
 import Control.Exception (SomeAsyncException (..), evaluate, fromException, onException, throwIO, try)
-import Control.Monad (forM, forM_, replicateM_, when)
+import Control.Monad (forM, forM_, replicateM_, void, when)
 import Control.Monad.ST (RealWorld, ST, runST, stToIO)
 import Control.Monad.Trans.Except (ExceptT (..), runExceptT)
 import Data.Array (listArray, (!))
 import Data.ByteString.Lazy qualified as BL
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
-import Data.List (mapAccumL)
+import Data.List (mapAccumL, sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust)
+import Data.Ord (Down (..))
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text.IO qualified as TIO
@@ -323,7 +325,7 @@ writeGrinObjectParts backend steps lint settings moduleParts dumpPath gcProgram 
   | not lint,
     Lower.lowerPartitionable settings,
     Just (parts, tables) <- Lower.lowerModulePartsTo (modulePartsLeastSize moduleParts) (obLowerTarget backend) settings gcProgram = Just $ do
-      results <- runConcurrently moduleParts [writePart (fmap (fmap Just) . part . output) | part <- parts]
+      results <- runConcurrently moduleParts [(size, writePart (fmap (fmap Just) . part . output)) | (size, part) <- parts]
       (tableImage, _, tableDump) <- writePart (fmap (fmap (const Nothing)) . tables [uses | (_, Just uses, _) <- results] . output)
       forM_ dumpPath $ \dump ->
         withFile dump WriteMode $ \handle ->
@@ -363,7 +365,9 @@ writeGrinObjectParts backend steps lint settings moduleParts dumpPath gcProgram 
       storeState state next
 
 -- | Run the actions on the threads of the parts, each action on the next
--- free thread. The results keep the order of the actions. If an action
+-- free thread. The action with the largest size starts first. Thus the
+-- last actions are short, and the threads end at almost the same time.
+-- The results keep the order of the actions. If an action
 -- fails, the first failure in the order of the actions goes to the caller,
 -- after all the actions end. An additional thread can still wait for its
 -- slot then. It ends when it gets the slot, because no action is left.
@@ -372,10 +376,12 @@ writeGrinObjectParts backend steps lint settings moduleParts dumpPath gcProgram 
 -- cancelled build, is not a failure of the action that it interrupts. It
 -- goes to the caller at once, and the additional threads start no more
 -- actions.
-runConcurrently :: ModuleParts -> [IO value] -> IO [value]
+runConcurrently :: ModuleParts -> [(Int, IO value)] -> IO [value]
 runConcurrently moduleParts actions = do
   results <- forM actions (const newEmptyMVar)
-  queue <- newMVar (zip actions results)
+  queue <- newMVar []
+  shareCells (void (readMVar queue) >> mapM_ readMVar results)
+  _ <- swapMVar queue [(action, result) | ((_, action), result) <- sortOn (Down . fst . fst) (zip actions results)]
   let runNext keep = do
         next <- modifyMVar queue (\pending -> pure (drop 1 pending, take 1 pending))
         forM_ next $ \(action, result) -> try action >>= keep >>= putMVar result

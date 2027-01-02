@@ -20,9 +20,10 @@ module Aihc.Grin.Gc
   )
 where
 
-import Aihc.Grin.Analysis (freeExprVars, maximumProgramVarUnique)
+import Aihc.Grin.Analysis (freeExprVars, maximumFunctionVarUnique)
 import Aihc.Grin.Cps (ContinuationFrameKind, CpsGrinError, CpsGrinProgram (..), Enumeration, toCpsGrin)
 import Aihc.Grin.Heap (normalizeHeapReservations)
+import Aihc.Grin.Parallel (mapFunctions)
 import Aihc.Grin.Primitive (arrayPrimitives, primitiveHeapWords, primitiveInitializes, uncheckedByteArrayLimit, uncheckedByteArrayPrimitive, uncheckedByteArrayWords)
 import Aihc.Grin.Syntax
 import Control.Monad.Trans.State.Strict (State, evalState, get, put)
@@ -56,10 +57,7 @@ entryGcProgram = lowerGc <$> toCpsGrin emptyGrinProgram
 lowerGc :: CpsGrinProgram -> GcGrinProgram
 lowerGc cps =
   GcGrinProgram
-    { gcGrinProgram =
-        normalizedProgram
-          { grinFunctions = evalState (mapM (relocateFunction frames (cpsFunctionContinuations cps)) (grinFunctions normalizedProgram)) nextUnique
-          },
+    { gcGrinProgram = mapFunctions (fresh (relocateFunction frames (cpsFunctionContinuations cps))) normalizedProgram,
       gcContinuationFunctions = cpsContinuationFunctions cps,
       gcContinuationFrames = cpsContinuationFrames cps,
       gcFunctionContinuations = cpsFunctionContinuations cps,
@@ -68,16 +66,19 @@ lowerGc cps =
     }
   where
     program = cpsGrinProgram cps
-    dynamicFunctions = evalState (mapM insertDynamicFunction (grinFunctions program)) (1 + maximumProgramVarUnique program)
-    dynamicProgram = program {grinFunctions = dynamicFunctions, grinPrimitives = grinPrimitives program <> dynamicDeclarations}
+    fresh change function = evalState (change function) (1 + maximumFunctionVarUnique function)
     dynamicDeclarations =
       [ (GrinVar helper (-2000000001) (if primitiveInitializes helper || helper == uncheckedByteArrayPrimitive then BoxedRep Unlifted else WordRep), arity)
       | (names, helper, arity) <- reservationHelpers <> initializationHelpers <> [(["newByteArray#"], uncheckedByteArrayPrimitive, 1)],
         any (\(var, _) -> grinVarName var `elem` names) (grinPrimitives program)
       ]
     frames = cpsContinuationFunctions cps
-    normalizedProgram = normalizeHeapReservations (insertHeapReservations (enumerationThunkLayout (cpsEnumeration cps)) (cpsContinuationFunctions cps) dynamicProgram)
-    nextUnique = 1 + maximumProgramVarUnique normalizedProgram
+    normalizedProgram =
+      normalizeHeapReservations
+        ( mapFunctions
+            (insertFunctionReservations (enumerationThunkLayout (cpsEnumeration cps)) frames . fresh insertDynamicFunction)
+            program {grinPrimitives = grinPrimitives program <> dynamicDeclarations}
+        )
 
 -- | Size helpers validate counts before allocation. They cannot collect.
 reservationHelpers :: [([Text], Text, Int)]
@@ -200,10 +201,6 @@ dynamicReservation name arguments = case (name, arguments) of
 -- never collects. Thus a frame store gets no reservation. The runtime
 -- charges a new stack chunk to the nursery, because the next minor
 -- collection scans it. The next reservation or evaluation then collects.
-insertHeapReservations :: ThunkLayout -> Set FunctionName -> GrinProgram -> GrinProgram
-insertHeapReservations layout continuations program =
-  program {grinFunctions = map (insertFunctionReservations layout continuations) (grinFunctions program)}
-
 insertFunctionReservations :: ThunkLayout -> Set FunctionName -> GrinFunction -> GrinFunction
 insertFunctionReservations layout continuations function =
   function {grinFunctionBody = insertExprReservations layout continuations (grinFunctionBody function)}

@@ -40,12 +40,12 @@ import Aihc.Fc.Name (Name (..), Origin (..))
 import Aihc.Fc.Size (exprSizeAtMost)
 import Aihc.Fc.Subst (freshenExprFrom, substExpr)
 import Aihc.Fc.Syntax
-import Aihc.Fc.Traverse (traverseSubexpressions)
+import Aihc.Fc.Traverse (keepUnchanged, traverseSubexpressions)
 import Aihc.Fc.TypeOf (TypeEnv, typeEnvFromProgram)
 import Aihc.Fc.Views (exprMentionsAny, isConstructorName, maxLocalUnique)
 import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types (Unique (..))
-import Control.Monad.Trans.State.Strict (State, get, put, runState)
+import Control.Monad.Trans.State.Strict (State, get, gets, put, runState)
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict qualified as Map
 import Data.Set (Set)
@@ -61,10 +61,13 @@ sizeLimit = 500
 
 data LiberateState = LiberateState !Int !Int
 
+liberatedLoops :: LiberateState -> Int
+liberatedLoops (LiberateState _ loops) = loops
+
 liberateProgram :: PackageId -> Program -> (Program, LiberateReport)
 liberateProgram primPackage program =
   let env = typeEnvFromProgram primPackage program
-      (decls, LiberateState _ loops) = runState (mapM (liberateDecl env) (programDecls program)) (LiberateState (maxLocalUnique program + 1) 0)
+      (decls, LiberateState _ loops) = runState (mapM (keepUnchanged (gets liberatedLoops) (liberateDecl env)) (programDecls program)) (LiberateState (maxLocalUnique program + 1) 0)
    in (program {programDecls = decls}, LiberateReport loops)
 
 liberateDecl :: TypeEnv -> Decl -> State LiberateState Decl

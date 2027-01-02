@@ -89,7 +89,7 @@ primNumMethod primPackage method resolution =
     _ -> False
 
 -- | A type that has an integer literal with a known value representation.
-data KnownLiteralType = KnownInteger | KnownInt | KnownWord
+data KnownLiteralType = KnownInteger | KnownNatural | KnownInt | KnownWord
 
 -- | The known type of a Num method occurrence. The type checker gives the
 -- class type as the one type argument of the method.
@@ -102,21 +102,23 @@ knownLiteralType primPackage annotation =
         tyConPackageId tyCon == primPackage ->
           case (tyConModuleName tyCon, tyConName tyCon) of
             ("GHC.Prim.Integer", "Integer") -> Just KnownInteger
+            ("GHC.Prim.Natural", "Natural") -> Just KnownNatural
             ("GHC.Types", "Int") -> Just KnownInt
             ("GHC.Types", "Word") -> Just KnownWord
             _ -> Nothing
     _ -> Nothing
 
--- | The value of @fromInteger n@ at Integer, Int, or Word, without the
--- call. The instances of these types give @fromInteger n == n@ for each
+-- | The value of @fromInteger n@ at Integer, Natural, Int, or Word, without
+-- the call. The instances of these types give @fromInteger n == n@ for each
 -- value in the range of the type. A value out of the range keeps the call,
--- because the instance wraps it. Each other type keeps the call.
+-- because the instance wraps it. A Natural above the range of a word also
+-- keeps the call. Each other type keeps the call.
 knownIntegerLiteral :: TcAnnotation -> Resolved -> Integer -> ValueM (Maybe Expr)
 knownIntegerLiteral annotation resolution value = do
   primPackage <- gets (cePrimPackage . vsConvertEnv)
   kinds <- valueKinds
-  let boxed constructorName hashName representation = do
-        constructor <- primitiveName "GHC.Types" constructorName SortDataConstructor
+  let boxed constructorModule constructorName hashName representation = do
+        constructor <- primitiveName constructorModule constructorName SortDataConstructor
         hashType <- TyCon <$> primitiveName "GHC.Prim" hashName SortTypeConstructor
         representation' <- convertRuntimeRep representation
         pure (Just (ExApp (ExVar constructor) (ExLit (LitInt representation' value) hashType)))
@@ -126,10 +128,13 @@ knownIntegerLiteral annotation resolution value = do
       Just KnownInteger -> Just <$> desugarIntegerLiteral value
       Just KnownInt
         | value >= -(2 ^ (63 :: Int)) && value < 2 ^ (63 :: Int) ->
-            boxed "I#" "Int#" (intRep kinds)
+            boxed "GHC.Types" "I#" "Int#" (intRep kinds)
       Just KnownWord
         | value >= 0 && value < 2 ^ (64 :: Int) ->
-            boxed "W#" "Word#" (wordRep kinds)
+            boxed "GHC.Types" "W#" "Word#" (wordRep kinds)
+      Just KnownNatural
+        | value >= 0 && value < 2 ^ (64 :: Int) ->
+            boxed "GHC.Prim.Natural" "NS" "Word#" (wordRep kinds)
       _ -> pure Nothing
 
 -- | The checked overloaded integer literal that a negation applies to.

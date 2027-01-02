@@ -7,12 +7,12 @@ import Aihc.Fc.Imports (exprReferences, typeReferences)
 import Aihc.Fc.Name
 import Aihc.Fc.Size (isLiftedType)
 import Aihc.Fc.Syntax
-import Aihc.Fc.Traverse (traverseSubexpressions)
+import Aihc.Fc.Traverse (keepUnchanged, traverseSubexpressions)
 import Aihc.Fc.TypeOf (TypeEnv (..), lookupHeaderType, substType, typeEnvFromProgram, viewForAll, viewFun)
 import Aihc.Fc.Views (collectSpine, isConstructorName)
 import Aihc.Resolve (PackageId)
 import Control.Monad (foldM, guard)
-import Control.Monad.Trans.State.Strict (State, get, modify', put, runState)
+import Control.Monad.Trans.State.Strict (State, get, gets, modify', put, runState)
 import Data.Char (isAlphaNum, isAscii, ord)
 import Data.Either (rights)
 import Data.Functor.Compose (Compose (..))
@@ -49,7 +49,7 @@ liftConstants primPackage home program =
       -- their syntax: a strict field of a constant can hold one.
       env = types {teEvaluated = staticTopLevelValues types program}
       initial = LiftState home 0 (Map.keysSet (teHeaders env)) (earlierConstants env program) [] 0
-      (decls, final) = runState (mapM (liftDecl env) (programDecls program)) initial
+      (decls, final) = runState (mapM (keepUnchanged (gets liftSites) (liftDecl env)) (programDecls program)) initial
    in ( program {programDecls = decls <> reverse (liftDecls final)},
         length (liftDecls final),
         liftSites final

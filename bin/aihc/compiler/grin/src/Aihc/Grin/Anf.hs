@@ -46,10 +46,12 @@
 -- otherwise capture.
 module Aihc.Grin.Anf
   ( normalizeGrinProgram,
+    normalizeGrinFunction,
     normalizeGrinExpr,
   )
 where
 
+import Aihc.Grin.Parallel (mapFunctions)
 import Aihc.Grin.Syntax
 import Data.List (foldl')
 import Data.Map.Strict (Map)
@@ -61,13 +63,12 @@ type Substitution = Map GrinVar GrinValue
 
 -- | Normalize every function body in a GRIN program.
 normalizeGrinProgram :: GrinProgram -> GrinProgram
-normalizeGrinProgram program =
-  program
-    { grinFunctions = map normalizeFunction (grinFunctions program)
-    }
-  where
-    normalizeFunction function =
-      function {grinFunctionBody = normalizeGrinExpr (grinFunctionBody function)}
+normalizeGrinProgram = mapFunctions normalizeGrinFunction
+
+-- | Normalize the body of a function.
+normalizeGrinFunction :: GrinFunction -> GrinFunction
+normalizeGrinFunction function =
+  function {grinFunctionBody = normalizeGrinExpr (grinFunctionBody function)}
 
 -- | Flatten the bind spine of an expression and drop its copy binds.
 --

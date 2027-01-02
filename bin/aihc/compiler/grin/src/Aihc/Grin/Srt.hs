@@ -21,14 +21,14 @@ module Aihc.Grin.Srt
     StaticReferences (..),
     lookupStaticReferenceTable,
     staticReferenceOwner,
-    programStaticObjects,
     programStaticReferences,
   )
 where
 
 import Aihc.Grin.Analysis (freeExprVars)
+import Aihc.Grin.Parallel (overFunctions)
 import Aihc.Grin.Syntax
-import Data.List (sort)
+import Control.DeepSeq (NFData (..))
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.MonoidMap qualified as MonoidMap
@@ -66,7 +66,10 @@ data StaticReferenceTable = StaticReferenceTable
 data StaticReferences = StaticReferences
   { staticReferenceTables :: !(Map FunctionName StaticReferenceTable),
     staticReferenceShared :: !(Map FunctionName FunctionName),
-    staticReferenceTracedObjects :: !(Set Text)
+    staticReferenceTracedObjects :: !(Set Text),
+    -- | Every object that the backends emit into the data section. See
+    -- 'programStaticObjects'.
+    staticReferenceObjects :: ![StaticObject]
   }
   deriving (Eq, Show, Read)
 
@@ -86,9 +89,10 @@ lookupStaticReferenceTable references name =
 
 -- | Every object the backends emit into the data section: the program's
 -- declared globals followed by the nullary constructors that only appear as
--- references.
-programStaticObjects :: GrinProgram -> [StaticObject]
-programStaticObjects program =
+-- references. The first argument has the names of the explicit global
+-- references of the program.
+programStaticObjects :: Set Text -> GrinProgram -> [StaticObject]
+programStaticObjects referencedNames program =
   [ StaticObject name node (staticNodeIsTraced node) vis
   | (name, node, vis) <- declaredGlobals <> implicitConstructors
   ]
@@ -114,7 +118,6 @@ programStaticObjects program =
         not (name `Set.member` declaredNames),
         vis == GrinPub || name `Set.member` referencedNames
       ]
-    referencedNames = Set.fromList (grinProgramGlobalReferences program)
 
 -- | Whether the collector has to mark one static object.
 --
@@ -149,7 +152,8 @@ programStaticReferences program =
   StaticReferences
     { staticReferenceTables = tables,
       staticReferenceShared = shared,
-      staticReferenceTracedObjects = tracedNames
+      staticReferenceTracedObjects = tracedNames,
+      staticReferenceObjects = localObjects
     }
   where
     (tables, shared) =
@@ -173,41 +177,42 @@ programStaticReferences program =
         [ (grinExternName extern, StaticReferenceTable [grinExternGlobal extern] [])
         | extern <- grinExternFunctions program
         ]
-    localObjects = programStaticObjects program
+    functions = grinFunctions program
+    -- The names in the code of each function, found once.
+    names = Map.fromList (zip (map grinFunctionName functions) (overFunctions codeNames functions))
+    localObjects = programStaticObjects (Set.fromList (concatMap namedGlobals (Map.elems names) <> concatMap (grinNodeGlobalReferences . grinGlobalNode) (grinGlobals program))) program
     tracedNames =
       Set.fromList [staticObjectName object | object <- localObjects, staticObjectTraced object]
     untracedNames =
       Set.fromList [staticObjectName object | object <- localObjects, not (staticObjectTraced object)]
-    definedNames = Set.fromList (map grinFunctionName (grinFunctions program))
+    definedNames = Set.fromList (map grinFunctionName functions)
     directObjects =
       MonoidMap.fromList
-        ( [ (grinFunctionName function, objects)
-          | function <- grinFunctions program,
-            let objects = sort (Set.toList (Set.fromList (functionDirectObjects untracedNames function <> externObjects function)))
-          ]
+        ( [(name, directObjectsOf named) | (name, named) <- Map.toAscList names]
             -- An object of this unit can have an extern function as its
             -- entry, for example a frame that continues in the function.
             -- The info table of such an object needs a table of this unit,
             -- and that table names the public value of the function.
             <> [(grinExternName extern, [grinExternGlobal extern]) | extern <- grinExternFunctions program]
         )
+    -- A name is dropped only when this program defines the object and knows
+    -- that it needs no marking. See 'codeNames'.
+    directObjectsOf named =
+      case externObjects named of
+        [] -> mentioned
+        externs -> Set.toAscList (Set.fromList (externs <> mentioned))
+      where
+        mentioned = filter (`Set.notMember` untracedNames) (namedObjects named)
     -- The table of an extern function is in its own unit. The public value
     -- of the function is a static object that names that table, so a call
     -- names the object instead.
     externGlobals = Map.fromList [(grinExternName extern, grinExternGlobal extern) | extern <- grinExternFunctions program]
-    -- The code references of each body, found once. The extern objects and
-    -- the direct calls of a function both read them.
-    references = MonoidMap.fromList [(grinFunctionName function, bodyReferences (grinFunctionBody function)) | function <- grinFunctions program]
-    functionReferences function = MonoidMap.get (grinFunctionName function) references
-    externObjects function =
-      [ global
-      | name <- Set.toList (functionReferences function),
-        Just global <- [Map.lookup name externGlobals]
-      ]
+    externObjects named
+      | Map.null externGlobals = []
+      | otherwise = [global | name <- Set.toList (namedFunctions named), Just global <- [Map.lookup name externGlobals]]
     directCalls =
-      MonoidMap.mapWithKey
-        (\name -> Set.delete name . Set.intersection definedNames)
-        references
+      MonoidMap.fromMap
+        (Map.mapWithKey (\name named -> Set.delete name (Set.filter (`Set.member` definedNames) (namedFunctions named))) names)
     -- The known callers of each function, from the direct calls.
     callers =
       MonoidMap.fromListWith
@@ -275,6 +280,19 @@ shareTables = go Map.empty
               )
         }
 
+-- | The names in the code of one function.
+data CodeNames = CodeNames
+  { -- | The static objects that the code mentions, in ascending order.
+    namedObjects :: ![Text],
+    -- | The explicit global references, in ascending order.
+    namedGlobals :: ![Text],
+    -- | The functions that 'bodyReferences' gives.
+    namedFunctions :: !(Set FunctionName)
+  }
+
+instance NFData CodeNames where
+  rnf (CodeNames objects globals functions) = rnf objects `seq` rnf globals `seq` rnf functions
+
 -- | A function mentions a static object either through an explicit global
 -- reference or through a free variable, which the backends materialize as a
 -- global address. Both forms name a symbol the function's own code already
@@ -286,15 +304,19 @@ shareTables = go Map.empty
 -- imported CAF alive. A name is therefore dropped only when this program
 -- defines the object and knows it needs no marking; anything else is named,
 -- and the collector decides at run time whether the address is one it tracks.
-functionDirectObjects :: Set Text -> GrinFunction -> [Text]
-functionDirectObjects untracedNames function =
-  sort (Set.toList (Set.difference mentioned untracedNames))
+codeNames :: GrinFunction -> CodeNames
+codeNames function =
+  CodeNames
+    { namedObjects = Set.toAscList (Set.union freeNames globals),
+      namedGlobals = Set.toAscList globals,
+      namedFunctions = bodyReferences body
+    }
   where
     body = grinFunctionBody function
     freeNames =
       Set.map grinVarName $
         Set.difference (freeExprVars body) (Set.fromList (grinFunctionParameters function))
-    mentioned = Set.union freeNames (Set.fromList (grinExprGlobalReferences body))
+    globals = Set.fromList (grinExprGlobalReferences body)
 
 -- | Code references include calls and the entry functions of future objects.
 -- Existing objects carry their own tables. Future objects need an edge from

@@ -6,6 +6,9 @@
 -- strictly, so no unevaluated tidy keeps the program of an earlier pass.
 module Aihc.Fc.Tidy
   ( tidyProgram,
+    tidyProgramImports,
+    tidyDeclaration,
+    tidyRewritten,
     tidyProgramWithTidiedImports,
     tidyTypeEnv,
   )
@@ -109,6 +112,32 @@ tidyProgram program =
   let !imports = tidyImports (programImports program)
       !decls = tidyDecls (programDecls program)
    in program {programImports = imports, programDecls = decls}
+
+-- | 'tidyProgram' for a program whose declarations are tidy.
+tidyProgramImports :: Program -> Program
+tidyProgramImports program =
+  let !imports = tidyImports (programImports program)
+   in program {programImports = imports}
+
+-- | The tidy of one declaration. No declaration reads the local names of
+-- another one. Thus a pass that walks the declarations in parallel can
+-- also tidy them in parallel.
+tidyDeclaration :: Decl -> Decl
+tidyDeclaration = tidied tidyDecl
+
+-- | The tidy of a declaration that a pass made from the first one. When
+-- the two are equal, the result is the object of the first one.
+--
+-- A walk builds its result again, also when it changes nothing. Most
+-- passes change only a small part of the declarations of a whole program.
+-- The equal copies then go away as soon as the walk ends, and the heap
+-- does not get one more copy of the program for each pass.
+tidyRewritten :: Decl -> Decl -> Decl
+tidyRewritten old new
+  | new' == old = old
+  | otherwise = new'
+  where
+    new' = tidyDeclaration new
 
 tidyProgramWithTidiedImports :: Program -> Program
 tidyProgramWithTidiedImports program =

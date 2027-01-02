@@ -241,11 +241,14 @@ directThunkEntries enumerated updating parameters shapes called program =
     [ (name, length stored)
     | (name, [ThunkRuntimeInfo _ fields]) <- Map.toList shapes,
       Set.notMember name called,
+      -- The body of an extern function is in another unit.
+      Set.member name own,
       enumerated || Set.notMember name reserved,
       let stored = thunkEntryFields updating parameters name fields,
       Map.lookup name parameters == Just (stored <> [Ptr | Set.member name updating] <> [Ptr])
     ]
   where
+    own = Set.fromList (map grinFunctionName (grinFunctions program))
     reserved = Set.fromList [grinFunctionName function | function <- grinFunctions program, reservation (grinFunctionBody function)]
     reservation expression = case expression of
       GrinEnsureHeap {} -> True

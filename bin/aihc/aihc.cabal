@@ -525,6 +525,7 @@ library
     Aihc.Fc.Desugar.Value.Pattern
     Aihc.Fc.Desugar.Value.Reference
     Aihc.Grin.Analysis
+    Aihc.Grin.Parallel
     Aihc.Lir.Convert
     Aihc.Lir.Division
     Aihc.Lir.Flat
@@ -535,6 +536,15 @@ library
     Aihc.Native.Emit
     Aihc.Native.HostLevel
     Aihc.Native.Lir
+    Aihc.Native.Lir.Backend
+    Aihc.Native.Lir.Data
+    Aihc.Native.Lir.Frame
+    Aihc.Native.Lir.Fuse
+    Aihc.Native.Lir.Instruction
+    Aihc.Native.Lir.Operand
+    Aihc.Native.Lir.Prepare
+    Aihc.Native.Lir.Stub
+    Aihc.Native.Lir.Trap
     Aihc.Native.MachO
     Aihc.Native.Move
     Aihc.Native.Object
