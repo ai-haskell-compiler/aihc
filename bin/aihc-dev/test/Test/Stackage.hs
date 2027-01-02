@@ -104,6 +104,15 @@ stackageTests =
             (kept, gone) = withoutPackages (Set.fromList [mkPackageName "plugin-user", mkPackageName "unknown"]) planned
         assertEqual "the packages that stay" ["low", "other"] (map (unPackageName . plannedPackageName) kept)
         assertEqual "the packages that leave" ["middle", "plugin-user", "top"] (map unPackageName (Set.toAscList gone)),
+      -- Defects: a package that needs the library ghc stays in the corpus, or
+      -- a failure of the network removes packages from the corpus.
+      testCase "finds the packages that need a package outside the snapshot" $ do
+        let package name absent = PlannedPackage (mkPackageName name) (mkFlagAssignment []) Set.empty [] (map mkPackageName absent)
+            inSnapshot = Set.fromList (map mkPackageName ["plugin", "no-cabal-file", "other"])
+        assertEqual
+          "the packages that leave"
+          ["plugin"]
+          (map unPackageName (Set.toAscList (needsAbsentPackage inSnapshot [package "plugin" ["ghc"], package "other" ["no-cabal-file"]]))),
       -- Defects: a package stays in the corpus without the modules that its
       -- Setup.hs makes, and then the modules above it fail. Or a package
       -- that compiles without its Setup.hs leaves the corpus.
