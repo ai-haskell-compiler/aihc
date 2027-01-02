@@ -62,6 +62,11 @@ library
     Aihc.Resolve.Scope.Member
     Aihc.Resolve.Scope.ModuleExports
     Aihc.Resolve.Scope.Names
+    Aihc.Resolve.Scope.ExportList
+    Aihc.Resolve.Scope.ModuleScopes
+    Aihc.Resolve.Scope.OwnItem
+    Aihc.Resolve.Scope.Reexport
+    Aihc.Resolve.Scope.SeparateMember
     Aihc.Resolve.Span
     Aihc.Resolve.SyntaxName
     Aihc.Resolve.Warning
