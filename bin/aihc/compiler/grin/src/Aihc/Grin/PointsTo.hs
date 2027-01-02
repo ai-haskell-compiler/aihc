@@ -368,6 +368,8 @@ data PrimitiveEffect
     WeakTake
   | -- | The runtime evaluates the action, applies it, and drops the result.
     RunThread
+  | -- | The runtime evaluates the value, and drops the result.
+    EvaluateValue
   | -- | The runtime evaluates the action, applies it, and gives the result.
     RunAction
   | -- | The runtime keeps the action, and applies it any number of times.
@@ -414,6 +416,7 @@ primitiveEffects =
             ("aihcWeakSetForeignFinalizers#", WeakWrite),
             ("aihcWeakTake#", WeakTake),
             ("fork#", RunThread),
+            ("aihcSpark#", EvaluateValue),
             ("aihcSetSignalDispatch#", KeepAction),
             ("aihcWeakSetDispatch#", KeepAction),
             ("raise#", RaiseLast),
@@ -1948,6 +1951,10 @@ generateExpr solver varsRef results expression =
         (Just RunThread, [Just action]) -> do
           dropped <- newNode solver
           runAction action (ResultMerged dropped)
+          unknownResults solver results
+        (Just EvaluateValue, [Just evaluated]) -> do
+          dropped <- newNode solver
+          addTrigger solver evaluated (TriggerEval dropped)
           unknownResults solver results
         (Just RunAction, [Just action]) -> runAction action results
         (Just KeepAction, [Just action]) -> do

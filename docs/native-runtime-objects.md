@@ -571,7 +571,7 @@ runtime statistics of a program. When the program exits normally, the runtime
 writes one JSON object to that file:
 
 ```json
-{"schema": 8, "peak_heap_bytes": 0, "allocated_bytes": 0, "gc_count": 0, "gc_time_ns": 0, "gc_max_pause_ns": 0, "live_bytes": 0, "gc_minor_count": 0, "gc_gen1_count": 0, "gc_full_count": 0, "escape_count": 0, "push_count": 0, "gc_nursery_count": 0, "gc_barrier_count": 0, "gc_large_count": 0, "gc_escape_count": 0, "gc_push_count": 0, "gc_heap_limit_count": 0, "gc_request_count": 0, "gc_gen2_limit_count": 0, "gc_soft_limit_count": 0, "gc_copied_gen1_bytes": 0, "gc_copied_gen2_bytes": 0, "gc_minor_time_ns": 0, "gc_gen1_time_ns": 0, "gc_full_time_ns": 0, "gc_mark_time_ns": 0, "gc_sweep_time_ns": 0, "gc_marked_bytes": 0, "gc_swept_free_bytes": 0, "stm_commit_count": 0, "stm_wait_count": 0, "stm_wake_count": 0, "max_live_bytes": 0, "resident_max_bytes": 0, "mapped_bytes": 0, "mapped_max_bytes": 0, "free_max_bytes": 0, "nursery_max_bytes": 0, "gen1_max_bytes": 0, "gen2_max_bytes": 0, "large_max_bytes": 0, "pinned_max_bytes": 0, "stack_max_bytes": 0, "compact_max_bytes": 0, "pinned_c_bytes": 0, "pinned_c_max_bytes": 0, "gen2_peak_segment_bytes": 0, "gen2_peak_slot_bytes": 0, "collector": {}}
+{"schema": 8, "peak_heap_bytes": 0, "allocated_bytes": 0, "gc_count": 0, "gc_time_ns": 0, "gc_max_pause_ns": 0, "live_bytes": 0, "gc_minor_count": 0, "gc_gen1_count": 0, "gc_full_count": 0, "escape_count": 0, "push_count": 0, "gc_nursery_count": 0, "gc_barrier_count": 0, "gc_large_count": 0, "gc_escape_count": 0, "gc_push_count": 0, "gc_heap_limit_count": 0, "gc_request_count": 0, "gc_gen2_limit_count": 0, "gc_soft_limit_count": 0, "gc_copied_gen1_bytes": 0, "gc_copied_gen2_bytes": 0, "gc_minor_time_ns": 0, "gc_gen1_time_ns": 0, "gc_full_time_ns": 0, "gc_mark_time_ns": 0, "gc_sweep_time_ns": 0, "gc_marked_bytes": 0, "gc_swept_free_bytes": 0, "stm_commit_count": 0, "stm_wait_count": 0, "stm_wake_count": 0, "spark_created_count": 0, "spark_dud_count": 0, "spark_overflowed_count": 0, "spark_converted_count": 0, "spark_collected_count": 0, "spark_fizzled_count": 0, "spark_shared_count": 0, "max_live_bytes": 0, "resident_max_bytes": 0, "mapped_bytes": 0, "mapped_max_bytes": 0, "free_max_bytes": 0, "nursery_max_bytes": 0, "gen1_max_bytes": 0, "gen2_max_bytes": 0, "large_max_bytes": 0, "pinned_max_bytes": 0, "stack_max_bytes": 0, "compact_max_bytes": 0, "pinned_c_bytes": 0, "pinned_c_max_bytes": 0, "gen2_peak_segment_bytes": 0, "gen2_peak_slot_bytes": 0, "collector": {}}
 ```
 
 A normal exit is a return from `main` or an `exitWith` call. A runtime failure
@@ -653,6 +653,16 @@ writes no file. An empty value counts as an unset variable.
   call, or a deadlock ended. A commit ends only the waits of transactions that read a
   variable that it wrote, so this count is less than `stm_wait_count` times
   the commits.
+- The seven `spark_*_count` fields count the sparks, with the words of GHC.
+  `spark_created_count` counts the sparks that went into a pool.
+  `spark_dud_count` counts the calls of `spark#` with a value, and
+  `spark_overflowed_count` counts the calls with a full pool. These calls
+  make no spark. `spark_converted_count` counts the sparks that a spark thread
+  evaluated. `spark_fizzled_count` counts the sparks that another thread
+  evaluated first, and `spark_collected_count` counts the sparks that no other
+  object named. `spark_shared_count` counts the sparks that a capability gave
+  to the other capabilities. With one capability, each field is zero. See
+  "Sparks" in [multi-threaded-rts-design.md](multi-threaded-rts-design.md).
 - The runtime counts the copy and time values for each capability, and it
   adds them when the program stops.
 - `max_live_bytes` is the largest `live_bytes` after a collection. GHC.Stats
