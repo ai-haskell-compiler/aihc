@@ -1399,35 +1399,22 @@ lambdaTypeParameters sp binders expression =
       (inner', names) <- lambdaTypeParameters sp binders inner
       pure (wrap inner', names)
     needsTypeParameters patterns =
-      any (tvVisible . fst) binders || any (isJust . abstractionOf) patterns
+      any (tvVisible . fst) binders || any (isJust . typeAbstractionOf) patterns
     consume [] patterns = pure (patterns, [])
     consume _ [] = pure ([], [])
     consume ((binder, skolem) : rest) patterns@(pattern' : later)
       | tvVisible binder =
-          case parameterName pattern' of
+          case typeParameterName pattern' of
             Just name -> named name skolem <$> consume rest later
             Nothing -> do
               emitError sp (OtherError "unsupported: the parameter of a lambda for a required type argument can only be a variable or a wildcard")
               consume rest later
-      | Just abstraction <- abstractionOf pattern' = do
+      | Just abstraction <- typeAbstractionOf pattern' = do
           when (isJust (tyVarBinderKind abstraction)) $
             emitError sp (OtherError "unsupported: a type abstraction of a lambda has a kind signature")
           named (tyVarBinderName abstraction) skolem <$> consume rest later
       | otherwise = consume rest patterns
     named name skolem (patterns, names) = (patterns, [(name, skolem) | name /= "_"] <> names)
-    abstractionOf pattern' =
-      case pattern' of
-        PSourceSpan _ inner -> abstractionOf inner
-        PTypeBinder binder -> Just binder
-        _ -> Nothing
-    -- The name of a variable pattern or a wildcard.
-    parameterName pattern' =
-      case pattern' of
-        PSourceSpan _ inner -> parameterName inner
-        PParen inner -> parameterName inner
-        PWildcard -> Just "_"
-        PVar name -> Just (unqualifiedNameText name)
-        _ -> Nothing
 
 -- | The context of a polytype, below its quantifiers.
 sigmaTypeContext :: TcType -> [Pred]
