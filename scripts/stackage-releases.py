@@ -120,9 +120,9 @@ def make_core(release, prepare, corpus):
     directory = root / corpus.name
     stamp = WORK / release / "core.stamp"
     # The corpus gives the hidden names that the core libraries must export.
-    wanted = hashlib.sha256((corpus / "corpus.tsv").read_bytes()).hexdigest()
+    digest = hashlib.sha256((corpus / "corpus.tsv").read_bytes()).hexdigest()
     # A release does not change, but the checkout can change.
-    if release != CHECKOUT and (directory / "corpus.tsv").exists() and stamp.exists() and stamp.read_text() == wanted:
+    if release != CHECKOUT and (directory / "corpus.tsv").exists() and stamp.exists() and stamp.read_text() == digest:
         return directory
     stamp.unlink(missing_ok=True)
     print(f"Prepare the core libraries of {release}", flush=True)
@@ -144,7 +144,7 @@ def make_core(release, prepare, corpus):
     (directory / "snapshot.yaml").write_text("".join(kept), encoding="utf-8")
     source = source_of(release)
     run(prepare, "stackage", "prepare", "--no-flatten", "--hidden-names", corpus, "--target", "linux-amd64", "--snapshot", corpus.name, "--state", root, cwd=source, env={"AIHC_CORE_LIBS_ROOT": str(source)}, log=WORK / release / "core.log")
-    stamp.write_text(wanted)
+    stamp.write_text(digest)
     return directory
 
 
