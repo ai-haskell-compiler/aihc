@@ -129,6 +129,8 @@ library
     Aihc.Tc.Solve
     Aihc.Tc.Solve.Canonicalize
     Aihc.Tc.Solve.Coercible
+    Aihc.Tc.Solve.Coercible.Representation
+    Aihc.Tc.Solve.Coercible.Shape
     Aihc.Tc.Solve.Congruence
     Aihc.Tc.Solve.Congruence.Given
     Aihc.Tc.Solve.Congruence.Graph
