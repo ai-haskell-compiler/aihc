@@ -7,13 +7,19 @@ module Aihc.Tc.Instantiate
   ( Instantiation (..),
     instantiate,
     instantiateWithArgs,
+    instantiateResolvedMethod,
   )
 where
 
+import Aihc.Resolve (Resolved (..))
+import Aihc.Tc.Constraint
 import Aihc.Tc.Monad
+import Aihc.Tc.Syntax (SourceSpan)
 import Aihc.Tc.Types
 import Control.Monad (foldM)
 import Data.Map.Strict qualified as Map
+import Data.Text (Text)
+import Data.Text qualified as T
 
 data Instantiation = Instantiation
   { instType :: !TcType,
@@ -60,3 +66,18 @@ instantiateWithArgs scheme@(Scheme inferred specified preds body) = do
       meta <- freshMetaTvOfKind (applySubst subst (tvKind tv))
       let !extended = Map.insert (tvUnique tv) meta subst
       pure (extended, meta : arguments)
+
+-- | Instantiate the resolved method of a syntax form or of a pattern, such
+-- as @enumFrom@ or @==@. The result has the type, the type arguments, and
+-- the wanted constraints.
+instantiateResolvedMethod :: Maybe SourceSpan -> Text -> Resolved -> TcM (TcType, [TcType], [Ct])
+instantiateResolvedMethod sp methodName resolution = do
+  mBinder <- lookupResolvedTerm methodName (resolutionTarget resolution)
+  case mBinder of
+    Just (TcIdBinder scheme _) -> do
+      inst <- instantiateWithArgs scheme
+      cts <- mapM (newWanted (OccurrenceOf methodName) sp) (instPreds inst)
+      pure (instType inst, instTypeArgs inst, cts)
+    Just (TcMonoIdBinder ty) -> pure (ty, [], [])
+    Nothing ->
+      abortTc ("resolved " <> T.unpack methodName <> " is missing from the type environment: " <> show (resolutionTarget resolution))

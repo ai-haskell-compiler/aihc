@@ -33,7 +33,7 @@ import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Evidence (EvVar)
 import Aihc.Tc.Generate.Expr.Subsume (atSpan, instantiateSigmaType)
 import Aihc.Tc.Generate.Record (lookupRecordHead, orderRecordFields)
-import Aihc.Tc.Instantiate (Instantiation (..), instantiateWithArgs)
+import Aihc.Tc.Instantiate (Instantiation (..), instantiateResolvedMethod, instantiateWithArgs)
 import Aihc.Tc.Kind (tcTypeKind)
 import Aihc.Tc.Monad
 import Aihc.Tc.Syntax
@@ -181,7 +181,7 @@ occurrenceAnnotation ty typeArgs inferredCount evidenceVars
 inferOverloadedLiteral :: Maybe SourceSpan -> Text -> [Resolved] -> Resolved -> Expr -> TcM (Expr, TcType, WantedConstraints)
 inferOverloadedLiteral ambient methodName literalResolutions resolution literalExpr = do
   let sp = resolutionSpan resolution <|> ambient
-  (methodTy, typeArgs, methodCts) <- inferResolvedSyntaxMethod sp methodName resolution
+  (methodTy, typeArgs, methodCts) <- instantiateResolvedMethod sp methodName resolution
   resultTy <- freshMetaTv
   ev <- freshEvVar
   literalArgTy <-
@@ -396,7 +396,7 @@ instantiateAtLabel sp methodName resolution labelText = do
 -- method name and the constraints.
 checkSyntaxMethod :: Maybe SourceSpan -> Text -> Resolved -> TcType -> TcM (Name -> Name, [Ct])
 checkSyntaxMethod sp methodName resolution expectedTy =
-  inferResolvedSyntaxMethod sp methodName resolution >>= useSyntaxMethodAt sp methodName expectedTy
+  instantiateResolvedMethod sp methodName resolution >>= useSyntaxMethodAt sp methodName expectedTy
 
 -- | Use an instantiated syntax method at the type that the syntax gives.
 --
@@ -409,19 +409,6 @@ useSyntaxMethodAt sp methodName expectedTy (methodTy, typeArgs, methodCts) = do
   equality <- newWanted (OccurrenceOf methodName) sp (EqPred methodTy expectedTy)
   let pending = pendingAnnotation methodTy typeArgs (map ctEvVar methodCts) []
   pure (addNameTc (fromTcAnnotation pending) . addNameCast expectedTy (ctEvVar equality), methodCts <> [equality])
-
--- | Instantiate a resolved syntax method such as enumFrom or ifThenElse.
-inferResolvedSyntaxMethod :: Maybe SourceSpan -> Text -> Resolved -> TcM (TcType, [TcType], [Ct])
-inferResolvedSyntaxMethod sp methodName resolution = do
-  mBinder <- lookupResolvedTerm methodName (resolutionTarget resolution)
-  case mBinder of
-    Just (TcIdBinder scheme _) -> do
-      inst <- instantiateWithArgs scheme
-      cts <- mapM (newWanted (OccurrenceOf methodName) sp) (instPreds inst)
-      pure (instType inst, instTypeArgs inst, cts)
-    Just (TcMonoIdBinder ty) -> pure (ty, [], [])
-    Nothing ->
-      abortTc ("resolved " <> T.unpack methodName <> " is missing from the type environment: " <> show (resolutionTarget resolution))
 
 -- | The identity and an instantiation of one wired list constructor.
 instantiateListConstructor :: Maybe SourceSpan -> (TcWiring -> TyCon) -> TcM (TyCon, Instantiation)
