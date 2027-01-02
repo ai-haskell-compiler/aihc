@@ -32,7 +32,7 @@ compile again the packages that failed with aihc, give the option
 ## Summary
 
 - Packages that compile with GHC: 515
-- Packages that compile with aihc: 492
+- Packages that compile with aihc: 493
 - Packages that do not compile with GHC: 411
 - Packages whose test suites pass with aihc: 256
 - Packages whose test suites fail with aihc: 9
@@ -134,7 +134,7 @@ compile again the packages that failed with aihc, give the option
 | chronos | 1.1.7.0 | pass | - |  |
 | citeproc | 0.14.2 | pass | pass |  |
 | classy-prelude | 1.5.0.3 | pass | pass |  |
-| clay | 0.16.1 | fail | - | timed out after 1800 seconds |
+| clay | 0.16.1 | pass | - |  |
 | clientsession | 0.9.3.0 | pass | pass |  |
 | clock | 0.8.4 | pass | ghc fail |  |
 | cmark | 0.6.1 | pass | pass |  |
