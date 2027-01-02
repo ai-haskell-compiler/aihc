@@ -25,7 +25,7 @@ import Aihc.Fc.Remark (InlineReason (..))
 import Aihc.Fc.Rules (RuleMatch (..), matchRule)
 import Aihc.Fc.Simplify.View (isConstructorValue, isTrivial, peelCasts, rebuildSpine)
 import Aihc.Fc.Simplify.Env (Candidate (..), CandidateSites (..), Guidance (..), OfferLookup (..), ParameterGuidance (..), Simpl (..), SimplFixed (..), SimplM, SimplState (..), candidateAt, freshenExpr, freshenLets, knownTop, scrutinises, underLambdas)
-import Aihc.Fc.Simplify.Arity (movableArity, valueArity)
+import Aihc.Fc.Simplify.Arity (arityInScope, movableArity, valueArity)
 import Aihc.Fc.Simplify.Known (Reduction (..), argumentKnown, interestingArgument, knownArgument, namedByRule, tailConstructors)
 import Aihc.Fc.Size (inlineSize, inlineSizeWith, inlineTailLeavesWith, isLiftedBinder)
 import Aihc.Fc.Subst (substExpr, substTypeExpr)
@@ -268,14 +268,14 @@ keepsLoop env name candidate args reduction =
     && not (candidateRequested candidate && not (namedByRule env name))
 
 -- | Whether a call gives a function to a parameter that the callee
--- calls.
+-- calls. The function can be a local one.
 givesCalledFunction :: Simpl -> Candidate -> [Arg] -> Bool
 givesCalledFunction env candidate args =
   or
     [ True
     | (binder, argument) <- valueArguments (candidateBody candidate) args,
       -- A let around a function floats out of it, see 'floatValueLets'.
-      valueArity (`Map.lookup` spArity (spFixed env)) (underLets argument) > 0,
+      valueArity (arityInScope env) (underLets argument) > 0,
       any (>= 1) (parameterCallArities (parameterGuidance candidate binder))
     ]
 

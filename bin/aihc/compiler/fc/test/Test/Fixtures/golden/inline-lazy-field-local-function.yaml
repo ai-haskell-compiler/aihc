@@ -1,0 +1,77 @@
+---
+extensions: []
+modules:
+- |
+  module Test (run, twice) where
+
+  data Nat = Z | S Nat
+  data Pair = Pair Nat Nat
+
+  twice :: (Nat -> Nat) -> Nat -> Nat
+  twice f x = f (f x)
+  {-# INLINE twice #-}
+
+  -- The lazy field calls twice with a variable that names a local function.
+  -- The copy calls the function directly.
+  run :: Nat -> Nat -> Pair
+  run x y =
+    let step n = case y of
+          Z -> S (S n)
+          S m -> case n of
+            Z -> m
+            S k -> S (S k)
+     in Pair (twice step x) (step y)
+passes:
+- inline:
+    policy: grow
+    site-limit: 1
+    value-growth: 0
+    value-slack: 0
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  type 1.tNat :: sType {
+    1.cZ :: tNat;
+    1.cS :: tNat → tNat
+  }
+
+  type 1.tPair :: sType {
+    pub 1.cPair :: tNat → tNat → tPair
+  }
+
+  pub val 1.vtwice inline :: (tNat → tNat) → tNat → tNat
+    = λ(x : tNat → tNat) (y : tNat).
+      x (x y)
+
+  pub val 1.vrun :: tNat → tNat → tPair
+    = λ(x : tNat) (y : tNat).
+      let step : tNat → tNat =
+        λ(x{1} : tNat).
+          case y of {
+            cZ →
+              cS (cS x{1});
+            cS (m : tNat) →
+              case x{1} of {
+                cZ →
+                  m;
+                cS (k : tNat) →
+                  cS (cS k)
+              }
+          };
+      cPair (step (step x)) (step y)
+status: pass
+reason: The name of a local function is an interesting argument, as the name of a top-level function is. Before, a call in a lazy field did not take a copy of its callee when a local function was its only known argument.

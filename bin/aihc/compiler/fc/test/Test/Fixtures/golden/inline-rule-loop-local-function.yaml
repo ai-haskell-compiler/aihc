@@ -1,0 +1,147 @@
+---
+extensions: []
+modules:
+- |
+  module Test (run, skip, Nat (..), Flag (..), List (..)) where
+
+  data Nat = Z | S Nat
+  data Flag = No | Yes
+  data List = Nil | Cons Nat List
+  data Pair = Pair List Flag
+
+  -- A rule names this function, so a call keeps its loop when the site
+  -- does not make the loop better.
+  skip :: (Nat -> Flag) -> List -> List
+  skip p list = go list
+    where
+      go Nil = Nil
+      go (Cons n rest) = case p n of
+        Yes -> go rest
+        No -> Cons n rest
+  {-# INLINE [1] skip #-}
+  {-# RULES "skip/Nil" forall p. skip p Nil = Nil #-}
+
+  -- The parameter that the loop calls gets a local function. The loop of
+  -- the copy calls the function directly.
+  run :: Nat -> Nat -> List -> Pair
+  run x y list =
+    let test n = case n of
+          Z -> case y of
+            Z -> No
+            S _ -> Yes
+          S m -> case m of
+            Z -> case y of
+              Z -> Yes
+              S _ -> No
+            S _ -> Yes
+     in case skip test list of rest -> Pair rest (test x)
+passes:
+- inline:
+    policy: grow
+    phase: 1
+    site-limit: 1
+    value-growth: 0
+    value-slack: 0
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.tNat :: sType {
+    pub 1.cZ :: tNat;
+    pub 1.cS :: tNat → tNat
+  }
+
+  pub type 1.tFlag :: sType {
+    pub 1.cNo :: tFlag;
+    pub 1.cYes :: tFlag
+  }
+
+  pub type 1.tList :: sType {
+    pub 1.cNil :: tList;
+    pub 1.cCons :: tNat → tList → tList
+  }
+
+  type 1.tPair :: sType {
+    pub 1.cPair :: tList → tFlag → tPair
+  }
+
+  pub val 1.vskip inline [1] :: (tNat → tFlag) → tList → tList
+    = λ(x : tNat → tFlag) (y : tList).
+      rec {
+        go : tList → tList =
+          λ(x{1} : tList).
+            case x{1} of {
+              cNil →
+                cNil;
+              cCons (n : tNat) (rest : tList) →
+                case x n of {
+                  cYes →
+                    go rest;
+                  cNo →
+                    cCons n rest
+                }
+            }
+      } in
+      go y
+
+  pub val 1.vrun :: tNat → tNat → tList → tPair
+    = λ(x : tNat) (y : tNat) (z : tList).
+      let test : tNat → tFlag =
+        λ(x{1} : tNat).
+          case x{1} of {
+            cZ →
+              case y of {
+                cZ →
+                  cNo;
+                cS (unused _pat : tNat) →
+                  cYes
+              };
+            cS (m : tNat) →
+              case m of {
+                cZ →
+                  case y of {
+                    cZ →
+                      cYes;
+                    cS (unused _pat : tNat) →
+                      cNo
+                  };
+                cS (unused _pat : tNat) →
+                  cYes
+              }
+          };
+      cPair (rec {
+        go : tList → tList =
+          λ(x{1} : tList).
+            case x{1} of {
+              cNil →
+                cNil;
+              cCons (n : tNat) (rest : tList) →
+                case test n of {
+                  cYes →
+                    go rest;
+                  cNo →
+                    cCons n rest
+                }
+            }
+      } in
+      go z) (test x)
+
+  rule "skip/Nil" λ(p : tNat → tFlag).
+    vskip p cNil
+   = cNil
+   :: tList
+status: pass
+reason: A call makes a loop better when it gives a local function to a parameter that the loop calls, as with a top-level function. Before, a function that a rewrite rule names kept the call, and its loop called an unknown function.

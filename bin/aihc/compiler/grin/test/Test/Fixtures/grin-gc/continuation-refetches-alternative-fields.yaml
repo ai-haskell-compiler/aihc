@@ -1,0 +1,41 @@
+program: |
+  constructor Leaf []
+  constructor Node%1 [BoxedRep Lifted, BoxedRep Lifted]
+
+  pick (tree :: BoxedRep Lifted) (value :: BoxedRep Lifted) -> BoxedRep Lifted =
+    case (tree :: BoxedRep Lifted) as node :: BoxedRep Lifted of
+      data Leaf ->
+        constant (value :: BoxedRep Lifted)
+      data Node%1 (left :: BoxedRep Lifted) (right :: BoxedRep Lifted) ->
+        (ready :: BoxedRep Lifted) <- eval @(BoxedRep Lifted) (value :: BoxedRep Lifted)
+        (inner :: BoxedRep Lifted) <- store (CNode (left :: BoxedRep Lifted) (ready :: BoxedRep Lifted))
+        store (CNode (inner :: BoxedRep Lifted) (right :: BoxedRep Lifted))
+expected: |
+  constructor Leaf []
+
+  constructor Node%1 [BoxedRep Lifted, BoxedRep Lifted]
+
+  pick (tree :: BoxedRep Lifted) (value :: BoxedRep Lifted) ($cps_return :: BoxedRep Lifted) -> BoxedRep Lifted =
+    case (tree :: BoxedRep Lifted) as node :: BoxedRep Lifted of
+      data Leaf ->
+        continue ($cps_return :: BoxedRep Lifted) (value :: BoxedRep Lifted)
+      data Node%1 (left :: BoxedRep Lifted) (right :: BoxedRep Lifted) ->
+        if-whnf (value :: BoxedRep Lifted)
+          call @(TupleRep []) pick_cont ($cps_return :: BoxedRep Lifted) (node :: BoxedRep Lifted) (value :: BoxedRep Lifted)
+        else
+          $cps_continuation :: BoxedRep Lifted <-
+            store-unchecked (Ppick_cont/1 ($cps_return :: BoxedRep Lifted) (node :: BoxedRep Lifted))
+          cps-eval @(BoxedRep Lifted) (value :: BoxedRep Lifted) ($cps_continuation :: BoxedRep Lifted)
+
+  pick_cont ($cps_return :: BoxedRep Lifted) (node :: BoxedRep Lifted) (ready :: BoxedRep Lifted) -> BoxedRep Lifted =
+    $cps_return$gc :: BoxedRep Lifted, node$gc :: BoxedRep Lifted, ready$gc :: BoxedRep Lifted <-
+      ensure-heap (6 :: WordRep) ($cps_return :: BoxedRep Lifted) (node :: BoxedRep Lifted) (ready :: BoxedRep Lifted)
+    left :: BoxedRep Lifted, right :: BoxedRep Lifted <-
+      fetch (CNode) (node$gc :: BoxedRep Lifted)
+    inner :: BoxedRep Lifted <-
+      store-unchecked (CNode (left :: BoxedRep Lifted) (ready$gc :: BoxedRep Lifted))
+    $cps_result :: BoxedRep Lifted <-
+      store-unchecked (CNode (inner :: BoxedRep Lifted) (right :: BoxedRep Lifted))
+    continue ($cps_return$gc :: BoxedRep Lifted) ($cps_result :: BoxedRep Lifted)
+status: pass
+reason: The continuation of the evaluation needs both fields of the node that the alternative matches. It captures the node and fetches the fields again, as it does for the fields of a fetch.
