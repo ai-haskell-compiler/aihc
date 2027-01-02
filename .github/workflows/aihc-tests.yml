@@ -207,9 +207,9 @@ jobs:
           tar --zstd -xf "$RUNNER_TEMP/aihc-artifact/bundle.tar.zst" -C "$RUNNER_TEMP/aihc-bundle"
           nix develop .#ci --command scripts/ci-aihc-tests.sh shard "$SHARD" "$RUNNER_TEMP/aihc-bundle"
 
-  # No release has an aihc for linux-arm64. Thus the aihc of the build job
-  # compiles aihc and its spec test suite for linux-arm64. QEMU runs the
-  # result one time, to list the tests.
+  # The aihc of the build job compiles aihc and its spec test suite for
+  # linux-arm64 on an AMD64 runner. Thus the job also tests the cross build.
+  # QEMU runs the result one time, to list the tests.
   linux-arm64-build:
     name: aihc build (linux-arm64)
     needs: aihc-build

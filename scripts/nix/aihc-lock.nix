@@ -48,6 +48,10 @@
       target = "apple-arm64";
       lockPlatform = "osx-aarch64";
     };
+    aarch64-linux = {
+      target = "linux-arm64";
+      lockPlatform = "linux-aarch64";
+    };
     x86_64-linux = {
       target = "linux-amd64";
       lockPlatform = "linux-x86_64";

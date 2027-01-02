@@ -351,9 +351,9 @@ shard() {
   return "$status"
 }
 
-# No release has an aihc for linux-arm64, so the aihc of this build compiles
-# the executables on an AMD64 host. The caches are off, because the compiler
-# is new in each run. The level is -O0, because it is the fastest.
+# The aihc of this build compiles the executables for linux-arm64 on an AMD64
+# host. The caches are off, because the compiler is new in each run. The level
+# is -O0, because it is the fastest.
 arm64_build() {
   local bundle="$1" output="$2"
   mkdir -p "$output" "$cache"

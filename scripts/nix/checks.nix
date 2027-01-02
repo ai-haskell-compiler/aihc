@@ -87,6 +87,7 @@
   ];
   nativeBackendBySystem = {
     "aarch64-darwin" = "apple-arm64";
+    "aarch64-linux" = "linux-arm64";
     "x86_64-linux" = "linux-amd64";
   };
   nativeBackend = nativeBackendBySystem.${pkgs.stdenv.hostPlatform.system} or null;
