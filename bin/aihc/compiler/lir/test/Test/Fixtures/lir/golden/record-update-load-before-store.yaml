@@ -31,49 +31,49 @@ expected: |
     tailcall @aihc_lir_collect_replay_ppp(%hp_0, %sp_1, %base_2, %record_3, %new_4, %$cps_return_5, @aihc_f_aihc_entry___sentry, null, 16, @aihc_lir_replay_info_ppp)
 
   gc_reserved_11:
-    %hp_27 = ptr.add %hp_0, 128
+    %hp_26 = ptr.add %hp_0, 128
     store ptr @aihc_c_aihc_entry_Record_0, [%hp_0] align 8 region heap
     store ptr %new_4, [%hp_0 + 8] align 8 region heap
-    %f2_13 = load ptr [%record_3 + 16] align 8 region heap
-    store ptr %f2_13, [%hp_0 + 16] align 8 region heap
-    %f3_14 = load ptr [%record_3 + 24] align 8 region heap
-    store ptr %f3_14, [%hp_0 + 24] align 8 region heap
-    %f4_15 = load ptr [%record_3 + 32] align 8 region heap
-    store ptr %f4_15, [%hp_0 + 32] align 8 region heap
-    %f5_16 = load ptr [%record_3 + 40] align 8 region heap
-    store ptr %f5_16, [%hp_0 + 40] align 8 region heap
-    %f6_17 = load ptr [%record_3 + 48] align 8 region heap
-    store ptr %f6_17, [%hp_0 + 48] align 8 region heap
-    %f7_18 = load ptr [%record_3 + 56] align 8 region heap
-    store ptr %f7_18, [%hp_0 + 56] align 8 region heap
-    %f8_19 = load ptr [%record_3 + 64] align 8 region heap
-    store ptr %f8_19, [%hp_0 + 64] align 8 region heap
-    %f9_20 = load ptr [%record_3 + 72] align 8 region heap
-    store ptr %f9_20, [%hp_0 + 72] align 8 region heap
-    %f10_21 = load ptr [%record_3 + 80] align 8 region heap
-    store ptr %f10_21, [%hp_0 + 80] align 8 region heap
-    %f11_22 = load ptr [%record_3 + 88] align 8 region heap
-    store ptr %f11_22, [%hp_0 + 88] align 8 region heap
-    %f12_23 = load ptr [%record_3 + 96] align 8 region heap
-    store ptr %f12_23, [%hp_0 + 96] align 8 region heap
-    %f13_24 = load ptr [%record_3 + 104] align 8 region heap
-    store ptr %f13_24, [%hp_0 + 104] align 8 region heap
-    %f14_25 = load ptr [%record_3 + 112] align 8 region heap
-    store ptr %f14_25, [%hp_0 + 112] align 8 region heap
-    %f15_26 = load ptr [%record_3 + 120] align 8 region heap
-    store ptr %f15_26, [%hp_0 + 120] align 8 region heap
-    %header_word_28 = load i64 [%$cps_return_5] align 8 region stack
-    %info_word_29 = and i64 %header_word_28, -4
-    %header_30 = ptr.from_int %info_word_29
-    %entry_31 = load.invariant code [%header_30 + 16] align 1 word
-    %forward_34 = eq code %entry_31, null
-    br %forward_34, continue_slow_32, continue_enter_33
+    %f2_12 = load ptr [%record_3 + 16] align 8 region heap
+    store ptr %f2_12, [%hp_0 + 16] align 8 region heap
+    %f3_13 = load ptr [%record_3 + 24] align 8 region heap
+    store ptr %f3_13, [%hp_0 + 24] align 8 region heap
+    %f4_14 = load ptr [%record_3 + 32] align 8 region heap
+    store ptr %f4_14, [%hp_0 + 32] align 8 region heap
+    %f5_15 = load ptr [%record_3 + 40] align 8 region heap
+    store ptr %f5_15, [%hp_0 + 40] align 8 region heap
+    %f6_16 = load ptr [%record_3 + 48] align 8 region heap
+    store ptr %f6_16, [%hp_0 + 48] align 8 region heap
+    %f7_17 = load ptr [%record_3 + 56] align 8 region heap
+    store ptr %f7_17, [%hp_0 + 56] align 8 region heap
+    %f8_18 = load ptr [%record_3 + 64] align 8 region heap
+    store ptr %f8_18, [%hp_0 + 64] align 8 region heap
+    %f9_19 = load ptr [%record_3 + 72] align 8 region heap
+    store ptr %f9_19, [%hp_0 + 72] align 8 region heap
+    %f10_20 = load ptr [%record_3 + 80] align 8 region heap
+    store ptr %f10_20, [%hp_0 + 80] align 8 region heap
+    %f11_21 = load ptr [%record_3 + 88] align 8 region heap
+    store ptr %f11_21, [%hp_0 + 88] align 8 region heap
+    %f12_22 = load ptr [%record_3 + 96] align 8 region heap
+    store ptr %f12_22, [%hp_0 + 96] align 8 region heap
+    %f13_23 = load ptr [%record_3 + 104] align 8 region heap
+    store ptr %f13_23, [%hp_0 + 104] align 8 region heap
+    %f14_24 = load ptr [%record_3 + 112] align 8 region heap
+    store ptr %f14_24, [%hp_0 + 112] align 8 region heap
+    %f15_25 = load ptr [%record_3 + 120] align 8 region heap
+    store ptr %f15_25, [%hp_0 + 120] align 8 region heap
+    %header_word_27 = load i64 [%$cps_return_5] align 8 region stack
+    %info_word_28 = and i64 %header_word_27, -4
+    %header_29 = ptr.from_int %info_word_28
+    %entry_30 = load.invariant code [%header_29 + 16] align 1 word
+    %forward_33 = eq code %entry_30, null
+    br %forward_33, continue_slow_31, continue_enter_32
 
-  cold continue_slow_32:
-    tailcall @aihc_lir_continue_p(%hp_27, %sp_1, %base_2, %$cps_return_5, %hp_0)
+  cold continue_slow_31:
+    tailcall @aihc_lir_continue_p(%hp_26, %sp_1, %base_2, %$cps_return_5, %hp_0)
 
-  continue_enter_33:
-    tailcall.indirect %entry_31(%hp_27, %$cps_return_5, %base_2, %$cps_return_5, %hp_0) : (ptr, ptr, ptr, ptr, ptr)
+  continue_enter_32:
+    tailcall.indirect %entry_30(%hp_26, %$cps_return_5, %base_2, %$cps_return_5, %hp_0) : (ptr, ptr, ptr, ptr, ptr)
   }
 
   data @aihc_lir_bitmap_1 align 1 = { bytes "\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01" }
