@@ -1405,11 +1405,22 @@ the free sites also bounds these copies.
 
 A callee with a local loop keeps its call when the site does not make the
 loop better (`Aihc.Fc.Simplify.Site.keepsLoop`). The copy of such a loop is a
-second loop of the same size. The rule does not apply to an `INLINE` value.
+second loop of the same size. The site makes the loop better when it gives a
+known constructor or a function to the loop. The function can be a top-level
+one or a local one. The rule does not apply to an `INLINE` value.
 Its pragma asks for the copy, and the limits of the policy still bound the
 copy. The parser of `aihc-parser` has an `INLINE` search for the next visible
 token that returns a `Maybe`. With the copy, the parser takes the result
 apart without the `Maybe` and without a call.
+
+A call in a lazy field keeps its call when a copy does not help
+(`Aihc.Fc.Simplify.Site.boringLazyField`). A copy helps when an argument tells
+the callee something: a literal, a constructor, or a function. The function
+can be a top-level one or a local one. A parser such as
+`MkDone () (Text.dropWhile isBlank rest)` has both parts: `isBlank` is a local
+function after the inliner copies the parser, and the call is in a lazy field.
+Without a copy of `dropWhile`, the loop calls `isBlank` as an unknown function
+with a box for each character.
 
 ### Local functions
 

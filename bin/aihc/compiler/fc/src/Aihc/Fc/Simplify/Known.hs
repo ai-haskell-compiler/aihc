@@ -13,6 +13,7 @@ module Aihc.Fc.Simplify.Known
 where
 
 import Aihc.Fc.Name
+import Aihc.Fc.Simplify.Arity (arityInScope)
 import Aihc.Fc.Simplify.View (isCastedFunction, peelCasts)
 import Aihc.Fc.Simplify.Env (Candidate (..), Guidance (..), OfferLookup (..), Scoped (..), Simpl (..), SimplFixed (..), candidateAt, isKnownConstructor, knownTop, tailsKnownIn, underLambdas)
 import Aihc.Fc.Size (Known (..), exprSize)
@@ -21,6 +22,7 @@ import Aihc.Fc.Views (Arg, collectSpine, functionArity, isConstructorName)
 import Data.Either (rights)
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict qualified as Map
+import Data.Maybe (isJust)
 import Data.MonoidMap qualified as MonoidMap
 import Data.Set qualified as Set
 
@@ -176,11 +178,12 @@ takesArgument env name candidate args =
 
 -- | An argument that tells a copy of the callee something: anything but
 -- a local variable, as in GHC's @interestingArg@. A variable that names
--- a known top-level function or constant counts.
+-- a known top-level function or constant counts, and so does a variable
+-- that names a local function.
 interestingArgument :: Simpl -> Expr -> Bool
 interestingArgument env argument =
   case argument of
-    ExVar name -> Map.member name (spArity (spFixed env))
+    ExVar name -> isJust (arityInScope env name)
     ExTyApp body _ -> interestingArgument env body
     ExCast body _ -> interestingArgument env body
     ExPack _ _ payload -> interestingArgument env payload
