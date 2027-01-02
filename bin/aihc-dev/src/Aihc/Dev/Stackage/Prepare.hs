@@ -706,7 +706,8 @@ hiddenGlobal hidden =
 -- The result of a splice can use a name that its module does not export,
 -- and a source text can do that only through an export. Thus the module
 -- exports its hidden names. A module with no export list exports all its
--- names.
+-- names. A release can have a name in a different module than the corpus
+-- of 'prepareHiddenNames'. Thus a module exports only the names in its text.
 --
 -- A new export can make a name ambiguous. Thus an import with no list of
 -- names hides the new exports, when the module that imports has the same
@@ -725,7 +726,7 @@ applyHiddenNames extensions here below modu text
     exportEdit =
       [ (sourceSpanEndOffset (Token.lexTokenSpan open), T.concat (map ((<> ", ") . exportItem) names))
       | Just name <- [Syntax.moduleName modu],
-        names@(_ : _) <- [Set.toAscList (Map.findWithDefault Set.empty name here)],
+        names@(_ : _) <- [filter ((`T.isInfixOf` text) . globalNameText) (Set.toAscList (Map.findWithDefault Set.empty name here))],
         _ : header <- [dropWhile ((/= Token.TkKeywordModule) . Token.lexTokenKind) (Token.lexModuleTokensWithExtensions extensions text)],
         open : _ <- [dropWhile ((`notElem` [Token.TkSpecialLParen, Token.TkKeywordWhere]) . Token.lexTokenKind) header],
         Token.lexTokenKind open == Token.TkSpecialLParen

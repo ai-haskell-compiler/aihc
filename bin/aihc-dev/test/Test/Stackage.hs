@@ -132,8 +132,14 @@ stackageTests =
             change source = applyHiddenNames [] hidden hidden (snd (parseModule defaultConfig {parserExtensions = [PackageImports]} source)) source
         assertEqual
           "the module of the names"
-          "module M ((+++), data Hidden, type Kind, hash#, T (..)) where\ndata T = Shown\ndata H = Hidden\n(+++) = ()\n"
-          (change "module M (T (..)) where\ndata T = Shown\ndata H = Hidden\n(+++) = ()\n")
+          "module M ((+++), data Hidden, type Kind, hash#, T (..)) where\ndata T = Shown\ndata H = Hidden\ntype Kind = ()\n(+++) = hash# ()\n"
+          (change "module M (T (..)) where\ndata T = Shown\ndata H = Hidden\ntype Kind = ()\n(+++) = hash# ()\n")
+        -- Defect: an old release has the names in a different module, and its
+        -- module M does not compile with the new exports.
+        assertEqual
+          "a module that does not have the names"
+          "module M (module L) where\nimport L\n"
+          (change "module M (module L) where\nimport L\n")
         assertEqual
           "the module that imports"
           "module N where\nimport M hiding (data Hidden)\nimport qualified M as Q\nimport \"q\" M\nimport M (T)\ndata N = Hidden\n"
