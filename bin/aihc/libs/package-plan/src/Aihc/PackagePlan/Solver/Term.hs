@@ -29,7 +29,7 @@ import Aihc.Hackage.Package (FlagName, PackageName, Version, VersionRange, versi
 import Aihc.PackagePlan.Solver.Types (IncompatId)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Monoid.Null (MonoidNull)
+import Data.Monoid.Null (MonoidNull (null))
 import Data.MonoidMap (MonoidMap)
 import Data.MonoidMap qualified as MonoidMap
 import Data.Set (Set)
