@@ -104,6 +104,8 @@ If you stop the command, the next run continues.
 If you stop it while it writes the text of the corpus, a measured run needs a new preparation first.
 The option `--no-flatten` leaves out step 4, and the corpus then uses no flat text of an earlier preparation.
 Then each command after `parse` leaves out each module with a splice, and each module above it.
+The option `--hidden-names DIR` also exports the hidden names that the flat modules of the corpus in `DIR` use.
+`just stackage-releases` uses it, because it prepares only the core libraries.
 
 ## Measure
 
@@ -203,6 +205,7 @@ Thus the command does these steps for each release:
 3. It applies the patches in `scripts/stackage-releases`, thus the benchmark uses the front end of the release.
 4. It builds `aihc-dev` with the `aihc` of the development shell.
 5. It preprocesses the core libraries of the release, because a release cannot read the core libraries of `main`.
+   These libraries also export the hidden names that the corpus uses.
 6. It measures the packages of `--package` and the packages below them.
 
 The first build of a release takes many minutes.

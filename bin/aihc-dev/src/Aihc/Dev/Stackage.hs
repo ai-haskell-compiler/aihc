@@ -74,6 +74,8 @@ data StackageOptions = StackageOptions
     stackageRetryFailures :: !Bool,
     -- | Expand the splices of the corpus.
     stackageFlatten :: !Bool,
+    -- | The directory of a corpus whose hidden names the modules also export.
+    stackageHiddenNames :: !(Maybe FilePath),
     -- | The most time to flatten one package, in seconds.
     stackageFlattenTimeout :: !Int,
     -- | The number of packages to flatten at once. The default is one half
@@ -132,6 +134,7 @@ runStackage options = do
             PrepareOptions
               { prepareTarget = target,
                 prepareFlatten = stackageFlatten options,
+                prepareHiddenNames = stackageHiddenNames options,
                 prepareFlattenSeconds = stackageFlattenTimeout options,
                 prepareFlattenJobs = fromMaybe (max 1 (cores `div` 2)) (stackageFlattenJobs options),
                 prepareRetry = stackageRetryFailures options
