@@ -32,7 +32,7 @@ module Aihc.Grin.Cps
   )
 where
 
-import Aihc.Grin.Analysis (NodeHolders, freeExprVars, freeNodeVars, freeValueVars, holdsPointer, immutableTag, keepsNoOtherField, maximumProgramVarUnique, nodeHolders)
+import Aihc.Grin.Analysis (NodeHolders, divergingFunctions, doesNotReturn, freeExprVars, freeNodeVars, freeValueVars, holdsPointer, immutableTag, keepsNoOtherField, maximumProgramVarUnique, nodeHolders)
 import Aihc.Grin.Anf (normalizeGrinProgram)
 import Aihc.Grin.Dce (dceGrinProgram)
 import Aihc.Grin.Syntax
@@ -134,7 +134,7 @@ data CpsState = CpsState
     cpsFetchedFrom :: !(Map GrinVar [[GrinVar]]),
     -- | The fields that keep their own node alive. See 'nodeHolders'.
     cpsNodeHolders :: !NodeHolders,
-    -- | The functions that never return. See 'neverReturns'.
+    -- | The functions that never return. See 'divergingFunctions'.
     cpsDiverging :: !(Set FunctionName),
     -- | The entries of the thunks that update themselves.
     cpsSelfUpdating :: !(Set FunctionName),
@@ -286,7 +286,7 @@ toCpsGrinWith thunkUpdate sourceProgram = do
           cpsEvaluated = Map.empty,
           cpsFetchedFrom = Map.empty,
           cpsNodeHolders = nodeHolders program,
-          cpsDiverging = neverReturns sourceFunctions,
+          cpsDiverging = divergingFunctions Set.empty sourceFunctions,
           cpsSelfUpdating = updatingThunks,
           cpsSingleEntry = case thunkUpdate of
             EvaluationUpdates -> Set.empty
@@ -1267,28 +1267,6 @@ isControlPrimitive :: T.Text -> Bool
 isControlPrimitive name =
   name `elem` ["awaitIO#", "fork#", "newMVar#", "putMVar#", "readMVar#", "takeMVar#", "yield#", "noDuplicate#", "prompt#", "aihcControl0#", "aihcResume#", "maskAsyncExceptions#", "maskUninterruptible#", "unmaskAsyncExceptions#", "killThread#"]
 
--- | The functions that never return: each path throws, exits, fails to
--- match, or calls such a function.
-neverReturns :: [GrinFunction] -> Set FunctionName
-neverReturns functions = grow Set.empty
-  where
-    grow known =
-      let known' = Set.fromList [grinFunctionName function | function <- functions, diverges known (grinFunctionBody function)]
-       in if known' == known then known else grow (known' <> known)
-
--- | Whether an expression never returns, given the functions that never
--- return.
-diverges :: Set FunctionName -> GrinExpr -> Bool
-diverges known expression =
-  case expression of
-    GrinThrow {} -> True
-    GrinExit {} -> True
-    GrinCall _ name _ -> Set.member name known
-    GrinBind _ value body -> diverges known value || diverges known body
-    GrinStoreRec _ body -> diverges known body
-    GrinCase _ _ alternatives -> all (diverges known . grinAltRhs) alternatives
-    _ -> False
-
 -- | Drop the code after an expression that never returns, and then the
 -- definitions that only this code named. A static object of a literal is
 -- such a definition. The sweep of 'Aihc.Grin.Dce' ran before this pass, so
@@ -1303,11 +1281,11 @@ dropDeadCode program
   | otherwise = dceGrinProgram program {grinFunctions = functions}
   where
     functions = [function {grinFunctionBody = live (grinFunctionBody function)} | function <- grinFunctions program]
-    diverging = neverReturns (grinFunctions program)
+    diverging = divergingFunctions Set.empty (grinFunctions program)
     live expression =
       case expression of
         GrinBind vars value body
-          | diverges diverging value -> live value
+          | doesNotReturn diverging value -> live value
           | otherwise -> GrinBind vars (live value) (live body)
         GrinStoreRec bindings body -> GrinStoreRec bindings (live body)
         GrinCase scrutinee binder alternatives ->
