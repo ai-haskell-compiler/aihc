@@ -3,14 +3,22 @@
 -- | Check representation constraints before FC conversion.
 module Aihc.Tc.Solve.Coercible (isCoercibleClass, solveCoercible, solveCoercibleFromGivens, isRepresentationParameter, solverRoleFacts) where
 
-import Aihc.Resolve (ResolutionNamespace (..))
 import Aihc.Tc.Condition (allM)
-import Aihc.Tc.Env
-import Aihc.Tc.Kind (tcTypeKind)
-import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad
 import Aihc.Tc.Roles (RoleFacts (..), isPhantomParameter)
 import Aihc.Tc.Roles qualified as Roles
+import Aihc.Tc.Solve.Coercible.Representation (isDataFamily, representationAgainst, stepLimit, tooLarge, unwrapEither, unwrappings)
+import Aihc.Tc.Solve.Coercible.Shape
+  ( arrowApplication,
+    hasRigidHead,
+    isMeta,
+    isMetaHeaded,
+    isPromoted,
+    isRigid,
+    promotedApplication,
+    samePair,
+    splitApplication,
+  )
 import Aihc.Tc.Solve.Congruence (applyGivenSubst)
 import Aihc.Tc.Solve.Family (isTypeFamilyTyCon, reduceTypeFamilies)
 import Aihc.Tc.Types
@@ -19,7 +27,7 @@ import Aihc.Tc.Zonk (zonkType)
 import Control.Monad (zipWithM, (<=<))
 import Data.List (nubBy)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isJust)
+import Data.Maybe (fromMaybe)
 
 isCoercibleClass :: TyCon -> TcM Bool
 isCoercibleClass constructor = do
@@ -128,44 +136,9 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
     givenEdges (rawLeft, rawRight) = do
       left <- normalize rawLeft
       right <- normalize rawRight
-      (_, lefts) <- unwrappings [left]
-      (_, rights) <- unwrappings [right]
+      (_, lefts) <- unwrappings normalize [left]
+      (_, rights) <- unwrappings normalize [right]
       pure [(leftSide, rightSide) | leftSide <- lefts, rightSide <- rights]
-    -- A type and each type that it unwraps to, and whether the list has an
-    -- end. A recursive newtype can unwrap to a type of the list, and the
-    -- search stops there. It can also unwrap to a larger type each time, as
-    -- @newtype N a = N (N [a])@ does, and then no type comes back. Such a
-    -- list goes through one of its newtypes again and again, thus the limit
-    -- is for each newtype. A long chain of different newtypes has no limit,
-    -- because it has an end.
-    --
-    -- When the search reaches the limit, the list stops before the first
-    -- newtype that comes back. The types after that would only make many
-    -- more edges for each given.
-    unwrappings seen@(current : earlier) = do
-      large <- tooLarge current earlier
-      if large || sameHeads current earlier >= stepLimit
-        then pure (False, beforeRepeatedHead [] (reverse seen))
-        else do
-          inner <- traverse normalize =<< representation current
-          case inner of
-            Just next | not (any (equalType next) seen) -> unwrappings (next : seen)
-            _ -> pure (True, reverse seen)
-    unwrappings [] = pure (True, [])
-    beforeRepeatedHead earlier (ty : rest) | sameHeads ty earlier == 0 = ty : beforeRepeatedHead (ty : earlier) rest
-    beforeRepeatedHead _ _ = []
-    stepLimit = 100
-    -- How many of the types are applications of the constructor of this one.
-    sameHeads ty types =
-      case constructorApplication ty of
-        Just (constructor, _) -> length [() | Just (constructor', _) <- map constructorApplication types, constructor == constructor']
-        Nothing -> 0
-    -- With @newtype N a = N (N (a, a))@, the type doubles at each step, and
-    -- 100 steps have no end. Thus the search does not unwrap a large
-    -- application of a newtype that it unwrapped before.
-    tooLarge ty earlier
-      | sameHeads ty earlier > 0 && largerThan 1000000 ty = isJust <$> representation ty
-      | otherwise = pure False
     normalize = reduceTypeFamilies . applyGivenSubst givenRewriteList <=< reduceTypeFamilies <=< zonkType
     go edges visited nested rawLeft rawRight = do
       left <- normalize rawLeft
@@ -185,11 +158,6 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
                 | hitsUsed -> pure False
                 | large || length visited >= stepLimit -> False <$ countDepthLimitHit
                 | otherwise -> shapes edges ((left, right) : visited) nested left right
-    -- Undo a failed attempt, but keep the count of the hits of the limit.
-    restore saved = do
-      hits <- getsTables tcsDepthLimitHits
-      putTcState saved {tcsTables = (tcsTables saved) {tcsDepthLimitHits = hits}}
-    samePair (left, right) (left', right') = equalType left left' && equalType right right'
     -- The kind arguments of two applications of one constructor are
     -- nominal, as in GHC. Thus @coerce@ does not relate @'Just \@Bool x@
     -- and @'Just \@Type x@. An application without kind arguments gives no
@@ -243,7 +211,7 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
                 then pure True
                 else do
                   -- A failed decomposition must not keep its unifications.
-                  restore saved
+                  restoreState saved
                   inner <- unwrapEither leftType rightType
                   case inner of
                     Just (leftInner, rightInner) -> go edges visited nested leftInner rightInner
@@ -282,7 +250,7 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
           if decomposed
             then pure True
             else do
-              restore saved
+              restoreState saved
               general edges visited nested left right
     shapes edges visited nested left right = general edges visited nested left right
     -- Decompose two applications of a data type by the roles of its
@@ -302,8 +270,8 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
         | (index, (argument, argument')) <- zip [0 ..] (zip arguments arguments')
         ]
     general edges visited nested left right = do
-      leftRepresentation <- representationAgainst right left (map fst visited)
-      rightRepresentation <- representationAgainst left right (map snd visited)
+      leftRepresentation <- representationAgainst normalize right left (map fst visited)
+      rightRepresentation <- representationAgainst normalize left right (map snd visited)
       case (leftRepresentation, rightRepresentation) of
         (Just inner, _) -> go edges visited nested inner right
         (_, Just inner) -> go edges visited nested left inner
@@ -321,17 +289,6 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
               -- (e g a)@ solves @Coercible (e f a) (e g a)@.
               if functions then pure True else viaNested edges visited nested left right
         _ -> viaNested edges visited nested left right
-    -- Only a given can relate a type with a rigid head to a newtype that
-    -- unwraps without end. The search must come to that given, and thus it
-    -- does not unwrap the newtype. The check unwraps the whole list, so it is
-    -- only for the first application of the newtype in the search. The
-    -- visited list has the type itself as its first element.
-    representationAgainst other ty visitedTypes
-      | hasRigidHead other && sameHeads ty visitedTypes <= 1 = do
-          inner <- representation ty
-          hasEnd <- if isJust inner then fst <$> unwrappings [ty] else pure True
-          pure (if hasEnd then inner else Nothing)
-      | otherwise = representation ty
     -- The wanted that the caller solves is in its visited list, so the
     -- callback does not loop on it.
     --
@@ -362,25 +319,8 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
           if solved
             then pure True
             else do
-              restore saved
+              restoreState saved
               tryRewrites rest
-    promotedApplication ty =
-      case collectTypeApplications ty of
-        (TcTyConApp constructor kindArguments headArguments, arguments)
-          | isPromoted constructor -> Just (constructor, kindArguments, headArguments <> arguments)
-        _ -> Nothing
-    isPromoted constructor = tyConNamespace constructor == ResolutionNamespaceTerm
-    -- The arguments of an application of the arrow: none for the bare
-    -- arrow, one for a partial arrow, and two for a function type.
-    arrowApplication ty =
-      case ty of
-        TcArrowTy -> Just []
-        TcAppTy TcArrowTy argument -> Just [argument]
-        TcAppTy (TcAppTy TcArrowTy argument) result -> Just [argument, result]
-        TcFunTy argument result -> Just [argument, result]
-        _ -> Nothing
-    isRigid TcTyVar {} = True
-    isRigid _ = False
     -- A meta variable at a representational position waits, as in GHC.
     -- It can become a newtype later, so a unification here can bind a
     -- wrong type to it. This is also true for an application of a meta
@@ -395,25 +335,6 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
       -- Equal types have the same representation, so a chain of given
       -- equalities, as the @ctx ~ V@ of a GADT match, solves the pair.
       | otherwise = givenEqual left right
-    splitApplication ty =
-      case ty of
-        TcAppTy function argument -> Just (function, argument)
-        TcTyConApp constructor kindArguments arguments@(_ : _) -> Just (TcTyConApp constructor kindArguments (init arguments), last arguments)
-        _ -> Nothing
-    hasRigidHead ty = case ty of
-      TcAppTy function _ -> hasRigidHead function
-      TcTyVar {} -> True
-      _ -> False
-    isMeta TcMetaTv {} = True
-    isMeta _ = False
-    isMetaHeaded ty = case ty of
-      TcAppTy function _ -> isMetaHeaded function
-      _ -> isMeta ty
-    -- Any type is correct at a phantom position. A meta variable there
-    -- takes the type on the other side, so that it is not ambiguous.
-    phantomPair left right
-      | isMeta left || isMeta right = True <$ unifyTypes left right
-      | otherwise = pure True
     -- A given equality, as the @b ~ t@ of a GADT match, makes two
     -- different types equal at a nominal position.
     nominal left right = do
@@ -449,152 +370,39 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
       left' <- normalize left
       right' <- normalize right
       pure (connected equalities [left'] [left'] right')
-    -- A given equality of two applications of one type constructor also
-    -- makes their arguments equal, as GHC decomposes it. The match on
-    -- @ProvideWith@ of @effectful-core@ Effectful.Provider gives @Eff
-    -- localEs ~ Eff es@. The nominal argument @e ': localEs@ of @Eff@ is
-    -- then equal to @e ': es@ through the part @localEs ~ es@.
-    givenParts family edge@(left, right) =
-      edge : case (left, right) of
-        (TcTyConApp constructor kindArguments arguments, TcTyConApp constructor' kindArguments' arguments')
-          | constructor == constructor',
-            not (family constructor),
-            length kindArguments == length kindArguments',
-            length arguments == length arguments' ->
-              concatMap (givenParts family) (zip (kindArguments <> arguments) (kindArguments' <> arguments'))
-        (TcAppTy function argument, TcAppTy function' argument') ->
-          givenParts family (function, function') <> givenParts family (argument, argument')
-        (TcFunTy argument result, TcFunTy argument' result') ->
-          givenParts family (argument, argument') <> givenParts family (result, result')
-        _ -> []
-    -- A partial application of a poly-kinded constructor is an application
-    -- spine that keeps its kind arguments.
-    constructorApplication ty =
-      case ty of
-        TcTyCon constructor arguments -> Just (constructor, arguments)
-        _
-          | (TcKindedTyCon constructor _, arguments) <- collectTypeApplications ty -> Just (constructor, arguments)
-          | otherwise -> Nothing
-    representation ty = maybe (pure Nothing) (uncurry (applicationRepresentation ty)) (constructorApplication ty)
-    applicationRepresentation ty constructor arguments = do
-      info <- lookupDataType constructor
-      case info of
-        Just dataType
-          | dtiFlavor dataType == NewtypeTyCon,
-            length arguments <= length (dtiTyVars dataType),
-            [con] <- dtiConstructors dataType,
-            [field] <- dciFields con,
-            Just body <- etaReduce (drop (length arguments) (dtiTyVars dataType)) (dcfiType field) -> do
-              let TcModuleIdentity package moduleName' = dciOrigin con
-              visible <- isTermVisible (GlobalTerm package moduleName' (dciName con))
-              if visible
-                then do
-                  kindSubstitution <- fieldKindSubstitution dataType ty arguments body
-                  let substitution = Map.fromList (zip (map tvUnique (dtiTyVars dataType)) arguments) `Map.union` kindSubstitution
-                  pure (Just (applySubst substitution body))
-                else pure Nothing
-        _ -> familyInstanceRepresentation constructor arguments
-    -- The substitution of the arguments replaces each free parameter of the
-    -- field, with its kind. A binder of a polytype field keeps the kind of
-    -- the declaration. In @newtype A (f :: k -> Type) = A (forall (t ::
-    -- k). f t)@, the binder @t@ of @A g@ must have the kind of the argument
-    -- of @g@, as the binder of the other side has. Thus the kind variables
-    -- of the declaration get the kinds of the arguments, as in the axiom.
-    -- A kind argument of the field can also name such a variable: with
-    -- @newtype N (f :: k) = N (P f)@, the field has the type @P \@k f@.
-    -- Only the kind of a missing argument can name the variable: with
-    -- @newtype Rec a (x :: k) = Rec (K1 R a x)@, the kind of @Rec Int@
-    -- gives @k@.
-    fieldKindSubstitution dataType ty arguments body
-      | hasForAll body || any (`notElem` map tvUnique parameters) (Roles.typeVariables body) = do
-          argumentKinds <- mapM tcTypeKind arguments
-          kind <- tcTypeKind ty
-          let (given, missing) = splitAt (length arguments) parameters
-              declaredKind = foldr (TcFunTy . tvKind) (dtiResultKind dataType) missing
-          pure (fromMaybe Map.empty (matchTypes (declaredKind : map tvKind given) (kind : argumentKinds)))
-      | otherwise = pure Map.empty
-      where
-        parameters = dtiTyVars dataType
-    hasForAll ty =
-      case ty of
-        TcForAllTy {} -> True
-        _ -> anyTypePart (const False) hasForAll ty
-    -- A newtype that is not fully applied has a representation when GHC
-    -- can eta-reduce its axiom. For @newtype Graph a = UG (G.Graph a)@,
-    -- the unapplied @Graph@ has the representation @G.Graph@. Each missing
-    -- parameter must be a trailing argument of the field type, and the
-    -- remaining function must not mention it.
-    etaReduce missing fieldType = do
-      body <- stripArguments (reverse missing) fieldType
-      if any (`elem` Roles.typeVariables body) (map tvUnique missing)
-        then Nothing
-        else Just body
-    stripArguments [] body = Just body
-    stripArguments (variable : rest) body =
-      case splitApplication body of
-        Just (function, TcTyVar argument)
-          | tvUnique argument == tvUnique variable -> stripArguments rest function
-        _ -> Nothing
-    unwrapEither left right = do
-      leftRepresentation <- representation left
-      case leftRepresentation of
-        Just inner -> pure (Just (inner, right))
-        Nothing -> fmap (left,) <$> representation right
 
--- | The representation of a data family application that matches a newtype
--- instance. As for an ordinary newtype, the instance constructor must be in
--- scope. The FC desugarer casts with the axioms of the instance.
-familyInstanceRepresentation :: TyCon -> [TcType] -> TcM (Maybe TcType)
-familyInstanceRepresentation constructor arguments = do
-  family <- isDataFamily constructor
-  if not family
-    then pure Nothing
-    else do
-      instances <- getDataFamilyInstances
-      let target = TcTyCon constructor arguments
-          candidates =
-            [ (con, applySubst substitution (dcfiType field))
-            | familyInstance <- instances,
-              dfiiIsNewtype familyInstance,
-              TcTyCon familyTyCon _ <- [dfiiFamilyType familyInstance],
-              familyTyCon == constructor,
-              [con] <- [dfiiConstructors familyInstance],
-              null (dciExTyVars con),
-              null (dciTheta con),
-              [field] <- [dciFields con],
-              Just substitution <- [matchTypes [dciResTy con] [target]]
-            ]
-      case candidates of
-        [(con, inner)] -> do
-          let TcModuleIdentity package moduleName' = dciOrigin con
-          visible <- isTermVisible (GlobalTerm package moduleName' (dciName con))
-          pure (if visible then Just inner else Nothing)
-        _ -> pure Nothing
+-- | Undo a failed attempt, but keep the count of the hits of the limit.
+restoreState :: TcState -> TcM ()
+restoreState saved = do
+  hits <- getsTables tcsDepthLimitHits
+  putTcState saved {tcsTables = (tcsTables saved) {tcsDepthLimitHits = hits}}
 
--- | Whether a type has more parts than this number. The function does not
--- count the parts after that.
-largerThan :: Int -> TcType -> Bool
-largerThan limit start = remaining limit start < 0
-  where
-    remaining count ty
-      | count < 0 = count
-      | otherwise = foldl' remaining (count - 1) (parts ty)
-    parts ty =
-      case ty of
-        TcTyConApp _ kindArguments arguments -> kindArguments <> arguments
-        TcFunTy argument result -> [argument, result]
-        TcAppTy function argument -> [function, argument]
-        TcForAllTy binder body -> [tvKind binder, body]
-        TcQualTy _ body -> [body]
-        TcTyVar {} -> []
-        TcMetaTv {} -> []
-        TcArrowTy -> []
-        TcTyLit {} -> []
+-- | Any type is correct at a phantom position. A meta variable there
+-- takes the type on the other side, so that it is not ambiguous.
+phantomPair :: TcType -> TcType -> TcM Bool
+phantomPair left right
+  | isMeta left || isMeta right = True <$ unifyTypes left right
+  | otherwise = pure True
 
-isDataFamily :: TyCon -> TcM Bool
-isDataFamily constructor = do
-  info <- lookupTyConByIdentity constructor
-  pure (fmap tciFlavor info == Just DataFamilyTyCon)
+-- | A given equality of two applications of one type constructor also
+-- makes their arguments equal, as GHC decomposes it. The match on
+-- @ProvideWith@ of @effectful-core@ Effectful.Provider gives @Eff
+-- localEs ~ Eff es@. The nominal argument @e ': localEs@ of @Eff@ is
+-- then equal to @e ': es@ through the part @localEs ~ es@.
+givenParts :: (TyCon -> Bool) -> (TcType, TcType) -> [(TcType, TcType)]
+givenParts family edge@(left, right) =
+  edge : case (left, right) of
+    (TcTyConApp constructor kindArguments arguments, TcTyConApp constructor' kindArguments' arguments')
+      | constructor == constructor',
+        not (family constructor),
+        length kindArguments == length kindArguments',
+        length arguments == length arguments' ->
+          concatMap (givenParts family) (zip (kindArguments <> arguments) (kindArguments' <> arguments'))
+    (TcAppTy function argument, TcAppTy function' argument') ->
+      givenParts family (function, function') <> givenParts family (argument, argument')
+    (TcFunTy argument result, TcFunTy argument' result') ->
+      givenParts family (argument, argument') <> givenParts family (result, result')
+    _ -> []
 
 -- | Representational equality is symmetric and transitive, so a wanted also
 -- follows from a chain of @Coercible@ givens. The evidence carries no proof
