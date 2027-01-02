@@ -34,7 +34,7 @@ import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Evidence (Coercion (Refl), EvTerm (..), EvVar)
 import {-# SOURCE #-} Aihc.Tc.Generate.Expr (checkExpr, inferExprAt)
 import Aihc.Tc.Generate.Record (lookupRecordHead, orderRecordFields, synthesizedRecordLocal)
-import Aihc.Tc.Instantiate (Instantiation (..), instantiateWithArgs)
+import Aihc.Tc.Instantiate (instantiateResolvedMethod)
 import Aihc.Tc.Kind (checkSurfaceType, freeTypeVars, freshKindMeta, tcTypeKind, unboxedSumType)
 import Aihc.Tc.Monad
 import Aihc.Tc.QuickLook (metaVariables, predicateMetaVariables)
@@ -1004,7 +1004,7 @@ checkPatternMethodWithExpected :: Maybe SourceSpan -> Name -> (TcType -> TcM (Tc
 checkPatternMethodWithExpected sp name expectedTypes = do
   let displayName = nameText name
   resolution <- requiredMatchResolution name
-  (actualTy, typeArgs, methodCts) <- inferResolvedPatternMethod sp displayName resolution
+  (actualTy, typeArgs, methodCts) <- instantiateResolvedMethod sp displayName resolution
   (annotationTy, expectedTy) <- expectedTypes actualTy
   methodEq <- wantedMethodEq sp displayName actualTy expectedTy
   let pending = pendingAnnotation annotationTy typeArgs (map ctEvVar methodCts) []
@@ -1028,19 +1028,6 @@ wantedMethodEq sp method actual expected = do
       ev
       (LitOrigin sp)
       sp
-
-inferResolvedPatternMethod :: Maybe SourceSpan -> Text -> Resolved -> TcM (TcType, [TcType], [Ct])
-inferResolvedPatternMethod sp displayName resolution = do
-  mBinder <- lookupResolvedTerm displayName (resolutionTarget resolution)
-  case mBinder of
-    Just (TcIdBinder scheme _) -> do
-      inst <- instantiateWithArgs scheme
-      cts <- mapM (newWanted (OccurrenceOf displayName) sp) (instPreds inst)
-      pure (instType inst, instTypeArgs inst, cts)
-    Just (TcMonoIdBinder ty) ->
-      pure (ty, [], [])
-    Nothing ->
-      abortTc ("resolved " <> T.unpack displayName <> " missing from type environment: " <> show (resolutionTarget resolution))
 
 -- | The resolution of a name that the resolver gives the match of a pattern.
 requiredMatchResolution :: Name -> TcM Resolved
