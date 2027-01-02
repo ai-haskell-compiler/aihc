@@ -1206,11 +1206,10 @@ zonkGlobalTermBinder key = do
 
 -- | Type-check a declaration, returning binding results for value bindings.
 tcDecl :: Decl -> TcM [TcBindingResult]
-tcDecl (DeclValue vd) = tcValueDecl vd
-tcDecl (DeclSourceSpan _ inner) = tcDecl inner
-tcDecl (DeclTc _ inner) = tcDecl inner
-tcDecl (DeclError _ inner) = tcDecl inner
-tcDecl _ = pure []
+tcDecl decl =
+  case peelDeclSourceSpan decl of
+    DeclValue valueDecl -> tcValueDecl valueDecl
+    _ -> pure []
 
 -- | Type-check a value declaration.
 tcValueDecl :: ValueDecl -> TcM [TcBindingResult]
