@@ -69,12 +69,19 @@ quoteLibraryModules =
     "GHC.Internal.TH.Lift"
   ]
 
+-- | The package of 'quoteLibraryModules'.
+quoteLibraryPackage :: Text
+quoteLibraryPackage = "aihc-internal"
+
 -- | The imports that give the names of the new expressions. The functions
 -- of @GHC.Internal.TH.Lib@ have the types of
 -- @Language.Haskell.TH.Lib.Internal@, not of the public module.
+--
+-- The imports of the quote library name its package. A different package
+-- can have modules with the same names, as @ghc-lib-parser@ has.
 quoteImports :: [ImportDecl]
 quoteImports =
-  map (qualified quoteAlias) quoteLibraryModules
+  [(qualified quoteAlias name) {importDeclPackage = Just quoteLibraryPackage} | name <- quoteLibraryModules]
     <> [ qualified quoteMaybeAlias "Data.Maybe",
          qualified quoteErrorAlias "GHC.Err",
          qualified quoteBaseAlias "GHC.Base"

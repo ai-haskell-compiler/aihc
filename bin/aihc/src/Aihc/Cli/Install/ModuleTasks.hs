@@ -333,7 +333,7 @@ addQuoteImports library source modu
     -- 'Aihc.Th.Splices.typedSpliceResult'.
     moduleHasQuote modu || moduleHasTypedSplice modu =
       ( source
-          { sourceModuleImports = nub (sourceModuleImports source <> [(Nothing, importDeclModule importDecl) | importDecl <- quoteImports]),
+          { sourceModuleImports = nub (sourceModuleImports source <> [(importDeclPackage importDecl, importDeclModule importDecl) | importDecl <- quoteImports]),
             sourceModuleLoad = (\loaded -> loaded {loadedModuleTree = addImports (loadedModuleTree loaded)}) <$> sourceModuleLoad source
           },
         addImports modu

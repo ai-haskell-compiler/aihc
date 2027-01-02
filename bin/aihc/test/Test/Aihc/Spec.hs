@@ -1333,6 +1333,11 @@ test_buildSpliceReexportedModule getStore =
 -- import of its quasi-quoter. Before, the splice module did not get that
 -- import, and its name resolution failed.
 --
+-- The package quoter also has a module with the name
+-- @GHC.Internal.TH.Syntax@, as @ghc-lib-parser@ has. The splice module
+-- imports the module of @aihc-internal@ with this name. Before, the import
+-- was ambiguous, and @ormolu@ did not compile.
+--
 -- The splices of quoter run in the engine. The engine store holds the core
 -- libraries of the engine. Without them, the test compiles these libraries
 -- for @wasm32-wasip3@.
