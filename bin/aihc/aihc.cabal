@@ -811,6 +811,13 @@ library package-plan
   other-modules:
     Aihc.PackagePlan.EmbeddedCoreLibs
     Aihc.PackagePlan.Patch
+    Aihc.PackagePlan.Solver.Check
+    Aihc.PackagePlan.Solver.Description
+    Aihc.PackagePlan.Solver.Explain
+    Aihc.PackagePlan.Solver.Flag
+    Aihc.PackagePlan.Solver.Memo
+    Aihc.PackagePlan.Solver.Term
+    Aihc.PackagePlan.Solver.Types
 
   hs-source-dirs: libs/package-plan/src
   build-depends:
