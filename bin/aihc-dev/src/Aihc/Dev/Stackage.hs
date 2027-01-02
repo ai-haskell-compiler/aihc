@@ -29,13 +29,14 @@ where
 import Aihc.Dev.Stackage.Corpus
 import Aihc.Dev.Stackage.Measure (measureCorpus, selectPackages)
 import Aihc.Dev.Stackage.Prepare (PrepareOptions (..), prepareCorpus)
-import Aihc.Dev.Stackage.Report (corpusLines, count, decimals, renderReport, summarizeEvents)
+import Aihc.Dev.Stackage.Report (Tally, addEvent, corpusLines, corpusSize, count, decimals, emptyTally, renderProgress, renderReport, summarizeEvents, tallyCoverage)
 import Aihc.Dev.Stackage.Snapshot (loadSnapshot, resolveSnapshot)
 import Aihc.Native (Amd64Level (..), NativeTarget (..), hostNativeTarget, nativeTargetStoreDirectory, renderNativeTarget)
 import Control.Concurrent (threadDelay)
-import Control.Exception (bracket)
+import Control.Exception (bracket, evaluate)
 import Control.Monad (unless, when)
 import Data.ByteString qualified as BS
+import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.List (foldl')
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isNothing, mapMaybe)
@@ -50,9 +51,9 @@ import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileE
 import System.Environment (getExecutablePath)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
-import System.IO (IOMode (ReadMode), SeekMode (AbsoluteSeek), hFlush, hSeek, stdout, withBinaryFile)
+import System.IO (IOMode (ReadMode), SeekMode (AbsoluteSeek), hFlush, hIsTerminalDevice, hSeek, stdout, withBinaryFile)
 import System.Posix.Signals (sigKILL, signalProcess)
-import System.Process (getPid, getProcessExitCode, spawnProcess, waitForProcess)
+import System.Process (ProcessHandle, getPid, getProcessExitCode, spawnProcess, waitForProcess)
 
 data StackageAction
   = -- | Make the corpus.
@@ -172,6 +173,38 @@ data Stopped
   | OutOfTime
   | Broken !String
 
+-- | The part of the terminal that a run writes again and again.
+data Screen = Screen
+  { -- | A file or a pipe gets no live status.
+    screenLive :: !Bool,
+    -- | The number of lines on the terminal, and the time at which they came.
+    screenDrawn :: !(IORef (Int, Double))
+  }
+
+newScreen :: IO Screen
+newScreen = Screen <$> hIsTerminalDevice stdout <*> newIORef (0, 0)
+
+-- | Remove the lines, for a different message in their place.
+clearScreen :: Screen -> IO ()
+clearScreen screen = do
+  (height, _) <- readIORef (screenDrawn screen)
+  when (height > 0) $ do
+    TIO.putStr ("\ESC[" <> T.pack (show height) <> "A\ESC[J")
+    hFlush stdout
+  writeIORef (screenDrawn screen) (0, 0)
+
+-- | Put the lines in the place of the earlier lines, at most two times in
+-- each second.
+drawScreen :: Screen -> Double -> [Text] -> IO ()
+drawScreen screen now content = do
+  (height, drawn) <- readIORef (screenDrawn screen)
+  when (screenLive screen && now - drawn >= 0.5) $ do
+    -- The terminal must not put a long line on two lines. Then the number
+    -- of lines would be wrong.
+    TIO.putStr (T.concat (["\ESC[" <> T.pack (show height) <> "A" | height > 0] <> ["\ESC[?7l"] <> [line <> "\ESC[K\n" | line <- content] <> ["\ESC[J\ESC[?7h"]))
+    hFlush stdout
+    writeIORef (screenDrawn screen) (length content, now)
+
 measure :: StackageOptions -> Text -> Phase -> StatePaths -> IO ()
 measure options name phase paths = do
   corpus <- selectPackages (stackagePackages options) <$> readCorpus (stateIndex paths)
@@ -186,7 +219,9 @@ measure options name phase paths = do
   TIO.putStrLn ("Measure " <> phaseName phase <> " on " <> name <> " with one core, at most " <> decimals 1 (stackageTimeout options) <> " min")
   hFlush stdout
   started <- getMonotonicTime
-  stopped <- supervise options phase paths corpus (started + 60 * stackageTimeout options)
+  screen <- newScreen
+  stopped <- supervise options phase paths corpus screen started (started + 60 * stackageTimeout options)
+  clearScreen screen
   ended <- getMonotonicTime
   events <- mapMaybe parseEvent . T.lines <$> readText (stateEvents paths)
   failures <- filter (failureHides phase) <$> readFailures (stateFailures paths)
@@ -206,24 +241,26 @@ measure options name phase paths = do
 -- | Run the measured process until the corpus or the time ends. A module
 -- group that stops the process, or that uses more than its time, becomes a
 -- known failure.
-supervise :: StackageOptions -> Phase -> StatePaths -> [CorpusPackage] -> Double -> IO Stopped
-supervise options phase paths corpus deadline = loop
+supervise :: StackageOptions -> Phase -> StatePaths -> [CorpusPackage] -> Screen -> Double -> Double -> IO Stopped
+supervise options phase paths corpus screen started deadline = loop emptyTally
   where
+    total = corpusSize corpus
     modulesOf = Map.fromList [(corpusIdentity package, map corpusModuleName (corpusModules package)) | package <- corpus]
-    loop = do
+    loop tally = do
       program <- getExecutablePath
       offset <- eventsSize
-      outcome <- bracket (spawnProcess program arguments) kill (watch offset "" Nothing)
+      outcome <- bracket (spawnProcess program arguments) kill (watch offset "" Nothing tally)
       case outcome of
         Left stopped -> pure stopped
-        Right (kind, work) ->
+        Right (kind, work, reached) ->
           case work of
             Nothing -> pure (Broken ("the measured process stopped before its first package (" <> T.unpack kind <> ")"))
             Just (Work at package modules _ _) -> do
               appendFailure (stateFailures paths) (Failure at package modules kind (if kind == "timeout" then "no result after " <> decimals 0 (stackageUnitTimeout options) <> " s" else "the process stopped"))
+              clearScreen screen
               TIO.putStrLn ("  " <> kind <> ": " <> package <> " " <> T.take 80 (T.intercalate "+" modules))
               hFlush stdout
-              loop
+              loop reached
     arguments =
       ["stackage-worker", "--target", renderNativeTarget (corpusTarget (stackageTarget options)), T.unpack (phaseName phase), stateRoot paths]
         <> map T.unpack (stackagePackages options)
@@ -238,7 +275,8 @@ supervise options phase paths corpus deadline = loop
       if exists then getFileSize (stateEvents paths) else pure 0
 
     -- The current work is the last event and the time at which it came.
-    watch offset partial current process = do
+    watch :: Integer -> BS.ByteString -> Maybe Work -> Tally -> ProcessHandle -> IO (Either Stopped (Text, Maybe Work, Tally))
+    watch offset partial current tally process = do
       exit <- getProcessExitCode process
       size <- eventsSize
       new <- if size > offset then readFrom offset (fromInteger (size - offset)) else pure ""
@@ -246,12 +284,18 @@ supervise options phase paths corpus deadline = loop
       let (complete, rest) = BS.breakEnd (== 10) (partial <> new)
           events = mapMaybe parseEvent (T.lines (TE.decodeUtf8Lenient complete))
           next = foldl' (follow now) current events
+          reached = foldl' addEvent tally events
+      -- Without a live status, nothing else evaluates the tally here.
+      _ <- evaluate reached
+      drawScreen screen now (renderProgress phase total (tallyCoverage reached) (now - started) (workLine now <$> next))
       if
         | RunFinished `elem` events -> Left RunComplete <$ waitForProcess process
         | now >= deadline -> pure (Left OutOfTime)
-        | Just code <- exit -> pure (Right (if code == ExitSuccess then "stop" else "crash", next))
-        | Just work <- next, now - workSince work > stackageUnitTimeout options -> pure (Right ("timeout", next))
-        | otherwise -> threadDelay 50000 >> watch size rest next process
+        | Just code <- exit -> pure (Right (if code == ExitSuccess then "stop" else "crash", next, reached))
+        | Just work <- next, now - workSince work > stackageUnitTimeout options -> pure (Right ("timeout", next, reached))
+        | otherwise -> threadDelay 50000 >> watch size rest next reached process
+    workLine now (Work at package modules loads since) =
+      (at, package <> (if loads then "" else " " <> T.intercalate "+" modules), now - since)
     readFrom offset size = withBinaryFile (stateEvents paths) ReadMode $ \handle -> hSeek handle AbsoluteSeek offset >> BS.hGet handle size
     -- A module group starts one time for each of its phases. The time limit
     -- is for all of its phases. The process reads the imports of a package

@@ -121,7 +121,10 @@ If the snapshot is not prepared, they stop with an error.
 Only one `aihc-dev stackage` command can use the state of a snapshot at the same time.
 A second command stops with an error.
 
-Each command also runs the phases before its phase.
+The name of the command is the last phase of the run.
+Each command also runs the phases before that phase, and the report has the time of each of them.
+Thus one run of `codegen` measures all the phases, and no phase runs two times.
+To stop after name resolution, use `resolve`.
 The packages run in dependency order.
 Each run makes all interfaces again, thus it uses no result of an earlier run.
 
@@ -144,6 +147,11 @@ The option `--timeout` sets the time limit of the run.
 The default is 10 minutes.
 This is not sufficient for the full corpus after `resolve`, thus use `--timeout` or `--package`.
 At the limit, the command prints the results for the completed part.
+
+If the output is a terminal, the command shows a live status.
+The status has the number of complete modules, the time and the speed of each phase until now, and the current work.
+The status changes when a module group is complete.
+A pipe or a file gets only the report.
 
 ## Failures
 
