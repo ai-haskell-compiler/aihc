@@ -1063,43 +1063,31 @@ coldSaves encoded poolSize volatileCount preservedCost pairedSaves starts ends o
               when (not held && saved) (addTo free number (1 `shiftL` bit))
       -- The values live after each cold call, from a walk back through
       -- every block that has one.
-      !scratch <- newBits 1 valueCount
       result <- newSTRef []
-      forBlocks encoded $ \index -> do
-        let first = encBlockInstructions encoded ! index
-            end = encBlockInstructions encoded ! (index + 1)
-        when (anyCall isColdCall encoded first end) $ do
-          clearRow scratch 0
-          traverse_ (\sets -> forLive sets liveOut index (setBit scratch 0)) live
-          forRow (encTerminatorReads encoded) index (setBit scratch 0)
-          forDownFrom (end - 1) first $ \number -> do
-            forRow (encResults encoded) number (clearBit scratch 0)
-            let convention = encInstructionCall encoded ! number
-            when (isColdCall convention) $ do
-              clobbered <- newSTRef []
-              forBits scratch 0 $ \value -> do
-                !register <- readInt assigned value
-                when (register >= 0 && (convention == callColdAihc || register < volatileCount)) $
-                  modifySTRef' clobbered (register :)
-              registers <- reverse <$> readSTRef clobbered
-              -- Paired saves go to the frame two at a time, so only the
-              -- odd one out takes a register, which may spare the frame a
-              -- slot.
-              let count = length registers
-                  allowed
-                    | pairedSaves = count `mod` 2
-                    | otherwise = count
-              mask <- if convention == callColdC then readInt free number else pure 0
-              let place _ _ [] = pure []
-                  place left bits (register : rest)
-                    | left > 0 && bits /= 0 = do
-                        let bit = countTrailingZeros bits
-                        writeFlag used (volatileCount + bit) True
-                        ((register, volatileCount + bit) :) <$> place (left - 1) (bits .&. complement (1 `shiftL` bit)) rest
-                    | otherwise = ((register, -1) :) <$> place left bits rest
-              pairs <- place allowed mask registers
-              when (count > 0) (modifySTRef' result ((number, pairs) :))
-            forRow (encReads encoded) number (setBit scratch 0)
+      forCallsBackward isColdCall encoded live $ \number convention forLiveValues -> do
+        clobbered <- newSTRef []
+        forLiveValues $ \value -> do
+          !register <- readInt assigned value
+          when (register >= 0 && (convention == callColdAihc || register < volatileCount)) $
+            modifySTRef' clobbered (register :)
+        registers <- reverse <$> readSTRef clobbered
+        -- Paired saves go to the frame two at a time, so only the
+        -- odd one out takes a register, which may spare the frame a
+        -- slot.
+        let count = length registers
+            allowed
+              | pairedSaves = count `mod` 2
+              | otherwise = count
+        mask <- if convention == callColdC then readInt free number else pure 0
+        let place _ _ [] = pure []
+            place left bits (register : rest)
+              | left > 0 && bits /= 0 = do
+                  let bit = countTrailingZeros bits
+                  writeFlag used (volatileCount + bit) True
+                  ((register, volatileCount + bit) :) <$> place (left - 1) (bits .&. complement (1 `shiftL` bit)) rest
+              | otherwise = ((register, -1) :) <$> place left bits rest
+        pairs <- place allowed mask registers
+        when (count > 0) (modifySTRef' result ((number, pairs) :))
       readSTRef result
 
 -- | How many entries of a row equal a number.
@@ -1135,24 +1123,34 @@ callCrossings encoded live = do
   let valueCount = encValues encoded
   !crossed <- newInts valueCount 0
   !cold <- newInts valueCount 0
-  !scratch <- newBits 1 valueCount
+  forCallsBackward (/= callNone) encoded live $ \_ convention forLiveValues ->
+    forLiveValues $ \value ->
+      if isColdCall convention
+        then addTo cold value 1
+        else readInt crossed value >>= writeInt crossed value . (.|. if convention == callAihc then crossesAihc else crossesC)
+  (,) <$> freezeInts crossed <*> freezeInts cold
+
+-- | Run an action for each instruction whose call convention the predicate
+-- accepts, from a walk back through each block that has one. The action gets
+-- the number of the instruction, the convention, and a loop over the values
+-- that live across the call: the live values after the call without its
+-- results.
+{-# INLINE forCallsBackward #-}
+forCallsBackward :: (Int -> Bool) -> Encoded -> Maybe (Live s) -> (Int -> Int -> ((Int -> ST s ()) -> ST s ()) -> ST s ()) -> ST s ()
+forCallsBackward accepts encoded live action = do
+  !scratch <- newBits 1 (encValues encoded)
   forBlocks encoded $ \index -> do
     let first = encBlockInstructions encoded ! index
         end = encBlockInstructions encoded ! (index + 1)
-    when (anyCall (/= callNone) encoded first end) $ do
+    when (anyCall accepts encoded first end) $ do
       clearRow scratch 0
       traverse_ (\sets -> forLive sets liveOut index (setBit scratch 0)) live
       forRow (encTerminatorReads encoded) index (setBit scratch 0)
       forDownFrom (end - 1) first $ \number -> do
         forRow (encResults encoded) number (clearBit scratch 0)
         let convention = encInstructionCall encoded ! number
-        when (convention /= callNone) $
-          forBits scratch 0 $ \value ->
-            if isColdCall convention
-              then addTo cold value 1
-              else readInt crossed value >>= writeInt crossed value . (.|. if convention == callAihc then crossesAihc else crossesC)
+        when (accepts convention) (action number convention (forBits scratch 0))
         forRow (encReads encoded) number (setBit scratch 0)
-  (,) <$> freezeInts crossed <*> freezeInts cold
 
 crossesAihc, crossesC :: Int
 crossesAihc = 1
