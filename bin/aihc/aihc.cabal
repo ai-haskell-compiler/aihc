@@ -525,6 +525,7 @@ library
     Aihc.Fc.Desugar.Value.Pattern
     Aihc.Fc.Desugar.Value.Reference
     Aihc.Grin.Analysis
+    Aihc.Grin.Parallel
     Aihc.Lir.Convert
     Aihc.Lir.Division
     Aihc.Lir.Flat

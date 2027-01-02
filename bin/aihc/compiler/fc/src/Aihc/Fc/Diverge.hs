@@ -29,6 +29,7 @@ module Aihc.Fc.Diverge
     divergingArityWith,
     diverges,
     bottomAt,
+    bottomCandidates,
     floatBottoms,
     exprTypeVariables,
   )
@@ -39,13 +40,13 @@ import Aihc.Fc.Name
 import Aihc.Fc.Size (exprSize, isLiftedType, isStrictBinder)
 import Aihc.Fc.StrictField (evaluateStrictFieldNames)
 import Aihc.Fc.Syntax
+import Aihc.Fc.Tidy (tidyDeclaration)
 import Aihc.Fc.Traverse (anySubexpression)
 import Aihc.Fc.TypeOf (TypeEnv (..), exprType, extendBinder, reduceType, repOf, substTypes, viewForAll, viewFun)
 import Aihc.Fc.Views (castedSpine, collectSpine)
 import Aihc.Fc.Wired (runtimeRepConstructor, typeConstructor)
 import Aihc.Tc.Types (Unique (..))
-import Aihc.Util.Parallel (parallelMap)
-import Control.Monad (foldM, guard, zipWithM)
+import Control.Monad (foldM, guard)
 import Control.Monad.Trans.State.Strict (State, execState, get, modify', put, runState)
 import Data.Containers.ListUtils (nubOrdOn)
 import Data.Either (isLeft, lefts, rights)
@@ -286,29 +287,69 @@ sameType env left right = reduceType env left == reduceType env right
 -- because the new function cannot take it as a parameter. The new
 -- function takes the type variables that the call needs and its free
 -- local variables, in the order of their binders.
-floatBottoms :: TypeEnv -> Diverging -> Program -> Program
-floatBottoms env0 known program =
-  let names = Set.fromList [valName declaration | DeclVal declaration <- programDecls program]
-      -- The first walk of a declaration reads no other declaration, so the
-      -- walks run in parallel. The candidates stay in the order of the
-      -- declarations.
-      candidates = parallelMap candidatesOf (programDecls program)
-      groups = List.foldl' addCandidate [] (concat candidates)
-      (decls, final) = runState (zipWithM (floatFrom groups) candidates (programDecls program)) (FloatState names [] [])
-   in program {programDecls = decls <> reverse (floatDecls final)}
+--
+-- Each declaration comes with its candidates, see 'bottomCandidates'. The
+-- caller gives a tidy declaration if it has no candidate. The other
+-- declarations and the new functions get their tidy here.
+floatBottoms :: TypeEnv -> Diverging -> [(Decl, [Expr])] -> [Decl]
+floatBottoms env known program =
+  let names = Set.fromList [valName declaration | (DeclVal declaration, _) <- program]
+      groups = List.foldl' addCandidate [] (concatMap snd program)
+      (decls, final) = runState (mapM (floatFrom groups) program) (FloatState names [] [])
+   in decls <> map tidyDeclaration (reverse (floatDecls final))
   where
-    candidatesOf decl = reverse (execState (traverseDecl collect decl) [])
     -- The two walks find the same candidates. Thus the second walk of a
     -- declaration without a candidate changes nothing, and most
     -- declarations have no candidate.
-    floatFrom groups found decl
+    floatFrom groups (decl, found)
       | null found = pure decl
-      | otherwise = traverseDecl (float groups) decl
-    traverseDecl :: (Monad m) => (Name -> [Scoped] -> TypeEnv -> Expr -> m (Maybe Expr)) -> Decl -> m Decl
-    traverseDecl visit decl =
-      case decl of
-        DeclVal value -> (\body -> DeclVal value {valBody = body}) <$> root visit (valName value) [] env0 (valBody value)
-        _ -> pure decl
+      | otherwise = tidyDeclaration <$> traverseBottoms env known (float groups) decl
+    -- Each group holds one candidate and the number of candidates that are
+    -- the same up to their free variables.
+    addCandidate groups expr =
+      case List.break (\(representative, _) -> isJust (sameCall representative expr)) groups of
+        (before, (representative, count) : after) -> before <> ((representative, count + 1 :: Int) : after)
+        _ -> groups <> [(expr, 1)]
+    float groups owner scope scopeEnv expr =
+      case [count | (representative, count) <- groups, isJust (sameCall representative expr)] of
+        count : _
+          | count >= 2 || exprSize scopeEnv expr > floatAloneLimit -> do
+              st <- get
+              case listToMaybe [call | moved <- floatMoved st, Just call <- [callOf scopeEnv moved expr]] of
+                Just call -> pure (Just call)
+                Nothing -> newFunction owner scope scopeEnv expr
+        _ -> pure Nothing
+    newFunction owner scope scopeEnv expr =
+      case floatedFunction scopeEnv scope expr of
+        Nothing -> pure Nothing
+        Just (ty, body, typeParameters, generality, parameters) -> do
+          name <- freshFloatName owner
+          let declaration = DeclVal (ValDecl Private name ty body (InlineNever NeverActive))
+              moved = Moved name expr typeParameters generality parameters
+          modify' (\st -> st {floatDecls = declaration : floatDecls st, floatMoved = moved : floatMoved st})
+          pure (callOf scopeEnv moved expr)
+
+-- | The candidates of 'floatBottoms' in a declaration, in the order of the
+-- walk. The walk reads no other declaration, so a pass can find the
+-- candidates of the declarations in parallel.
+bottomCandidates :: TypeEnv -> Diverging -> Decl -> [Expr]
+bottomCandidates env known decl = reverse (execState (traverseBottoms env known collect decl) [])
+  where
+    -- The walk records each candidate and moves nothing.
+    collect :: Name -> [Scoped] -> TypeEnv -> Expr -> State [Expr] (Maybe Expr)
+    collect _ _ _ expr = do
+      modify' (expr :)
+      pure Nothing
+
+-- | Visit each candidate of 'floatBottoms' in a declaration. A visit gives
+-- the expression that takes the place of the candidate, or 'Nothing' if
+-- the walk goes on into the candidate.
+traverseBottoms :: (Monad m) => TypeEnv -> Diverging -> (Name -> [Scoped] -> TypeEnv -> Expr -> m (Maybe Expr)) -> Decl -> m Decl
+traverseBottoms env0 known visitCandidate decl =
+  case decl of
+    DeclVal value -> (\body -> DeclVal value {valBody = body}) <$> root visitCandidate (valName value) [] env0 (valBody value)
+    _ -> pure decl
+  where
     root visit owner scope env expr =
       case expr of
         ExLam binder body -> ExLam binder <$> root visit owner (scope <> [ScopedValue binder]) (extendBinder env binder) body
@@ -366,35 +407,6 @@ floatBottoms env0 known program =
         (ExVar name, _) -> Map.member name known
         (ExForeignCall call _ _, []) -> isRaise call
         _ -> False
-    -- The first walk records each candidate and moves nothing.
-    collect :: Name -> [Scoped] -> TypeEnv -> Expr -> State [Expr] (Maybe Expr)
-    collect _ _ _ expr = do
-      modify' (expr :)
-      pure Nothing
-    -- Each group holds one candidate and the number of candidates that are
-    -- the same up to their free variables.
-    addCandidate groups expr =
-      case List.break (\(representative, _) -> isJust (sameCall representative expr)) groups of
-        (before, (representative, count) : after) -> before <> ((representative, count + 1 :: Int) : after)
-        _ -> groups <> [(expr, 1)]
-    float groups owner scope env expr =
-      case [count | (representative, count) <- groups, isJust (sameCall representative expr)] of
-        count : _
-          | count >= 2 || exprSize env expr > floatAloneLimit -> do
-              st <- get
-              case listToMaybe [call | moved <- floatMoved st, Just call <- [callOf env moved expr]] of
-                Just call -> pure (Just call)
-                Nothing -> newFunction owner scope env expr
-        _ -> pure Nothing
-    newFunction owner scope env expr =
-      case floatedFunction env scope expr of
-        Nothing -> pure Nothing
-        Just (ty, body, typeParameters, generality, parameters) -> do
-          name <- freshFloatName owner
-          let declaration = DeclVal (ValDecl Private name ty body (InlineNever NeverActive))
-              moved = Moved name expr typeParameters generality parameters
-          modify' (\st -> st {floatDecls = declaration : floatDecls st, floatMoved = moved : floatMoved st})
-          pure (callOf env moved expr)
 
 -- | Whether two calls are the same up to the names of their free local
 -- variables and type variables, and the correspondence of those names.

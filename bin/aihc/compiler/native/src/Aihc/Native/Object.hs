@@ -59,6 +59,8 @@ module Aihc.Native.Object
     ascendingRelocations,
     SectionRole (..),
     Symbol (..),
+    pokeWord32,
+    pokeWord64,
   )
 where
 
@@ -73,15 +75,17 @@ import Data.ByteString.Short (toShort)
 import Data.ByteString.Short.Internal (ShortByteString (SBS), fromShort)
 import Data.Int (Int32, Int64, Int8)
 import Data.IntMap.Strict qualified as IntMap
-import Data.List (mapAccumL, sortOn)
+import Data.List (mapAccumL, sortBy, sortOn)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Primitive.ByteArray (ByteArray (..), MutableByteArray (..), copyByteArray, copyMutableByteArray, moveByteArray, newByteArray, newPinnedByteArray, readByteArray, sizeofByteArray, unsafeFreezeByteArray, writeByteArray)
 import Data.Primitive.MutVar (MutVar, modifyMutVar', newMutVar, readMutVar, writeMutVar)
+import Data.Ord (comparing)
 import Data.Primitive.PrimArray (MutablePrimArray, newPrimArray, readPrimArray, setPrimArray, writePrimArray)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Vector qualified as V
 import Data.Vector.Generic.Mutable qualified as MG
 import Data.Vector.Mutable qualified as MV
 import Data.Vector.Unboxed qualified as U
@@ -1443,6 +1447,15 @@ resolveSections object nameOf starts relocated = go []
             Right False -> resolveFrom section columns (index + 1) count kept
             Right True -> resolveFrom section columns (index + 1) count (kept + 1)
 
+-- | The numbers below a count, in the order of their decimal texts.
+decimalOrder :: Int -> [Int]
+decimalOrder count = concatMap from [0 .. 9]
+  where
+    from number
+      | number >= count = []
+      | number == 0 = [0]
+      | otherwise = number : concatMap from [10 * number .. 10 * number + 9]
+
 -- | Join the images of the parts of one object into one image, in the
 -- order of the list. Each part must come from 'layoutObjectWith' with the
 -- flag, so that each private name keeps its text.
@@ -1461,13 +1474,27 @@ mergeImages :: Bool -> [Image] -> Either ObjectError Image
 mergeImages keepNames images = do
   -- The global definitions, and the private definitions, by name.
   globals <- foldl addGlobalDefinition (Right Map.empty) [(name', entry) | (entry, symbol) <- zip [0 ..] definitions, symbolGlobal symbol, let name' = symbolName symbol]
-  let privates = Map.fromListWith (flip (<>)) [(symbolName symbol, [entry]) | (entry, symbol) <- zip [0 ..] definitions, not (symbolGlobal symbol)]
+  -- The private definitions, in the order of their names, then of their
+  -- entries. The names of each part ascend, so the sort only joins the
+  -- parts.
+  let privates = V.fromList (sortBy (comparing (symbolName . snd)) [(entry, symbol) | (entry, symbol) <- zip [0 :: Int ..] definitions, not (symbolGlobal symbol)])
+      privateName = symbolName . snd . V.unsafeIndex privates
       resolve name' = case Map.lookup name' globals of
         Just entry -> Right (Just entry)
-        Nothing -> case Map.lookup name' privates of
-          Just [entry] -> Right (Just entry)
-          Just _ -> Left (ObjectDuplicateSymbol name')
-          Nothing -> Right Nothing
+        Nothing
+          | not (isPrivateAt first) -> Right Nothing
+          | isPrivateAt (first + 1) -> Left (ObjectDuplicateSymbol name')
+          | otherwise -> Right (Just (fst (V.unsafeIndex privates first)))
+          where
+            first = firstPrivate name' 0 (V.length privates)
+            isPrivateAt index = index < V.length privates && privateName index == name'
+      -- The first private definition whose name is not before a name.
+      firstPrivate name' lower upper
+        | lower >= upper = lower
+        | privateName middle < name' = firstPrivate name' (middle + 1) upper
+        | otherwise = firstPrivate name' lower middle
+        where
+          middle = (lower + upper) `div` 2
   -- The entry of each symbol of each part: a definition, or an undefined
   -- symbol of the join, by its name. The definitions of a part follow the
   -- definitions of the parts before it, in the order of its symbols.
@@ -1493,21 +1520,24 @@ mergeImages keepNames images = do
   let undefinedNames = Set.toAscList (Set.fromList [name' | entries' <- resolved, Right name' <- entries'])
       undefinedEntries = Map.fromList (zip undefinedNames [length definitions ..])
       entryOf = either id (undefinedEntries Map.!)
-      privateNames =
-        Map.fromList
-          ( zip
-              (sortOn (\entry -> (symbolName (definitionArray ! entry), entry)) [entry | (entry, symbol) <- zip [0 ..] definitions, not (symbolGlobal symbol)])
-              ["l" <> T.show index | index <- [0 :: Int ..]]
+      byName = sortBy (comparing (symbolName . snd) <> comparing fst)
+      publicSymbols =
+        byName
+          ( [(entry, symbol) | (entry, symbol) <- zip [0 ..] definitions, symbolGlobal symbol]
+              <> zip [length definitions ..] [Symbol name' True Nothing 0 0 False | name' <- undefinedNames]
           )
-      emitted entry symbol
-        | keepNames = symbol
-        | otherwise = maybe symbol (\name' -> symbol {symbolName = name'}) (Map.lookup entry privateNames)
-      entries =
-        [emitted entry symbol | (entry, symbol) <- zip [0 ..] definitions]
-          <> [Symbol name' True Nothing 0 0 False | name' <- undefinedNames]
-      ordered = sortOn (\(entry, symbol) -> (symbolName symbol, entry)) (zip [0 :: Int ..] entries)
+      -- The private symbols, in the order of the names that they get.
+      privateSymbols
+        | keepNames = V.toList privates
+        | otherwise =
+            [ (entry, symbol {symbolName = "l" <> T.show index})
+            | index <- decimalOrder (V.length privates),
+              let (entry, symbol) = V.unsafeIndex privates index
+            ]
+      -- Both lists ascend, so the sort only joins them.
+      ordered = byName (publicSymbols <> privateSymbols)
       positions = U.create $ do
-        vector <- MU.new (length entries)
+        vector <- MU.new (length definitions + length undefinedNames)
         mapM_ (\(position, (entry, _)) -> MU.unsafeWrite vector entry position) (zip [0 :: Int ..] ordered)
         pure vector
       -- The position in the join of each symbol of each part.
@@ -1568,7 +1598,6 @@ mergeImages keepNames images = do
         Just role <- [symbolSection symbol]
       ]
     definitions = map snd definitionList
-    definitionArray = listArray (0, length definitions - 1) definitions :: Array Int Symbol
     addGlobalDefinition found (name', entry) = do
       known <- found
       if Map.member name' known then Left (ObjectDuplicateSymbol name') else Right (Map.insert name' entry known)

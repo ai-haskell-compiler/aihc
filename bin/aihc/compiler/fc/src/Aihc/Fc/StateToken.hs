@@ -28,12 +28,12 @@ where
 import Aihc.Fc.Name
 import Aihc.Fc.Subst (substExpr)
 import Aihc.Fc.Syntax
-import Aihc.Fc.Traverse (anySubexpression)
+import Aihc.Fc.Traverse (anySubexpression, keepUnchanged)
 import Aihc.Fc.TypeOf (TypeEnv, evaluateTypeEnv, substType, typeEnvFromProgram, viewForAll, viewFun)
 import Aihc.Fc.Views (exprValueNames, isRealWorldToken)
 import Aihc.Resolve (PackageId)
 import Aihc.Util.Parallel (parallelMap)
-import Control.Monad.Trans.State.Strict (State, modify', runState)
+import Control.Monad.Trans.State.Strict (State, get, modify', runState)
 import Data.List qualified as List
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Map.Strict (Map)
@@ -56,7 +56,7 @@ stateTokenProgram primPackage program =
   let env = typeEnvFromProgram primPackage program
       -- The walk of a declaration makes no new name, so the declarations
       -- are independent.
-      rewritten = evaluateTypeEnv env `seq` parallelMap (\decl -> let (decl', StateTokenReport readCount touches) = runState (rewriteDecl env decl) (StateTokenReport 0 0) in (decl', readCount, touches)) (programDecls program)
+      rewritten = evaluateTypeEnv env `seq` parallelMap (\decl -> let (decl', StateTokenReport readCount touches) = runState (keepUnchanged get (rewriteDecl env) decl) (StateTokenReport 0 0) in (decl', readCount, touches)) (programDecls program)
       decls = [decl | (decl, _, _) <- rewritten]
       report = StateTokenReport (sum [readCount | (_, readCount, _) <- rewritten]) (sum [touches | (_, _, touches) <- rewritten])
    in (program {programDecls = decls}, report)

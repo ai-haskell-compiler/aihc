@@ -108,10 +108,11 @@ where
 import Aihc.Grin.Analysis (freeExprVars, isSaturatedConstructor, maximumProgramVarUnique)
 import Aihc.Grin.Syntax
 import Aihc.Util.Occurrences qualified as Occurrences
-import Control.Monad (forM, forM_, guard, unless, when, zipWithM_)
+import Control.Monad (foldM, forM, forM_, guard, unless, when, zipWithM_)
 import Control.Monad.ST (ST, runST)
 import Control.Monad.Trans.State.Strict (State, get, modify', put, runState)
-import Data.Foldable (for_)
+import Data.Bits (clearBit, countTrailingZeros, setBit, unsafeShiftL, unsafeShiftR, (.&.), (.|.))
+import Data.Foldable (foldrM, for_)
 import Data.IntSet (IntSet)
 import Data.IntSet qualified as IntSet
 import Data.List qualified as List
@@ -129,6 +130,7 @@ import Data.Vector qualified as V
 import Data.Vector.Mutable qualified as MV
 import Data.Vector.Unboxed qualified as U
 import Data.Vector.Unboxed.Mutable qualified as MU
+import Data.Word (Word64)
 
 -- | The result of the analysis of one program.
 data PointsTo = PointsTo
@@ -499,7 +501,8 @@ data Solver s = Solver
     -- | Cache set sizes. IntSet.size traverses the set at each update.
     solverSetSizes :: !(STRef s (MU.MVector s Int)),
     solverDeltas :: !(STRef s (MV.MVector s IntSet)),
-    solverSuccessors :: !(STRef s (MV.MVector s IntSet)),
+    -- | The edges of each set node. See 'Edges'.
+    solverEdges :: !(Edges s),
     -- | The number of set nodes with an edge to each set node.
     solverPredecessorCount :: !(STRef s (MU.MVector s Int)),
     -- | The predecessor of each set node that has one.
@@ -508,16 +511,22 @@ data Solver s = Solver
     solverOwnInput :: !(STRef s (MU.MVector s Bool)),
     solverTriggers :: !(STRef s (MV.MVector s [Trigger])),
     solverQueued :: !(STRef s (MU.MVector s Bool)),
-    -- | The queued set nodes, by priority. See 'priorityNodes'.
-    solverWorklist :: !(STRef s IntSet),
+    -- | The ranks of the queued set nodes. See 'Worklist'.
+    solverWorklist :: !(Worklist s),
     -- | The position of each set node in a topological order of the graph
     -- at the last search for cycles.
     solverRank :: !(STRef s (MU.MVector s Int)),
-    -- | The rank of the set node 0 if it is not in the last order.
-    solverRankOffset :: !(STRef s Int),
+    -- | The set nodes of the last order, by rank. The rank of each other
+    -- set node is the length of this order plus the set node.
+    solverOrder :: !(STRef s (U.Vector Int)),
     solverIterations :: !(STRef s Int),
     solverLocationCount :: !(STRef s Int),
     solverLocationNodes :: !(STRef s (MV.MVector s (Map GrinNodeTag [Int]))),
+    -- | Whether the node of each location is in weak-head normal form.
+    solverIsValue :: !(STRef s (MU.MVector s Bool)),
+    -- | The set node of the result of the thunk of each location, or
+    -- 'noNode'. It is a copy of an entry of 'solverEvalNodes'.
+    solverEvalResult :: !(STRef s (MU.MVector s Int)),
     -- | The location of each shape of partial application that an apply
     -- site makes, by the site.
     solverShapes :: !(STRef s (MV.MVector s (Map (GrinNodeTag, Int) Int))),
@@ -544,6 +553,182 @@ data Solver s = Solver
     solverCheckedEdges :: !(STRef s Int),
     solverMergedCount :: !(STRef s Int)
   }
+
+-- | The edges between the set nodes.
+--
+-- A large program has millions of edges. The edges of a set node are a list
+-- in arrays of numbers, and a hash table finds an edge that is already
+-- there. The collector does not read such arrays, but it reads and copies
+-- a tree of successors for each set node.
+data Edges s = Edges
+  { -- | The first edge of each set node, or 'noEdge'.
+    edgesFirst :: !(STRef s (MU.MVector s Int)),
+    edgesNext :: !(STRef s (MU.MVector s Int)),
+    edgesSuccessor :: !(STRef s (MU.MVector s Int)),
+    edgesCount :: !(STRef s Int),
+    -- | The edges by their hash, each as one number, or 'noEdge'. The length
+    -- is a power of two, and at most half of the places are in use.
+    edgesTable :: !(STRef s (MU.MVector s Int)),
+    edgesInTable :: !(STRef s Int)
+  }
+
+noEdge :: Int
+noEdge = -1
+
+newEdges :: Int -> ST s (Edges s)
+newEdges capacity =
+  Edges
+    <$> (newSTRef =<< MU.replicate capacity noEdge)
+    <*> (newSTRef =<< MU.replicate capacity noEdge)
+    <*> (newSTRef =<< MU.replicate capacity noEdge)
+    <*> newSTRef 0
+    <*> (newSTRef =<< MU.replicate 1024 noEdge)
+    <*> newSTRef 0
+
+-- | Add an edge. The result is false if the set node has it already.
+insertEdge :: Edges s -> Int -> Int -> ST s Bool
+insertEdge edges from to = do
+  isNew <- insertInTable edges from to
+  when isNew (linkEdge edges from to)
+  pure isNew
+
+-- | Add an edge that is not in the list of the set node. The table can have
+-- the edge from before 'clearEdges'.
+replaceEdge :: Edges s -> Int -> Int -> ST s ()
+replaceEdge edges from to = insertInTable edges from to >> linkEdge edges from to
+
+linkEdge :: Edges s -> Int -> Int -> ST s ()
+linkEdge edges from to = do
+  edge <- readSTRef (edgesCount edges)
+  writeSTRef (edgesCount edges) (edge + 1)
+  ensureUnboxedSize (edgesNext edges) noEdge (edge + 1)
+  ensureUnboxedSize (edgesSuccessor edges) noEdge (edge + 1)
+  firsts <- readSTRef (edgesFirst edges)
+  nexts <- readSTRef (edgesNext edges)
+  successors <- readSTRef (edgesSuccessor edges)
+  MU.write nexts edge =<< MU.read firsts from
+  MU.write successors edge to
+  MU.write firsts from edge
+
+insertInTable :: Edges s -> Int -> Int -> ST s Bool
+insertInTable edges from to = do
+  table <- readSTRef (edgesTable edges)
+  found <- placeOf table key
+  known <- MU.read table found
+  if known == key
+    then pure False
+    else do
+      MU.write table found key
+      used <- readSTRef (edgesInTable edges)
+      writeSTRef (edgesInTable edges) (used + 1)
+      when ((used + 1) * 2 > MU.length table) (grow table)
+      pure True
+  where
+    -- A program has fewer than 2^32 set nodes.
+    key = from `unsafeShiftL` 32 .|. to
+    grow table = do
+      larger <- MU.replicate (2 * MU.length table) noEdge
+      forBelow (MU.length table) $ \index -> do
+        old <- MU.read table index
+        unless (old == noEdge) $ do
+          place <- placeOf larger old
+          MU.write larger place old
+      writeSTRef (edgesTable edges) larger
+
+-- | The place of an edge in a table, or the free place for it.
+placeOf :: MU.MVector s Int -> Int -> ST s Int
+placeOf table key = go (((key `unsafeShiftR` 32) * 0x9E3779B1 + (key .&. 0xFFFFFFFF) * 0x85EBCA6B) .&. mask)
+  where
+    mask = MU.length table - 1
+    go place = do
+      found <- MU.read table place
+      if found == key || found == noEdge then pure place else go ((place + 1) .&. mask)
+
+-- | Do an action for each successor of a set node. The action can add
+-- edges: it does not see the new edges.
+forSuccessors :: Edges s -> Int -> (Int -> ST s ()) -> ST s ()
+forSuccessors edges node action = do
+  firsts <- readSTRef (edgesFirst edges)
+  go =<< MU.read firsts node
+  where
+    go edge
+      | edge == noEdge = pure ()
+      | otherwise = do
+          successors <- readSTRef (edgesSuccessor edges)
+          action =<< MU.read successors edge
+          nexts <- readSTRef (edgesNext edges)
+          go =<< MU.read nexts edge
+{-# INLINE forSuccessors #-}
+
+successorSet :: Edges s -> Int -> ST s IntSet
+successorSet edges node = do
+  found <- newSTRef IntSet.empty
+  forSuccessors edges node (modifySTRef' found . IntSet.insert)
+  readSTRef found
+
+-- | Remove the list of a set node. The table keeps the edges.
+clearEdges :: Edges s -> Int -> ST s ()
+clearEdges edges node = do
+  firsts <- readSTRef (edgesFirst edges)
+  MU.write firsts node noEdge
+
+-- | A set of ranks that gives its smallest rank. Bit @r@ of the first level
+-- is the rank @r@. Each bit of the next level tells whether a word of the
+-- level below it is not zero. Thus the search for the smallest rank reads
+-- a small number of words.
+data Worklist s = Worklist
+  { worklistRanks :: !(STRef s (MU.MVector s Word64)),
+    worklistWords :: !(STRef s (MU.MVector s Word64)),
+    worklistGroups :: !(STRef s (MU.MVector s Word64))
+  }
+
+newWorklist :: ST s (Worklist s)
+newWorklist = Worklist <$> level <*> level <*> level
+  where
+    level = newSTRef =<< MU.replicate 1 0
+
+insertRank :: Worklist s -> Int -> ST s ()
+insertRank worklist rank = do
+  mark (worklistRanks worklist) rank
+  mark (worklistWords worklist) (rank `unsafeShiftR` 6)
+  mark (worklistGroups worklist) (rank `unsafeShiftR` 12)
+  where
+    mark level index = do
+      ensureUnboxedSize level 0 (index `unsafeShiftR` 6 + 1)
+      vector <- readSTRef level
+      MU.modify vector (`setBit` (index .&. 63)) (index `unsafeShiftR` 6)
+
+-- | Take the smallest rank out of the worklist. The result is negative if
+-- the worklist is empty.
+takeFirstRank :: Worklist s -> ST s Int
+takeFirstRank worklist = do
+  ranks <- readSTRef (worklistRanks worklist)
+  rankWords <- readSTRef (worklistWords worklist)
+  groups <- readSTRef (worklistGroups worklist)
+  let firstGroup index
+        | index == MU.length groups = pure (-1)
+        | otherwise = do
+            word <- MU.read groups index
+            if word == 0 then firstGroup (index + 1) else pure (index * 64 + countTrailingZeros word)
+      below vector index = do
+        word <- MU.read vector index
+        pure (index * 64 + countTrailingZeros word)
+      unmark vector index = do
+        word <- MU.read vector (index `unsafeShiftR` 6)
+        let word' = word `clearBit` (index .&. 63)
+        MU.write vector (index `unsafeShiftR` 6) word'
+        pure (word' == 0)
+  group <- firstGroup 0
+  if group < 0
+    then pure (-1)
+    else do
+      wordIndex <- below rankWords group
+      rank <- below ranks wordIndex
+      emptyWord <- unmark ranks rank
+      when emptyWord $ do
+        emptyGroup <- unmark rankWords wordIndex
+        when emptyGroup (() <$ unmark groups group)
+      pure rank
 
 -- | Analyze a program with the widening limit 'widenLimit'. A program
 -- that holds CPS or GC forms, or an explicit @update@, gives 'Nothing'.
@@ -693,6 +878,10 @@ runAnalysis limit program = runST $ do
             }
       }
 
+-- | In place of a set node that is not there.
+noNode :: Int
+noNode = -1
+
 newSolver :: Int -> ST s (Solver s)
 newSolver limit = do
   let capacity = 1024
@@ -701,18 +890,20 @@ newSolver limit = do
     <*> (newSTRef =<< MV.replicate capacity IntSet.empty)
     <*> (newSTRef =<< MU.replicate capacity 0)
     <*> (newSTRef =<< MV.replicate capacity IntSet.empty)
-    <*> (newSTRef =<< MV.replicate capacity IntSet.empty)
+    <*> newEdges capacity
     <*> (newSTRef =<< MU.replicate capacity 0)
     <*> (newSTRef =<< MU.replicate capacity 0)
     <*> (newSTRef =<< MU.replicate capacity False)
     <*> (newSTRef =<< MV.replicate capacity [])
     <*> (newSTRef =<< MU.replicate capacity False)
-    <*> newSTRef IntSet.empty
+    <*> newWorklist
     <*> (newSTRef =<< MU.replicate capacity 0)
-    <*> newSTRef 0
+    <*> newSTRef U.empty
     <*> newSTRef 0
     <*> newSTRef 0
     <*> (newSTRef =<< MV.replicate capacity Map.empty)
+    <*> (newSTRef =<< MU.replicate capacity False)
+    <*> (newSTRef =<< MU.replicate capacity noNode)
     <*> (newSTRef =<< MV.replicate capacity Map.empty)
     <*> (newSTRef =<< MV.replicate capacity Map.empty)
     <*> newSTRef (Large Map.empty Map.empty (Just []) Nothing Nothing Nothing Map.empty)
@@ -757,7 +948,7 @@ newNode solver = do
   ensureSize (solverSets solver) IntSet.empty (node + 1)
   ensureUnboxedSize (solverSetSizes solver) 0 (node + 1)
   ensureSize (solverDeltas solver) IntSet.empty (node + 1)
-  ensureSize (solverSuccessors solver) IntSet.empty (node + 1)
+  ensureUnboxedSize (edgesFirst (solverEdges solver)) noEdge (node + 1)
   ensureSize (solverTriggers solver) [] (node + 1)
   ensureUnboxedSize (solverPredecessorCount solver) 0 (node + 1)
   ensureUnboxedSize (solverPredecessor solver) 0 (node + 1)
@@ -766,8 +957,8 @@ newNode solver = do
   ensureUnboxedSize (solverRepresentative solver) 0 (node + 1)
   ensureUnboxedSize (solverRank solver) 0 (node + 1)
   ranks <- readSTRef (solverRank solver)
-  offset <- readSTRef (solverRankOffset solver)
-  MU.write ranks node (offset + node)
+  order <- readSTRef (solverOrder solver)
+  MU.write ranks node (U.length order + node)
   representatives <- readSTRef (solverRepresentative solver)
   MU.write representatives node node
   pure node
@@ -782,6 +973,8 @@ newLocation solver = do
   location <- readSTRef (solverLocationCount solver)
   writeSTRef (solverLocationCount solver) (location + 1)
   ensureSize (solverLocationNodes solver) Map.empty (location + 1)
+  ensureUnboxedSize (solverIsValue solver) False (location + 1)
+  ensureUnboxedSize (solverEvalResult solver) noNode (location + 1)
   ensureSize (solverShapes solver) Map.empty (location + 1)
   ensureSize (solverOverApplied solver) Map.empty (location + 1)
   pure location
@@ -885,9 +1078,8 @@ addEdge solver from0 to0 = do
   if from == largeNode && to /= largeNode && to /= escapeNode
     then modifySTRef' (solverJoining solver) (to :)
     else unless (from == to) $ do
-      successors <- readAt (solverSuccessors solver) from
-      unless (IntSet.member to successors) $ do
-        modifyAt (solverSuccessors solver) from (const (IntSet.insert to successors))
+      isNew <- insertEdge (solverEdges solver) from to
+      when isNew $ do
         modifySTRef' (solverEdgeCount solver) (+ 1)
         counts <- readSTRef (solverPredecessorCount solver)
         MU.modify counts (+ 1) to
@@ -912,7 +1104,7 @@ placeTrigger :: Solver s -> Int -> Trigger -> ST s ()
 placeTrigger solver node trigger = do
   modifyAt (solverTriggers solver) node (trigger :)
   current <- readAt (solverSets solver) node
-  forSet_ current (seeLocation solver trigger)
+  seeLocations solver current trigger
 
 -- | Add a trigger to the large node. The large node has many locations and
 -- many triggers, thus the triggers of one kind share one trigger and its
@@ -1016,18 +1208,20 @@ addNode solver location tag fieldCount = do
       unless (Map.null nodes) (error "points-to: a location holds one node")
       fields <- mapM (const (newNode solver)) [1 .. fieldCount]
       writeAt (solverLocationNodes solver) location (Map.insert tag fields nodes)
+      valueFlags <- readSTRef (solverIsValue solver)
+      MU.write valueFlags location $ case tag of
+        GrinThunk {} -> False
+        _ -> True
       pure fields
 
 solve :: Solver s -> ST s ()
 solve solver = do
   joinLarge solver
   checkCycles solver
-  worklist <- readSTRef (solverWorklist solver)
-  case IntSet.minView worklist of
+  next <- dequeue solver
+  case next of
     Nothing -> pure ()
-    Just (key, rest) -> do
-      writeSTRef (solverWorklist solver) rest
-      let node = key `mod` priorityNodes
+    Just node -> do
       -- A set node of a merged cycle gave its pending locations to its
       -- representative.
       top <- representative solver node
@@ -1043,15 +1237,46 @@ solve solver = do
           (merged, size) <- mergedSet solver node current new
           if node /= escapeNode && node /= largeNode && size > solverWidenLimit solver
             then enlarge solver node new
-            else do
-              modifyAt (solverSets solver) node (const merged)
-              sizes <- readSTRef (solverSetSizes solver)
-              MU.write sizes node size
-              successors <- readAt (solverSuccessors solver) node
-              forSet_ successors $ \successor -> addPending solver successor new
-              triggers <- readAt (solverTriggers solver) node
-              forM_ triggers $ \trigger -> forSet_ new (seeLocation solver trigger)
+            else spread solver merged size new [node]
       solve solver
+
+-- | Give a set to the set nodes of the list. The last argument before the
+-- list has the locations that are new to each of them.
+--
+-- A successor whose one input is this edge holds the same set at all times,
+-- thus it gets the set here and does not go on the worklist. Most of the set
+-- nodes that the solver took from the worklist were such successors. A
+-- trigger can give another input to a successor that is in the list. Such a
+-- successor then gets the locations as each other successor does.
+spread :: Solver s -> IntSet -> Int -> IntSet -> [Int] -> ST s ()
+spread solver set size new nodes =
+  case nodes of
+    [] -> pure ()
+    node : rest -> do
+      writeAt (solverSets solver) node set
+      sizes <- readSTRef (solverSetSizes solver)
+      MU.write sizes node size
+      copies <- newSTRef []
+      forSuccessors (solverEdges solver) node $ \successor0 -> do
+        successor <- representative solver successor0
+        copy <- isCopy successor
+        if copy then modifySTRef' copies (successor :) else addPendingAt solver successor new
+      triggers <- readAt (solverTriggers solver) node
+      forM_ triggers (seeLocations solver new)
+      waiting <- readSTRef copies
+      spread solver set size new =<< foldM next rest waiting
+  where
+    next found successor = do
+      copy <- isCopy successor
+      if copy then pure (successor : found) else found <$ addPendingAt solver successor new
+    isCopy successor = do
+      counts <- readSTRef (solverPredecessorCount solver)
+      count <- MU.read counts successor
+      ownInputs <- readSTRef (solverOwnInput solver)
+      ownInput <- MU.read ownInputs successor
+      queued <- readSTRef (solverQueued solver)
+      waiting <- MU.read queued successor
+      pure (count == 1 && not ownInput && not waiting)
 
 -- | Join the successors of the large node with it. A join can give the large
 -- node more successors.
@@ -1066,11 +1291,6 @@ joinLarge solver = do
       unless (top == largeNode) (enlarge solver top IntSet.empty)
       joinLarge solver
 
--- | More than the number of set nodes. A key of the worklist is the rank
--- of a set node times this number, plus the set node.
-priorityNodes :: Int
-priorityNodes = 2 ^ (28 :: Int)
-
 -- | Put a set node on the worklist. The solver takes the set nodes in
 -- topological order, so a set node gets the locations of all its
 -- predecessors before it gives them to its successors.
@@ -1078,7 +1298,18 @@ enqueue :: Solver s -> Int -> ST s ()
 enqueue solver node = do
   ranks <- readSTRef (solverRank solver)
   rank <- MU.read ranks node
-  modifySTRef' (solverWorklist solver) (IntSet.insert (rank * priorityNodes + node))
+  insertRank (solverWorklist solver) rank
+
+-- | Take the first set node from the worklist. The set nodes of a merged
+-- cycle have one rank, and it gives their representative.
+dequeue :: Solver s -> ST s (Maybe Int)
+dequeue solver = do
+  first <- takeFirstRank (solverWorklist solver)
+  if first < 0
+    then pure Nothing
+    else do
+      order <- readSTRef (solverOrder solver)
+      pure $! Just $! if first < U.length order then U.unsafeIndex order first else first - U.length order
 
 -- | The fewest new edges that start a search for cycles.
 cycleSearchEdges :: Int
@@ -1099,27 +1330,27 @@ checkCycles solver = do
   when (edges - checked >= max cycleSearchEdges checked) $ do
     writeSTRef (solverCheckedEdges solver) edges
     (components, order) <- cycles solver
+    -- The queued set nodes have ranks of the last order.
+    let takeAll taken = dequeue solver >>= maybe (pure taken) (\node -> takeAll (node : taken))
+    waiting <- takeAll []
     -- Give each set node its rank in the new order.
     count <- readSTRef (solverNodeCount solver)
-    let ranked = length order
     ranks <- readSTRef (solverRank solver)
-    forM_ [0 .. count - 1] $ \node -> MU.write ranks node (ranked + node)
-    zipWithM_ (\rank node -> MU.write ranks node rank) [0 ..] order
-    writeSTRef (solverRankOffset solver) ranked
+    forBelow count $ \node -> MU.write ranks node (U.length order + node)
+    U.imapM_ (\rank node -> MU.write ranks node rank) order
+    writeSTRef (solverOrder solver) order
     -- A merged set node takes the rank of its representative.
     forM_ components $ \members -> for_ (take 1 members) $ \target -> do
       rank <- MU.read ranks target
       forM_ members (\member -> MU.write ranks member rank)
     -- Put the queued set nodes in the new order.
-    worklist <- readSTRef (solverWorklist solver)
-    writeSTRef (solverWorklist solver) IntSet.empty
-    forSet_ worklist $ \key -> enqueue solver (key `mod` priorityNodes)
+    mapM_ (enqueue solver) waiting
     mapM_ (mergeCycle solver) components
 
 -- | The cycles of the graph of representative set nodes, each in order of
 -- its set nodes. The search is Tarjan's algorithm. The escape set node
 -- is not in a cycle: the solver gives it special treatment.
-cycles :: Solver s -> ST s ([[Int]], [Int])
+cycles :: Solver s -> ST s ([[Int]], U.Vector Int)
 cycles solver = do
   count <- readSTRef (solverNodeCount solver)
   indices <- MU.replicate count (-1 :: Int)
@@ -1130,6 +1361,9 @@ cycles solver = do
   componentsRef <- newSTRef []
   orderRef <- newSTRef []
   representatives <- readSTRef (solverRepresentative solver)
+  (starts, targets) <- sortedEdges solver count
+  -- The position of the next edge of each set node.
+  positions <- U.thaw (U.take count starts)
   -- The caller gives a representative set node.
   let eligible node = node /= escapeNode
       start node = do
@@ -1139,7 +1373,6 @@ cycles solver = do
         MU.write lows node index
         modifySTRef' stackRef (node :)
         MU.write onStack node True
-        (,) node <$> readAt (solverSuccessors solver) node
       lower node value = do
         low <- MU.read lows node
         MU.write lows node (min low value)
@@ -1151,37 +1384,79 @@ cycles solver = do
         forM_ members (\member -> MU.write onStack member False)
         unless (null above) (modifySTRef' componentsRef (List.sort members :))
         modifySTRef' orderRef (minimum members :)
-      loop frames =
-        case frames of
-          [] -> pure ()
-          (node, successors) : outer
-            | Just (successor0, rest) <- IntSet.minView successors -> do
-                successor <- representative solver successor0
-                index <- MU.read indices successor
-                if not (eligible successor) || successor == node
-                  then loop ((node, rest) : outer)
-                  else
-                    if index < 0
-                      then do
-                        frame <- start successor
-                        loop (frame : (node, rest) : outer)
-                      else do
-                        on <- MU.read onStack successor
-                        when on (lower node index)
-                        loop ((node, rest) : outer)
-          (node, _) : outer -> do
+      -- The search of a set node, and the set nodes that wait for it.
+      loop node outer = do
+        position <- MU.read positions node
+        if position < U.unsafeIndex starts (node + 1)
+          then do
+            MU.write positions node (position + 1)
+            successor <- representative solver (U.unsafeIndex targets position)
+            index <- MU.read indices successor
+            if not (eligible successor) || successor == node
+              then loop node outer
+              else
+                if index < 0
+                  then start successor >> loop successor (node : outer)
+                  else do
+                    on <- MU.read onStack successor
+                    when on (lower node index)
+                    loop node outer
+          else do
             low <- MU.read lows node
             index <- MU.read indices node
             when (low == index) (pop node)
             case outer of
-              (parent, _) : _ -> lower parent low
               [] -> pure ()
-            loop outer
-  forM_ [0 .. count - 1] $ \node -> do
+              parent : rest -> lower parent low >> loop parent rest
+  forBelow count $ \node -> do
     top <- MU.read representatives node
     index <- MU.read indices node
-    when (top == node && eligible node && index < 0) (start node >>= \frame -> loop [frame])
-  (,) <$> (reverse <$> readSTRef componentsRef) <*> readSTRef orderRef
+    when (top == node && eligible node && index < 0) (start node >> loop node [])
+  (,) <$> (reverse <$> readSTRef componentsRef) <*> (U.fromList <$> readSTRef orderRef)
+
+-- | The edges of all set nodes as two arrays: the position of the first
+-- edge of each set node, and the successor of each edge. The edges of a set
+-- node are in the order of their successors, so the search for cycles
+-- does not depend on the order in which the solver found the edges. The
+-- function sorts all edges by successor and then by set node. Each sort
+-- counts, so it takes time in proportion to the number of edges.
+sortedEdges :: Solver s -> Int -> ST s (U.Vector Int, U.Vector Int)
+sortedEdges solver count = do
+  let edges = solverEdges solver
+      -- Change the number of edges for each key into the first position.
+      accumulate counts = do
+        total <- newSTRef 0
+        forBelow (count + 1) $ \key -> do
+          size <- MU.read counts key
+          position <- readSTRef total
+          MU.write counts key position
+          writeSTRef total (position + size)
+        readSTRef total
+      place counts key = do
+        position <- MU.read counts key
+        MU.write counts key (position + 1)
+        pure position
+  bySuccessor <- MU.replicate (count + 1) 0
+  byNode <- MU.replicate (count + 1) 0
+  forBelow count $ \node -> forSuccessors edges node $ \successor -> do
+    MU.modify bySuccessor (+ 1) successor
+    MU.modify byNode (+ 1) node
+  total <- accumulate bySuccessor
+  _ <- accumulate byNode
+  starts <- U.freeze byNode
+  sources <- MU.new total
+  successors <- MU.new total
+  forBelow count $ \node -> forSuccessors edges node $ \successor -> do
+    position <- place bySuccessor successor
+    MU.write sources position node
+    MU.write successors position successor
+  targets <- MU.new total
+  forBelow total $ \edge -> do
+    node <- MU.read sources edge
+    successor <- MU.read successors edge
+    position <- place byNode node
+    MU.write targets position successor
+  (,) starts <$> U.unsafeFreeze targets
 
 -- | Merge the set nodes of a cycle into the first of them. Each trigger
 -- and each successor of a set node sees the locations of the cycle that
@@ -1194,7 +1469,7 @@ mergeCycle solver members =
     target : others | target == largeNode -> forM_ others (\member -> enlarge solver member IntSet.empty)
     target : others -> do
       oldSets <- mapM (readAt (solverSets solver)) members
-      oldSuccessors <- mapM (readAt (solverSuccessors solver)) members
+      oldSuccessors <- mapM (successorSet (solverEdges solver)) members
       oldTriggers <- mapM (readAt (solverTriggers solver)) members
       oldDeltas <- mapM (readAt (solverDeltas solver)) members
       queued <- readSTRef (solverQueued solver)
@@ -1204,7 +1479,7 @@ mergeCycle solver members =
         MU.write queued member False
         writeAt (solverSets solver) member IntSet.empty
         writeAt (solverDeltas solver) member IntSet.empty
-        writeAt (solverSuccessors solver) member IntSet.empty
+        clearEdges (solverEdges solver) member
         writeAt (solverTriggers solver) member []
       modifySTRef' (solverMergedCount solver) (+ length others)
       -- The set of the target is not the set of one predecessor.
@@ -1214,7 +1489,8 @@ mergeCycle solver members =
           union = IntSet.unions oldSets
           size = IntSet.size union
           pending = IntSet.unions oldDeltas
-      writeAt (solverSuccessors solver) target (IntSet.unions oldSuccessors `IntSet.difference` memberSet)
+      clearEdges (solverEdges solver) target
+      forSet_ (IntSet.unions oldSuccessors `IntSet.difference` memberSet) (replaceEdge (solverEdges solver) target)
       writeAt (solverTriggers solver) target (concat oldTriggers)
       targetQueued <- MU.read queued target
       writeAt (solverDeltas solver) target pending
@@ -1235,7 +1511,14 @@ mergeCycle solver members =
             let extra = union `IntSet.difference` old
             unless (IntSet.null extra) $ do
               forSet_ successors $ \successor -> addPending solver successor extra
-              forM_ triggers $ \trigger -> forSet_ extra (seeLocation solver trigger)
+              forM_ triggers (seeLocations solver extra)
+
+-- | Do an action for each number from zero that is less than the given one.
+forBelow :: Int -> (Int -> ST s ()) -> ST s ()
+forBelow end action = go 0
+  where
+    go index = when (index < end) (action index >> go (index + 1))
+{-# INLINE forBelow #-}
 
 -- | Do an action for each member of a set, from the smallest. A left fold
 -- of an 'IntSet' does not reverse the bits of each word, as a right fold
@@ -1276,11 +1559,11 @@ enlarge solver node new = do
   modifySTRef' (solverWidenedCount solver) (+ 1)
   locations <- readAt (solverSets solver) node
   pending <- readAt (solverDeltas solver) node
-  successors <- readAt (solverSuccessors solver) node
+  successors <- successorSet (solverEdges solver) node
   triggers <- readAt (solverTriggers solver) node
   writeAt (solverSets solver) node IntSet.empty
   writeAt (solverDeltas solver) node IntSet.empty
-  writeAt (solverSuccessors solver) node IntSet.empty
+  clearEdges (solverEdges solver) node
   writeAt (solverTriggers solver) node []
   queued <- readSTRef (solverQueued solver)
   MU.write queued node False
@@ -1289,6 +1572,26 @@ enlarge solver node new = do
   addLocations solver largeNode (IntSet.unions [locations, pending, new])
   forSet_ successors (addEdge solver largeNode)
   forM_ triggers (addLargeTrigger solver)
+
+-- | A trigger sees the locations of a set for the first time.
+--
+-- An evaluation gives the locations of values as one set. Most of the
+-- locations that an evaluation sees are values.
+seeLocations :: Solver s -> IntSet -> Trigger -> ST s ()
+seeLocations solver locations trigger =
+  case trigger of
+    TriggerEval target -> do
+      valueFlags <- readSTRef (solverIsValue solver)
+      let select location (values, others) = do
+            isValue <- MU.read valueFlags location
+            pure (if isValue then (location : values, others) else (values, location : others))
+      (values, others) <- foldrM select ([], []) (IntSet.toAscList locations)
+      case (values, others) of
+        ([], _) -> pure ()
+        (_, []) -> addLocations solver target locations
+        _ -> addLocations solver target (IntSet.fromDistinctAscList values)
+      forM_ others (seeLocation solver trigger)
+    _ -> forSet_ locations (seeLocation solver trigger)
 
 -- | A trigger sees a location for the first time.
 seeLocation :: Solver s -> Trigger -> Int -> ST s ()
@@ -1304,7 +1607,10 @@ fireNode solver trigger location tag fields =
     TriggerEval target ->
       case tag of
         GrinThunk functionName -> do
-          result <- evalNode solver functionName
+          knownResults <- readSTRef (solverEvalResult solver)
+          known <- MU.read knownResults location
+          result <- if known == noNode then evalNode solver functionName else pure known
+          when (known == noNode) (MU.write knownResults location result)
           addEdge solver result target
         _ -> addLocation solver target location
     TriggerCase byConstructor _ ->

@@ -25,12 +25,13 @@ import Aihc.Fc.Name
 import Aihc.Fc.Simplify (safePrimitiveCall)
 import Aihc.Fc.Subst (substExpr)
 import Aihc.Fc.Syntax
+import Aihc.Fc.Traverse (keepUnchanged)
 import Aihc.Fc.TypeOf (TypeEnv (..), lookupHeaderType, reduceType, typeEnvFromProgram)
 import Aihc.Fc.Views (exprValueNames, maxLocalUnique)
 import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types (Unique (..))
 import Control.Monad (foldM)
-import Control.Monad.Trans.State.Strict (State, modify', runState, state)
+import Control.Monad.Trans.State.Strict (State, gets, modify', runState, state)
 import Data.Foldable (foldMap')
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
@@ -63,7 +64,7 @@ cseProgram :: PackageId -> Program -> (Program, CseReport)
 cseProgram primPackage program =
   let env = typeEnvFromProgram primPackage program
       initial = CseState (maxLocalUnique program + 1) (CseReport 0 0)
-      (decls, final) = runState (mapM (cseDecl env) (programDecls program)) initial
+      (decls, final) = runState (mapM (keepUnchanged (gets cseReport) (cseDecl env)) (programDecls program)) initial
    in (program {programDecls = decls}, cseReport final)
 
 cseDecl :: TypeEnv -> Decl -> Cse Decl

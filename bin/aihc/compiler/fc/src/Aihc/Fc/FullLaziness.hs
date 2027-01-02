@@ -11,12 +11,13 @@ import Aihc.Fc.Size (isLiftedType)
 import Aihc.Fc.Subst (substExpr)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
+import Aihc.Fc.Traverse (keepUnchanged)
 import Aihc.Fc.TypeOf (TypeEnv (..), exprType, extendBinder, reduceType, typeEnvFromProgram, viewForAll, viewFun)
 import Aihc.Fc.Views (collectSpine, isConstructorName, maxLocalUnique)
 import Aihc.Resolve (PackageId)
 import Control.Applicative ((<|>))
 import Control.Monad (guard)
-import Control.Monad.Trans.State.Strict (State, get, modify', runState)
+import Control.Monad.Trans.State.Strict (State, get, gets, modify', runState)
 import Data.List qualified as List
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -51,7 +52,7 @@ fullLazinessProgram :: PackageId -> Home -> Program -> (Program, Int)
 fullLazinessProgram primPackage home program =
   let env = typeEnvFromProgram primPackage program
       initial = FloatState home (maxLocalUnique program + 1) (Map.keysSet (teHeaders env)) Map.empty [] 0 Map.empty
-      (decls, final) = runState (mapM (declaration env (programLocations program)) (programDecls program)) initial
+      (decls, final) = runState (mapM (keepUnchanged (gets floatCount) (declaration env (programLocations program))) (programDecls program)) initial
    in (tidyProgram (withFloatLocations final program {programDecls = decls <> reverse (floatDecls final)}), floatCount final)
 
 -- | Add the locations of the new top-level values.
@@ -72,7 +73,7 @@ floatRootLetsProgram :: PackageId -> Home -> Program -> (Program, Int)
 floatRootLetsProgram primPackage home program =
   let env = typeEnvFromProgram primPackage program
       initial = FloatState home (maxLocalUnique program + 1) (Map.keysSet (teHeaders env)) Map.empty [] 0 Map.empty
-      (decls, final) = runState (mapM root (programDecls program)) initial
+      (decls, final) = runState (mapM (keepUnchanged (gets floatCount) root) (programDecls program)) initial
       root decl = case decl of
         DeclVal value -> (\body -> DeclVal value {valBody = body}) <$> floatRootLets env (valName value) (Map.lookup (valName value) (programLocations program)) (valBody value)
         _ -> pure decl
@@ -184,12 +185,13 @@ walk env owner here inside expr
       | inside,
         Just ty <- closedFunctionType env current = do
           state <- get
+          modify' (\st -> st {floatCount = floatCount st + 1})
           case Map.lookup current (floatKnown state) of
             Just name -> pure (ExVar name)
             Nothing -> do
               name <- freshTop owner
               let decl = DeclVal (ValDecl Private name ty (evaluateStrictFieldValues env current) (InlineNever NeverActive))
-              modify' (\st -> st {floatKnown = Map.insert current name (floatKnown st), floatDecls = decl : floatDecls st, floatCount = floatCount st + 1})
+              modify' (\st -> st {floatKnown = Map.insert current name (floatKnown st), floatDecls = decl : floatDecls st})
               locate name (lambdaHere current valueHere)
               pure (ExVar name)
       | otherwise = walk env owner valueHere inside current
