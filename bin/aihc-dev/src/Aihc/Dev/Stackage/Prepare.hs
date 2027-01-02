@@ -179,10 +179,17 @@ prepareCorpus options paths snapshot = do
       descriptions = Map.fromList [(name, description) | (name, description, _) <- known]
       origins = Map.fromList [(name, origin) | (name, _, origin) <- known]
       coreNames = Set.fromList [name | (name, _, _) <- core]
-      candidates = planSnapshot (cabalPlatformForTarget (prepareTarget options)) coreNames (snapshotFlags snapshot) descriptions
+      coreAndReleases = coreNames <> Set.fromList [canonical | (canonical, _, _) <- releases]
+      everything = planSnapshot (cabalPlatformForTarget (prepareTarget options)) coreNames (snapshotFlags snapshot) descriptions
       versionOf name = maybe "0" (T.pack . showVersion . Cabal.packageVersion) (Map.lookup name descriptions)
       identityOf name = T.pack (unPackageName name) <> "-" <> versionOf name
+      namesOf = unwords . map unPackageName . Set.toAscList
+      absentUsers = Map.keysSet needsWindows <> needsAbsentPackage coreAndReleases everything
+      (candidates, absentGone) = withoutPackages absentUsers everything
+      absentNeeded = Set.intersection absentUsers absentGone
   forM_ (lefts found) (\problem -> progress ("  no Cabal file: " <> T.unpack problem))
+  progress ("Leave out " <> show (Set.size absentNeeded) <> " packages that need Windows or a package outside the snapshot: " <> namesOf absentNeeded)
+  progress ("Leave out " <> show (Set.size (absentGone Set.\\ absentNeeded)) <> " packages above them: " <> namesOf (absentGone Set.\\ absentNeeded))
 
   progress ("Download and configure " <> show (length candidates) <> " packages")
   capabilities <- getNumCapabilities
@@ -226,8 +233,7 @@ prepareCorpus options paths snapshot = do
           sourceIncludeDirs = packageHeaderDirectory workRoot : externalIncludeDirs root configured cInfo
         }
 
-  let namesOf = unwords . map unPackageName . Set.toAscList
-      setupUsers =
+  let setupUsers =
         Map.keysSet needsCustomSetup
           <> Set.fromList
             [ name

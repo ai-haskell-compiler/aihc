@@ -10,6 +10,8 @@ module Aihc.Dev.Stackage.Snapshot
     PlannedPackage (..),
     planSnapshot,
     withoutPackages,
+    needsAbsentPackage,
+    needsWindows,
     needsCustomSetup,
     setupModules,
   )
@@ -249,6 +251,21 @@ withoutPackages unwanted planned = (filter ((`Set.notMember` gone) . plannedPack
         add below package
           | any (`Set.member` below) (plannedPackageDependencies package) = Set.insert (plannedPackageName package) below
           | otherwise = below
+
+-- | The packages that need a package that the snapshot does not have, such as
+-- the library @ghc@, or @Win32@ on Linux. The argument has the packages of the
+-- snapshot. If the preparation could not read one of these, the packages above
+-- it are not in the result. Thus a failure of the network does not make the
+-- corpus smaller.
+needsAbsentPackage :: Set PackageName -> [PlannedPackage] -> Set PackageName
+needsAbsentPackage inSnapshot planned =
+  Set.fromList [plannedPackageName package | package <- planned, any (`Set.notMember` inSnapshot) (plannedPackageAbsent package)]
+
+-- | The packages that compile only on Windows, and what they need. aihc has no
+-- target for Windows. The dependencies of these packages do not show this, thus
+-- 'needsAbsentPackage' does not find them.
+needsWindows :: Map PackageName Text
+needsWindows = Map.fromList [(mkPackageName "windns", "the header of the DNS library of Windows")]
 
 -- | The exposed modules of the library of a package that only its custom
 -- @Setup.hs@ can make. The argument has the modules with a source file. The

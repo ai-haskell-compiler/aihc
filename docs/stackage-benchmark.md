@@ -56,8 +56,12 @@ The command does these steps for the library of each package:
 3. It writes the text of each module to the state directory.
 4. It runs `aihc flatten` for each package with a Template Haskell splice or a quasi-quote.
 
-The corpus does not contain these packages, because their libraries do not compile without a tool that aihc does not have:
+The corpus does not contain these packages, because their libraries do not compile without something that is not there:
 
+- A package that needs a package that the snapshot does not have.
+  Examples are the library `ghc`, and `Win32` on Linux.
+- A package that compiles only on Windows.
+  The table `needsWindows` in `Aihc.Dev.Stackage.Snapshot` names the packages whose dependencies do not show this.
 - A package that uses a GHC plugin.
   The preparation finds the plugin in the `ghc-options` of the library or in the pragmas of a module.
 - A package that needs the output of its custom `Setup.hs`.
