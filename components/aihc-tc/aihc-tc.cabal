@@ -104,6 +104,7 @@ library
     Aihc.Tc.Generate.Decl.Function
     Aihc.Tc.Generate.Decl.Header
     Aihc.Tc.Generate.Decl.Instance
+    Aihc.Tc.Generate.Decl.KindDefault
     Aihc.Tc.Generate.Decl.KindScheme
     Aihc.Tc.Generate.Decl.PatSyn
     Aihc.Tc.Generate.Expr
