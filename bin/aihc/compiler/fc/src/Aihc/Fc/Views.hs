@@ -30,7 +30,7 @@ where
 
 import Aihc.Fc.Name
 import Aihc.Fc.Syntax
-import Aihc.Fc.Traverse (anySubexpression, foldlSubexpressions)
+import Aihc.Fc.Traverse (anySubexpression, foldMapSubcoercions, foldlSubexpressions)
 import Aihc.Tc.Types (Unique (..))
 import Aihc.Util.Parallel (parallelMap)
 import Data.List (foldl')
@@ -281,18 +281,7 @@ coercionVariables :: Coercion -> [Name]
 coercionVariables coercion =
   case coercion of
     CoVar name -> [name]
-    CoRefl {} -> []
-    CoSym inner -> coercionVariables inner
-    CoTrans left right -> coercionVariables left <> coercionVariables right
-    CoApp left right -> coercionVariables left <> coercionVariables right
-    CoFun left right -> coercionVariables left <> coercionVariables right
-    CoForAll _ body -> coercionVariables body
-    CoNth _ inner -> coercionVariables inner
-    CoLeft inner -> coercionVariables inner
-    CoRight inner -> coercionVariables inner
-    CoKind inner -> coercionVariables inner
-    CoTyConApp _ inners -> concatMap coercionVariables inners
-    CoAxiom {} -> []
+    _ -> foldMapSubcoercions coercionVariables coercion
 
 -- | The type variables of a type that no quantifier of the type binds.
 freeTypeVariables :: Type -> Set Name

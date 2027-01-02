@@ -1,4 +1,5 @@
--- | Traversals of the direct subexpressions of a System FC expression.
+-- | Traversals of the direct subexpressions of a System FC expression, and
+-- of the direct parts of a coercion.
 --
 -- A pass writes the rules for the forms that it changes, and gives the
 -- other forms to one of these functions. A traversal does not track
@@ -10,6 +11,9 @@ module Aihc.Fc.Traverse
     anySubexpression,
     foldMapSubexpressions,
     foldlSubexpressions,
+    foldMapSubcoercions,
+    anySubcoercion,
+    allSubcoercions,
     keepUnchanged,
   )
 where
@@ -17,6 +21,7 @@ where
 import Aihc.Fc.Syntax
 import Data.Functor.Identity (Identity (..))
 import Data.List qualified as List
+import Data.Monoid (All (..), Any (..))
 
 -- | Rebuild an expression with an action on each direct subexpression, in
 -- the order of the fields. An expression without a subexpression stays.
@@ -128,3 +133,33 @@ foldlSubexpressions step result expr =
     ExUnpack _ _ package body -> step (step result package) body
     ExForeignCall _ _ arguments -> List.foldl' step result arguments
 {-# INLINE foldlSubexpressions #-}
+
+-- | Combine the results of the direct parts of a coercion that are also
+-- coercions, in the order of the fields.
+foldMapSubcoercions :: (Monoid result) => (Coercion -> result) -> Coercion -> result
+foldMapSubcoercions function coercion =
+  case coercion of
+    CoVar {} -> mempty
+    CoRefl {} -> mempty
+    CoAxiom {} -> mempty
+    CoSym inner -> function inner
+    CoTrans left right -> function left <> function right
+    CoApp left right -> function left <> function right
+    CoFun argument result -> function argument <> function result
+    CoForAll _ body -> function body
+    CoNth _ inner -> function inner
+    CoLeft inner -> function inner
+    CoRight inner -> function inner
+    CoKind inner -> function inner
+    CoTyConApp _ arguments -> foldMap function arguments
+{-# INLINE foldMapSubcoercions #-}
+
+-- | Whether a direct part of a coercion passes the test.
+anySubcoercion :: (Coercion -> Bool) -> Coercion -> Bool
+anySubcoercion test = getAny . foldMapSubcoercions (Any . test)
+{-# INLINE anySubcoercion #-}
+
+-- | Whether all the direct parts of a coercion pass the test.
+allSubcoercions :: (Coercion -> Bool) -> Coercion -> Bool
+allSubcoercions test = getAll . foldMapSubcoercions (All . test)
+{-# INLINE allSubcoercions #-}
