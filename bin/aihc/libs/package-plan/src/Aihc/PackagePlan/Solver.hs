@@ -106,8 +106,10 @@ import Aihc.PackagePlan.Solver.Check (unavailablePackages, unsupportedDependenci
 import Aihc.PackagePlan.Solver.Description
   ( BuildTool (..),
     BuildToolNeed (..),
+    assignmentOf,
     buildToolNeeds,
     candidateDependencies,
+    configuredDependencies,
     missingPkgConfigModules,
     searchableFlags,
     unbuildableLibraries,
@@ -495,7 +497,7 @@ chooseVersion inputs config var allowed =
                             [ (searched, if searched == flag then value else maybe (setupDefaults setup Map.! searched) (== flagOn) (Map.lookup (VarFlag name searched) decisions))
                             | searched <- setupSearched setup
                             ]
-                     in ( length (filter (isUnsupported config) (Map.keys (candidateDependencies (configPlatform config) (configAliases config) (configUnbounded config) flags (demandedSubLibraries config name) root gpd))),
+                     in ( length (filter (isUnsupported config) (Map.keys (configuredDependencies config name flags gpd))),
                           length (missingPkgConfigModules config name flags root gpd)
                         )
               pure (if missingWith (not defaultValue) < missingWith defaultValue then not defaultValue else defaultValue)
@@ -582,7 +584,7 @@ expandPackage inputs config name version = do
           (\(range, new) (_, old) -> (range, old <> new))
           [ ((dependency, showVersionRange range), (range, [Map.fromList flags]))
           | flags <- assignments,
-            (dependency, range) <- Map.toAscList (candidateDependencies (configPlatform config) (configAliases config) (configUnbounded config) (completeFlags setup flags) (demandedSubLibraries config name) root gpd)
+            (dependency, range) <- Map.toAscList (configuredDependencies config name (completeFlags setup flags) gpd)
           ]
   prefetch inputs config [(dependency, range) | ((dependency, _), (range, _)) <- Map.toAscList grouped]
   forM_ (Map.toAscList grouped) $ \((dependency, _), (range, under)) -> do
@@ -630,7 +632,7 @@ prefetchFor config name ranges =
             setup = flagSetup config name root gpd
             flags = completeFlags setup [(flag, setupDefaults setup Map.! flag) | flag <- setupSearched setup]
          in [ prefetchFor config dependency [range]
-            | (dependency, range) <- Map.toAscList (candidateDependencies (configPlatform config) (configAliases config) (configUnbounded config) flags (demandedSubLibraries config name) root gpd),
+            | (dependency, range) <- Map.toAscList (configuredDependencies config name flags gpd),
               not (isUnsupported config dependency)
             ]
     }
@@ -680,15 +682,7 @@ extractSolution inputs config = do
             ]
     pure
       ( name,
-        Assignment
-          { assignmentVersion = version,
-            assignmentRevision = revision,
-            assignmentFlags = flags,
-            assignmentSource = candidateSource candidate,
-            assignmentDependencies = candidateDependencies (configPlatform config) (configAliases config) (configUnbounded config) flags (demandedSubLibraries config name) root gpd,
-            assignmentUsedSubLibraries = usedSubLibraries (configPlatform config) (configAliases config) flags (demandedSubLibraries config name) root gpd,
-            assignmentSubLibraries = demandedSubLibraries config name
-          }
+        assignmentOf config name candidate revision flags gpd
       )
   pure (Map.fromList assignments)
 
