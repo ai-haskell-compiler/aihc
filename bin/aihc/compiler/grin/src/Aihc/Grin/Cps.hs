@@ -34,6 +34,7 @@ where
 
 import Aihc.Grin.Analysis (NodeHolders, freeExprVars, freeNodeVars, freeValueVars, holdsPointer, immutableTag, keepsNoOtherField, maximumProgramVarUnique, nodeHolders)
 import Aihc.Grin.Anf (normalizeGrinProgram)
+import Aihc.Grin.Dce (dceGrinProgram)
 import Aihc.Grin.Syntax
 import Aihc.Util.Occurrences qualified as Occurrences
 import Control.Monad (foldM)
@@ -260,8 +261,8 @@ toCpsGrinWith thunkUpdate sourceProgram = do
   where
     (program, updatingThunks) =
       case thunkUpdate of
-        EvaluationUpdates -> (normalizeGrinProgram sourceProgram, Set.empty)
-        ThunkUpdates dispatch -> (normalizeGrinProgram sourceProgram, dispatchThunks dispatch)
+        EvaluationUpdates -> (dropDeadCode (normalizeGrinProgram sourceProgram), Set.empty)
+        ThunkUpdates dispatch -> (dropDeadCode (normalizeGrinProgram sourceProgram), dispatchThunks dispatch)
     sourceFunctions = grinFunctions program
     (dispatchNames, evalEntry) =
       case thunkUpdate of
@@ -1234,12 +1235,41 @@ neverReturns functions = grow Set.empty
     grow known =
       let known' = Set.fromList [grinFunctionName function | function <- functions, diverges known (grinFunctionBody function)]
        in if known' == known then known else grow (known' <> known)
-    diverges known expression =
+
+-- | Whether an expression never returns, given the functions that never
+-- return.
+diverges :: Set FunctionName -> GrinExpr -> Bool
+diverges known expression =
+  case expression of
+    GrinThrow {} -> True
+    GrinExit {} -> True
+    GrinCall _ name _ -> Set.member name known
+    GrinBind _ value body -> diverges known value || diverges known body
+    GrinStoreRec _ body -> diverges known body
+    GrinCase _ _ alternatives -> all (diverges known . grinAltRhs) alternatives
+    _ -> False
+
+-- | Drop the code after an expression that never returns, and then the
+-- definitions that only this code named. A static object of a literal is
+-- such a definition. The sweep of 'Aihc.Grin.Dce' ran before this pass, so
+-- it kept them, and the backends emitted data that no code names.
+--
+-- The expression takes the place of its bind, so its result can have a
+-- layout that is not the one of the function. The CPS transform does not
+-- read the layout of an expression that never returns.
+dropDeadCode :: GrinProgram -> GrinProgram
+dropDeadCode program
+  | functions == grinFunctions program = program
+  | otherwise = dceGrinProgram program {grinFunctions = functions}
+  where
+    functions = [function {grinFunctionBody = live (grinFunctionBody function)} | function <- grinFunctions program]
+    diverging = neverReturns (grinFunctions program)
+    live expression =
       case expression of
-        GrinThrow {} -> True
-        GrinExit {} -> True
-        GrinCall _ name _ -> Set.member name known
-        GrinBind _ value body -> diverges known value || diverges known body
-        GrinStoreRec _ body -> diverges known body
-        GrinCase _ _ alternatives -> all (diverges known . grinAltRhs) alternatives
-        _ -> False
+        GrinBind vars value body
+          | diverges diverging value -> live value
+          | otherwise -> GrinBind vars (live value) (live body)
+        GrinStoreRec bindings body -> GrinStoreRec bindings (live body)
+        GrinCase scrutinee binder alternatives ->
+          GrinCase scrutinee binder [alternative {grinAltRhs = live (grinAltRhs alternative)} | alternative <- alternatives]
+        _ -> expression
