@@ -103,22 +103,21 @@ floatRootLets env owner here body
       ExLet bind rest
         | movable bind -> do
             name <- freshTop owner
-            emit name (bindBinder bind) (substExpr subst (bindRhs bind))
+            move name (bindBinder bind) (substExpr subst (bindRhs bind))
             go (Map.insert (binderName (bindBinder bind)) (ExVar name) subst) rest
       ExRec binds rest
         | all movable binds -> do
             names <- mapM (const (freshTop owner)) binds
             let inner = Map.union (Map.fromList [(binderName (bindBinder bind), ExVar name) | (bind, name) <- zip binds names]) subst
-            mapM_ (\(bind, name) -> emit name (bindBinder bind) (substExpr inner (bindRhs bind))) (zip binds names)
+            mapM_ (\(bind, name) -> move name (bindBinder bind) (substExpr inner (bindRhs bind))) (zip binds names)
             go inner rest
       _ -> pure (substExpr subst expr)
     movable bind =
       isLiftedType env (binderType (bindBinder bind))
         && all isTopName (typeReferences (binderType (bindBinder bind)))
-    emit name binder rhs = do
-      let decl = DeclVal (ValDecl Private name (binderType binder) rhs InlineDefault)
-      modify' (\st -> st {floatDecls = decl : floatDecls st, floatCount = floatCount st + 1})
-      locate name (binderHere binder here)
+    move name binder rhs = do
+      modify' (\st -> st {floatCount = floatCount st + 1})
+      emit (ValDecl Private name (binderType binder) rhs InlineDefault) (binderHere binder here)
     rootFunction expr = case expr of
       ExLet _ rest -> rootFunction rest
       ExRec _ rest -> rootFunction rest
@@ -133,17 +132,8 @@ floatRootLets env owner here body
 walk :: TypeEnv -> Name -> Here -> Bool -> Expr -> FloatM Expr
 walk env owner here inside expr
   | inside,
-    Just ty <- candidateType env expr = do
-      state <- get
-      modify' (\current -> current {floatCount = floatCount current + 1})
-      case Map.lookup expr (floatKnown state) of
-        Just name -> pure (ExVar name)
-        Nothing -> do
-          name <- freshTop owner
-          let decl = DeclVal (ValDecl Private name ty (evaluateStrictFieldValues env expr) (InlineNever NeverActive))
-          modify' (\current -> current {floatKnown = Map.insert expr name (floatKnown current), floatDecls = decl : floatDecls current})
-          locate name here
-          pure (ExVar name)
+    Just ty <- candidateType env expr =
+      shareAtTop env owner here ty expr
   | otherwise = case expr of
       ExLam binder body -> ExLam binder <$> walk (extendBinder env binder) owner (binderHere binder here) True body
       ExTyLam binder body -> ExTyLam binder <$> walk (extendBinder env binder) owner here inside body
@@ -183,25 +173,32 @@ walk env owner here inside expr
     -- The body of a lambda stays, so no function loses a parameter.
     walkValue valueHere current
       | inside,
-        Just ty <- closedFunctionType env current = do
-          state <- get
-          modify' (\st -> st {floatCount = floatCount st + 1})
-          case Map.lookup current (floatKnown state) of
-            Just name -> pure (ExVar name)
-            Nothing -> do
-              name <- freshTop owner
-              let decl = DeclVal (ValDecl Private name ty (evaluateStrictFieldValues env current) (InlineNever NeverActive))
-              modify' (\st -> st {floatKnown = Map.insert current name (floatKnown st), floatDecls = decl : floatDecls st})
-              locate name (lambdaHere current valueHere)
-              pure (ExVar name)
+        Just ty <- closedFunctionType env current =
+          shareAtTop env owner (lambdaHere current valueHere) ty current
       | otherwise = walk env owner valueHere inside current
 
--- | Record the location of a new top-level value.
-locate :: Name -> Here -> FloatM ()
-locate name here =
-  case here of
-    Just location -> modify' (\st -> st {floatLocations = Map.insert name location (floatLocations st)})
-    Nothing -> pure ()
+-- | Replace a closed expression with a private top-level value that
+-- holds it. Equal expressions share one value.
+shareAtTop :: TypeEnv -> Name -> Here -> Type -> Expr -> FloatM Expr
+shareAtTop env owner here ty expr = do
+  modify' (\st -> st {floatCount = floatCount st + 1})
+  known <- gets (Map.lookup expr . floatKnown)
+  case known of
+    Just name -> pure (ExVar name)
+    Nothing -> do
+      name <- freshTop owner
+      modify' (\st -> st {floatKnown = Map.insert expr name (floatKnown st)})
+      emit (ValDecl Private name ty (evaluateStrictFieldValues env expr) (InlineNever NeverActive)) here
+      pure (ExVar name)
+
+-- | Add a new top-level value, and record its location.
+emit :: ValDecl -> Here -> FloatM ()
+emit value here =
+  modify' $ \st ->
+    st
+      { floatDecls = DeclVal value : floatDecls st,
+        floatLocations = maybe id (Map.insert (valName value)) here (floatLocations st)
+      }
 
 -- | The location of a binder, else the location around it.
 binderHere :: Binder -> Here -> Here
