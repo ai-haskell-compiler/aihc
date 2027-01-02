@@ -411,6 +411,13 @@ library
     Aihc.Fc.Tidy
     Aihc.Fc.Traverse
     Aihc.Fc.TypeOf
+    Aihc.Fc.TypeOf.Coercion
+    Aihc.Fc.TypeOf.Env
+    Aihc.Fc.TypeOf.Evidence
+    Aihc.Fc.TypeOf.Head
+    Aihc.Fc.TypeOf.Reduce
+    Aihc.Fc.TypeOf.Substitute
+    Aihc.Fc.TypeOf.View
     Aihc.Fc.Unroll
     Aihc.Fc.Views
     Aihc.Fc.Wired
